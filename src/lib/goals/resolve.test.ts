@@ -962,6 +962,46 @@ describe("atomic goal practice submission", () => {
       isCurrent
     );
 
+  it.each(["hard", "good", "easy"])(
+    "commits the same fuzzed %s result shown in repeated previews",
+    async (evaluationId) => {
+      const config = structuredClone(recall.config);
+      if (config.scheduler.id !== "builtin:fsrs6")
+        throw new Error("Expected FSRS");
+      config.scheduler.fuzz = true;
+      raw.run("UPDATE goal SET default_config=? WHERE id=?", [
+        canonicalJson(config),
+        recall.id,
+      ]);
+      event("older", "2026-11-01T12:00:00Z");
+      const input = {
+        userId: "owner",
+        repertoireId: "rep",
+        tuneId: "tune",
+        evaluationId,
+        practiced: new Date(stamp),
+      };
+      const preview = await prepareGoalPracticePreview(db, input);
+      expect(await prepareGoalPracticePreview(db, input)).toEqual(preview);
+      const receipt = await item("tune", evaluationId);
+      expect(receipt.draft.due).toBe(preview.due);
+      expect(receipt.draft.schedulerState).toBe(preview.schedulerState);
+      expect((await submit([receipt])).status).toBe("committed");
+      expect(
+        events().find((row) => row.id === receipt.draft.practiceRecordId)
+      ).toMatchObject({
+        due: preview.due,
+        schedulerState: preview.schedulerState,
+      });
+      expect(
+        JSON.parse(preview.schedulerState).scheduledDays
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        JSON.parse(preview.schedulerState).scheduledDays
+      ).toBeLessThanOrEqual(15);
+    }
+  );
+
   it("captures reviewed receipts for only the selected active queue window", async () => {
     const receipt = await item();
     expect(capture("2026-11-16 07:00:00-05")).toEqual([receipt]);

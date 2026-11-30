@@ -158,7 +158,7 @@
     "solid-sonner": "^0.3.3",
     "tailwind-merge": "^3.7.1",
     "tailwindcss-animate": "^1.0.7",
-    "ts-fsrs": "6.0.0",
+    "ts-fsrs": "6.0.1",
     "wavesurfer.js": "^8.1.0"
   },
   "devDependencies": {
