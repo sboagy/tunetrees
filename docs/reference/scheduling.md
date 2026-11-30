@@ -32,7 +32,9 @@ There is no SM2 fallback or implicit selection of a plugin by goal name. A plugi
 failure keeps the evaluation unsubmitted and offers recovery; it does not silently
 substitute FSRS or a ladder. See the [plugin contract](../development/extensibility.md).
 
-FSRS uses the supported `DefaultScheduler` API with the FSRS-6 model. Per-goal
+FSRS uses `ts-fsrs` 6.0.1 and the supported `DefaultScheduler` API with the
+explicit FSRS-6 model. This package update requires no production data migration.
+Per-goal
 **Allow Reviews Later the Same Day** defaults off, preserving the next-day minimum;
 turning it on retains short learning intervals. Ladder/plugin fractional intervals
 remain supported independently. Same-day repeats use **Practice Again**, not
