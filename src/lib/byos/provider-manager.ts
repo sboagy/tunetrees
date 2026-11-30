@@ -28,11 +28,13 @@ export function createByosProviderManager(options: ByosProviderOptions) {
     },
     completeAuthorization(
       providerId: ByosProviderId,
-      callbackUrl = new URL(globalThis.location.href)
+      callbackUrl = new URL(globalThis.location.href),
+      requireRefreshToken = false
     ): Promise<ByosConnectionStatus> {
       return providers[providerId].completeAuthorization(
         callbackUrl,
-        buildByosRedirectUri(providerId)
+        buildByosRedirectUri(providerId),
+        requireRefreshToken
       );
     },
   };

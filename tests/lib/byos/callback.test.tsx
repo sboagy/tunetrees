@@ -75,6 +75,11 @@ describe("storage OAuth callback", () => {
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce());
     window.removeEventListener("byos-settings-changed", changed);
     expect(mocks.complete).toHaveBeenCalledOnce();
+    expect(mocks.complete).toHaveBeenCalledWith(
+      "google-drive",
+      expect.any(URL),
+      true
+    );
     expect(mocks.ensureFolder).not.toHaveBeenCalled();
     expect(mocks.save).not.toHaveBeenCalled();
     expect(mocks.openSettings).not.toHaveBeenCalled();
@@ -82,6 +87,20 @@ describe("storage OAuth callback", () => {
     expect(mocks.navigate).toHaveBeenCalledWith("/?tab=catalog", {
       replace: true,
     });
+  });
+
+  it("retains reconnect guidance when consent is cancelled", async () => {
+    setReturn(true);
+    mocks.complete.mockRejectedValueOnce(new Error("cancelled"));
+    render(() => <ByosCallback />);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce());
+    expect(JSON.parse(sessionStorage.getItem("byos-reconnect-error")!)).toEqual(
+      {
+        userId: "alice",
+        providerId: "google-drive",
+      }
+    );
+    expect(mocks.save).not.toHaveBeenCalled();
   });
 
   it("still saves the selected destination during normal setup", async () => {

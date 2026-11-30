@@ -48,7 +48,8 @@ export interface ByosStorageProvider {
   beginAuthorization(redirectUri: string): Promise<void>;
   completeAuthorization(
     callbackUrl: URL,
-    redirectUri: string
+    redirectUri: string,
+    requireRefreshToken?: boolean
   ): Promise<ByosConnectionStatus>;
   getConnectionStatus(): Promise<ByosConnectionStatus>;
   disconnect(): Promise<void>;

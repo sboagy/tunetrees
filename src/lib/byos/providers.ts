@@ -102,7 +102,8 @@ abstract class BrowserStorageProvider implements ByosStorageProvider {
 
   async completeAuthorization(
     callbackUrl: URL,
-    redirectUri: string
+    redirectUri: string,
+    requireRefreshToken = false
   ): Promise<ByosConnectionStatus> {
     const providerError = callbackUrl.searchParams.get("error");
     if (providerError) {
@@ -122,6 +123,11 @@ abstract class BrowserStorageProvider implements ByosStorageProvider {
       transaction.codeVerifier,
       redirectUri
     );
+    if (requireRefreshToken && !token.refreshToken) {
+      throw new Error(
+        `${this.label} did not provide a refresh token. Reconnect and allow offline access.`
+      );
+    }
     this.saveAccessToken(token);
     if (token.refreshToken) {
       await putLocalRefreshToken(

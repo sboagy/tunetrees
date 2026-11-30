@@ -53,7 +53,11 @@ export default function ByosCallback() {
               ? auth.session()?.access_token
               : undefined,
         });
-        await manager.completeAuthorization(context.providerId, callbackUrl);
+        await manager.completeAuthorization(
+          context.providerId,
+          callbackUrl,
+          context.reconnectOnly
+        );
         if (context.reconnectOnly) {
           if (auth.user()?.id !== userId) return;
           window.dispatchEvent(new Event("byos-settings-changed"));
@@ -69,8 +73,18 @@ export default function ByosCallback() {
             folderName: folder.name,
           });
         }
-        toast.success("Storage connected.");
+        toast.success(
+          context.reconnectOnly
+            ? "Storage authorization connected. Use the original account for existing files."
+            : "Storage connected."
+        );
       } catch (error) {
+        if (context.reconnectOnly && auth.user()?.id === userId) {
+          sessionStorage.setItem(
+            "byos-reconnect-error",
+            JSON.stringify({ userId, providerId: context.providerId })
+          );
+        }
         toast.error(
           error instanceof Error
             ? error.message
