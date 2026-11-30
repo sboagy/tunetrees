@@ -41,6 +41,7 @@ docs/
 - [Setup Guide](development/setup.md) - Set up your development environment
 - [Architecture](development/architecture.md) - Understand the system design
 - [Database](development/database.md) - Database schema and sync architecture
+- [Practice Queue Workflows](development/practice-queue-workflows.md) - Daily and multi-day workflow investigation, decisions, and epic #961 acceptance
 - [Extensibility Proposals](development/extensibility.md) - Import + scheduling extension options
 - [Testing](development/testing.md) - Run and write tests
 - [Deployment](development/deployment.md) - Deploy to production
