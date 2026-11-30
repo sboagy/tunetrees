@@ -54,17 +54,21 @@ export default function ByosCallback() {
               : undefined,
         });
         await manager.completeAuthorization(context.providerId, callbackUrl);
-        const folder = await manager.providers[context.providerId].ensureFolder(
-          context.folderName,
-          context.existingId
-        );
-        if (auth.user()?.id !== userId) return;
-        await saveStorageConfig(db, userId, {
-          version: 1,
-          providerId: context.providerId,
-          folderId: folder.id,
-          folderName: folder.name,
-        });
+        if (context.reconnectOnly) {
+          if (auth.user()?.id !== userId) return;
+          window.dispatchEvent(new Event("byos-settings-changed"));
+        } else {
+          const folder = await manager.providers[
+            context.providerId
+          ].ensureFolder(context.folderName, context.existingId);
+          if (auth.user()?.id !== userId) return;
+          await saveStorageConfig(db, userId, {
+            version: 1,
+            providerId: context.providerId,
+            folderId: folder.id,
+            folderName: folder.name,
+          });
+        }
         toast.success("Storage connected.");
       } catch (error) {
         toast.error(
@@ -76,7 +80,7 @@ export default function ByosCallback() {
         if (auth.user()?.id === userId) {
           sessionStorage.setItem("byos-restore-draft", userId);
           navigate(context.returnPath, { replace: true });
-          openUserSettings("storage-provider");
+          if (!context.reconnectOnly) openUserSettings("storage-provider");
         }
       }
     })();

@@ -1,4 +1,6 @@
+import { captureReferenceDraft, safeReturnPath } from "./draft-store";
 import { type ByosProviderOptions, createByosProviders } from "./providers";
+import { DEFAULT_STORAGE_FOLDER } from "./storage-config";
 import type { ByosConnectionStatus, ByosProviderId } from "./types";
 
 export const BYOS_CALLBACK_PATH = "/byos/callback";
@@ -34,4 +36,30 @@ export function createByosProviderManager(options: ByosProviderOptions) {
       );
     },
   };
+}
+
+export async function reconnectByosProvider(
+  options: ByosProviderOptions,
+  providerId: ByosProviderId
+) {
+  const manager = createByosProviderManager(options);
+  if (!manager.providers[providerId].isConfigured()) {
+    throw new Error(
+      "This storage provider is not configured for this environment."
+    );
+  }
+  await captureReferenceDraft();
+  sessionStorage.setItem("byos-restore-draft", options.userId);
+  sessionStorage.setItem(
+    "byos-oauth-return",
+    JSON.stringify({
+      userId: options.userId,
+      providerId,
+      folderName: DEFAULT_STORAGE_FOLDER,
+      reconnectOnly: true,
+      returnPath: safeReturnPath(location.href),
+      createdAt: Date.now(),
+    })
+  );
+  await manager.beginAuthorization(providerId);
 }

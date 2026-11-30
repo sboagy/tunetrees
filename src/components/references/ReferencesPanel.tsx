@@ -32,8 +32,12 @@ import {
   putAudioDraft,
   registerReferenceDraftCapture,
 } from "@/lib/byos/draft-store";
+import { reconnectByosProvider } from "@/lib/byos/provider-manager";
 import { getStorageConfig } from "@/lib/byos/provider-selection";
-import { ByosReconnectRequiredError } from "@/lib/byos/types";
+import {
+  type ByosProviderId,
+  ByosReconnectRequiredError,
+} from "@/lib/byos/types";
 import {
   cancelAudioUpload,
   isAudioUploadActive,
@@ -83,6 +87,28 @@ export const ReferencesPanel: Component = () => {
   let draftTuneId: string | null = null;
   const [isSaving, setIsSaving] = createSignal(false);
   const [revision, setRevision] = createSignal(0);
+  const [playbackError, setPlaybackError] =
+    createSignal<ByosReconnectRequiredError>();
+  const [reconnecting, setReconnecting] = createSignal(false);
+  const [reconnectError, setReconnectError] = createSignal("");
+  const reconnect = async (providerId: ByosProviderId) => {
+    const userId = user()?.id;
+    if (!userId || reconnecting()) return;
+    setReconnecting(true);
+    setReconnectError("");
+    try {
+      await reconnectByosProvider(
+        { userId, getAppAccessToken: () => session()?.access_token },
+        providerId
+      );
+    } catch (error) {
+      setReconnectError(
+        error instanceof Error ? error.message : "Could not reconnect storage."
+      );
+    } finally {
+      setReconnecting(false);
+    }
+  };
   const refresh = () => setRevision((n) => n + 1);
   for (const event of [
     "byos-settings-changed",
@@ -396,6 +422,7 @@ export const ReferencesPanel: Component = () => {
   };
 
   const handleOpenReference = async (reference: Reference) => {
+    setPlaybackError(undefined);
     if (reference.refType === "audio") {
       const db = getDb();
       const freshMediaAsset = await getMediaAssetByReferenceId(
@@ -420,12 +447,7 @@ export const ReferencesPanel: Component = () => {
           });
         } catch (error) {
           if (error instanceof ByosReconnectRequiredError) {
-            toast.error(error.message, {
-              action: {
-                label: "Storage settings",
-                onClick: () => openUserSettings("storage-provider"),
-              },
-            });
+            setPlaybackError(error);
           } else {
             toast.error("This audio is unavailable on this device.");
           }
@@ -579,6 +601,29 @@ export const ReferencesPanel: Component = () => {
       </div>
 
       {/* Add reference form */}
+      <Show when={playbackError()}>
+        {(error) => (
+          <div class="my-2 text-sm" role="status">
+            <p>
+              {error().message} Reconnect the original account to play this
+              audio.
+            </p>
+            <button
+              type="button"
+              class="min-h-11 underline"
+              disabled={reconnecting()}
+              onClick={() => void reconnect(error().providerId)}
+            >
+              Reconnect storage
+            </button>
+          </div>
+        )}
+      </Show>
+      <Show when={reconnectError()}>
+        <p role="alert" class="my-2 text-sm">
+          {reconnectError()}
+        </p>
+      </Show>
       <Show when={isAdding()}>
         <div
           class="mb-3 p-2 bg-gray-50/50 dark:bg-gray-800/50 rounded border border-gray-200/30 dark:border-gray-700/30"
@@ -629,9 +674,10 @@ export const ReferencesPanel: Component = () => {
               <button
                 type="button"
                 class="min-h-11 underline mr-3"
-                onClick={() => openUserSettings("storage-provider")}
+                disabled={reconnecting()}
+                onClick={() => void reconnect(draft.reconnectProvider!)}
               >
-                Storage settings
+                Reconnect storage
               </button>
             </Show>
             <button

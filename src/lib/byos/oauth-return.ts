@@ -7,6 +7,7 @@ export interface OAuthReturn {
   providerId: ByosProviderId;
   folderName: string;
   existingId?: string;
+  reconnectOnly?: boolean;
   returnPath: string;
   createdAt: number;
 }
@@ -29,6 +30,7 @@ export function readOAuthReturn(
       typeof c.createdAt !== "number" ||
       c.createdAt > Date.now() ||
       Date.now() - c.createdAt > 30 * 60_000 ||
+      (c.reconnectOnly !== undefined && typeof c.reconnectOnly !== "boolean") ||
       (c.existingId !== undefined && typeof c.existingId !== "string")
     )
       return null;
@@ -37,6 +39,7 @@ export function readOAuthReturn(
       providerId,
       folderName: validateFolderName(c.folderName),
       existingId: c.existingId as string | undefined,
+      reconnectOnly: c.reconnectOnly === true,
       returnPath: safeReturnPath(c.returnPath),
       createdAt: c.createdAt,
     };

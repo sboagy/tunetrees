@@ -58,6 +58,14 @@ describe("OAuth return ownership and route validation", () => {
     expect(
       readOAuthReturn(JSON.stringify(context()), "alice", "dropbox")
     ).toBeNull());
+  it("rejects an invalid reconnect-only flag", () =>
+    expect(
+      readOAuthReturn(
+        JSON.stringify({ ...context(), reconnectOnly: "true" }),
+        "alice",
+        "google-drive"
+      )
+    ).toBeNull());
   it("rejects an expired setup", () =>
     expect(
       readOAuthReturn(
