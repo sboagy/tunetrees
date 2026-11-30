@@ -1,5 +1,5 @@
 import type { StorageConfig } from "./storage-config";
-import type { ByosUploadedFile } from "./types";
+import type { ByosProviderId, ByosUploadedFile } from "./types";
 
 export interface AudioDraftFields {
   url: string;
@@ -20,6 +20,7 @@ export interface AudioDraft {
   uploadId?: string;
   uploaded?: ByosUploadedFile;
   error?: string;
+  reconnectProvider?: ByosProviderId;
 }
 
 // Separate from SQLite and the token store: these records must never sync/export.

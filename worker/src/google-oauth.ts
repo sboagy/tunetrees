@@ -193,6 +193,21 @@ export async function handleGoogleOAuthRequest(
   }
 
   if (!response.ok) {
+    if (payload.grantType === "refresh_token" && response.status === 400) {
+      try {
+        const error: unknown = await response.json();
+        if (
+          error &&
+          typeof error === "object" &&
+          "error" in error &&
+          error.error === "invalid_grant"
+        ) {
+          return jsonResponse({ error: "invalid_grant" }, 401, corsHeaders);
+        }
+      } catch {
+        // Provider diagnostics are not returned to the browser.
+      }
+    }
     return jsonResponse(
       { error: "Google token exchange was rejected" },
       401,

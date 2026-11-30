@@ -90,6 +90,28 @@ describe("stateless Google exchange security boundaries", () => {
     });
   });
 
+  it("reports an invalid refresh grant without exposing Google diagnostics", async () => {
+    request.mockResolvedValueOnce(
+      Response.json(
+        { error: "invalid_grant", error_description: "private-refresh" },
+        { status: 400 }
+      )
+    );
+    const response = await exchange(JSON.stringify(refresh));
+    expect(response?.status).toBe(401);
+    expect(await response?.json()).toEqual({ error: "invalid_grant" });
+  });
+
+  it("does not mistake other Google errors for revoked refresh consent", async () => {
+    request.mockResolvedValueOnce(
+      Response.json({ error: "invalid_client" }, { status: 400 })
+    );
+    const response = await exchange(JSON.stringify(refresh));
+    expect(await response?.json()).toEqual({
+      error: "Google token exchange was rejected",
+    });
+  });
+
   it.each(["not-json", "null", '{"access_token":123}', "{}"])(
     "rejects malformed provider token responses: %s",
     async (body) => {

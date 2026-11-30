@@ -4,6 +4,10 @@ Open **User Settings → Storage provider**, or **Configure storage** in Add Ref
 
 Google uses `drive.file` access to app-accessible files, not full-Drive permissions. The folder is an organizational destination; the OAuth scope is per-file. Dropbox must be registered as an App Folder app; the configurable destination is a subfolder within that sandbox. See the provider documentation for [Google folders](https://developers.google.com/workspace/drive/api/guides/folder), [Google retry-safe file IDs](https://developers.google.com/workspace/drive/api/guides/create-file), and [Dropbox file access and folder-relative IDs](https://developers.dropbox.com/dbx-file-access-guide).
 
+Google access tokens expire, but are normally refreshed automatically using a device-local refresh token. Google can revoke or expire refresh tokens, and clearing site data removes them. In particular, [Google documents](https://support.google.com/cloud/answer/15549945?hl=en) that authorizations for external apps in Testing expire after seven days for scopes such as `drive.file`. Check the OAuth project's audience and publishing status if reconnection is needed weekly; publishing may require Google's verification. Existing expired tokens still need a new authorization. The deployed project's status cannot be determined from this repository.
+
+When Google rejects a refresh token as `invalid_grant`, uncached playback and queued uploads offer Storage settings for reconnection. Select the original provider and account, then use Reconnect. Drafts remain on the device and retry after setup; temporary network or server failures do not trigger a consent prompt.
+
 Existing connections created before folder setup require completing setup in Settings once. Existing root-uploaded audio and R2 audio remain playable. A folder renamed in the provider retains its stable ID. Missing/inaccessible destinations cause a recoverable error; uploads never silently fall back to root. Reconnect the original account or configure a new destination. Changing the destination does not migrate existing files or already queued uploads.
 
 ## Draft behavior

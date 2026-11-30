@@ -5,6 +5,7 @@ import {
   putLocalRefreshToken,
 } from "@/lib/byos/local-secret-store";
 import { createByosProviders } from "@/lib/byos/providers";
+import { ByosReconnectRequiredError } from "@/lib/byos/types";
 
 vi.mock("@/lib/byos/local-secret-store", () => ({
   getLocalRefreshToken: vi.fn(),
@@ -43,6 +44,35 @@ beforeEach(() => {
   vi.mocked(getLocalRefreshToken).mockResolvedValue("local-refresh");
   request = vi.fn<typeof fetch>();
   vi.stubGlobal("fetch", request);
+});
+
+describe("Google refresh rejection", () => {
+  it("asks for reconnection only for a definitive invalid grant", async () => {
+    request.mockResolvedValueOnce(
+      Response.json({ error: "invalid_grant" }, { status: 401 })
+    );
+    await expect(
+      createByosProviders(options)["google-drive"].resolveBlob("file-id")
+    ).rejects.toBeInstanceOf(ByosReconnectRequiredError);
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(deleteLocalRefreshToken).not.toHaveBeenCalled();
+  });
+
+  it("keeps a temporary worker failure retryable without asking for consent", async () => {
+    request.mockResolvedValueOnce(
+      Response.json({ error: "unavailable" }, { status: 502 })
+    );
+    const provider = createByosProviders(options)["google-drive"];
+    await expect(provider.resolveBlob("file-id")).rejects.toThrow(
+      "Google authorization failed"
+    );
+    request.mockResolvedValueOnce(
+      Response.json({ token: { accessToken: "recovered" } })
+    );
+    request.mockResolvedValueOnce(new Response("audio"));
+    expect(await (await provider.resolveBlob("file-id")).text()).toBe("audio");
+    expect(deleteLocalRefreshToken).not.toHaveBeenCalled();
+  });
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -106,7 +136,7 @@ describe.each(cases)("$id private token lifecycle", ({ id, token, host }) => {
       createByosProviders({ ...options, userId: "bob" })[id].resolveBlob(
         "file-id"
       )
-    ).rejects.toThrow("Connect this storage provider");
+    ).rejects.toThrow("needs to be connected again on this device");
     expect(getLocalRefreshToken).toHaveBeenCalledWith("bob", id);
     expect(request).not.toHaveBeenCalled();
   });
@@ -118,7 +148,7 @@ describe.each(cases)("$id private token lifecycle", ({ id, token, host }) => {
     await provider.disconnect();
     vi.mocked(getLocalRefreshToken).mockResolvedValue(null);
     await expect(provider.resolveBlob("file-id")).rejects.toThrow(
-      "Connect this storage provider"
+      "needs to be connected again on this device"
     );
     expect(deleteLocalRefreshToken).toHaveBeenCalledExactlyOnceWith(
       "alice",

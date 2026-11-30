@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AudioDraft } from "@/lib/byos/draft-store";
+import { ByosReconnectRequiredError } from "@/lib/byos/types";
 import { replayAudioDrafts } from "@/lib/byos/upload-queue";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
 
@@ -190,6 +191,28 @@ describe("durable BYOS upload queue", () => {
     expect(
       sqlite.prepare("SELECT count(*) AS count FROM reference").get()
     ).toEqual({ count: 0 });
+  });
+  it("retains a draft and identifies the provider when reconnection is needed", async () => {
+    queue();
+    mocks.reserve.mockRejectedValueOnce(
+      new ByosReconnectRequiredError("google-drive")
+    );
+    await replayAudioDrafts(db, options, () => true);
+    expect(mocks.drafts.get("alice:draft-1")).toMatchObject({
+      reconnectProvider: "google-drive",
+      error:
+        "Upload waiting. Google Drive needs to be connected again on this device.",
+    });
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+  it("clears reconnect guidance when a later failure is temporary", async () => {
+    const draft = queue();
+    draft.reconnectProvider = "google-drive";
+    mocks.reserve.mockRejectedValueOnce(new Error("network unavailable"));
+    await replayAudioDrafts(db, options, () => true);
+    expect(
+      mocks.drafts.get("alice:draft-1")?.reconnectProvider
+    ).toBeUndefined();
   });
   it("retries persistence without a duplicate upload or reference", async () => {
     queue();

@@ -10,6 +10,18 @@ export const BYOS_PROVIDER_IDS = ["google-drive", "dropbox"] as const;
 
 export type ByosProviderId = (typeof BYOS_PROVIDER_IDS)[number];
 
+export class ByosReconnectRequiredError extends Error {
+  readonly providerId: ByosProviderId;
+
+  constructor(providerId: ByosProviderId) {
+    super(
+      `${providerId === "google-drive" ? "Google Drive" : "Dropbox"} needs to be connected again on this device.`
+    );
+    this.name = "ByosReconnectRequiredError";
+    this.providerId = providerId;
+  }
+}
+
 export type ByosConnectionStatus =
   | "unconfigured"
   | "unconnected"

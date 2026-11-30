@@ -5,12 +5,13 @@ import {
 } from "./local-secret-store";
 import { consumePkceTransaction, createPkceTransaction } from "./pkce";
 import { validateFolderName } from "./storage-config";
-import type {
-  ByosAccessToken,
-  ByosConnectionStatus,
-  ByosProviderId,
-  ByosStorageProvider,
-  ByosUploadedFile,
+import {
+  type ByosAccessToken,
+  type ByosConnectionStatus,
+  type ByosProviderId,
+  ByosReconnectRequiredError,
+  type ByosStorageProvider,
+  type ByosUploadedFile,
 } from "./types";
 
 const WORKER_URL = import.meta.env.VITE_WORKER_URL || "http://localhost:8787";
@@ -158,9 +159,7 @@ abstract class BrowserStorageProvider implements ByosStorageProvider {
       this.id
     );
     if (!refreshToken) {
-      throw new Error(
-        "Connect this storage provider before using audio files."
-      );
+      throw new ByosReconnectRequiredError(this.id);
     }
     try {
       const token = await this.refreshAccessToken(refreshToken);
@@ -269,6 +268,21 @@ class GoogleDriveProvider extends BrowserStorageProvider {
         body: JSON.stringify(payload),
       }
     );
+    if (!response.ok && payload.grantType === "refresh_token") {
+      const error: unknown = await response
+        .clone()
+        .json()
+        .catch(() => null);
+      if (
+        response.status === 401 &&
+        error &&
+        typeof error === "object" &&
+        "error" in error &&
+        error.error === "invalid_grant"
+      ) {
+        throw new ByosReconnectRequiredError(this.id);
+      }
+    }
     assertSuccess(response, "Google authorization");
     const result = await parseJson<GoogleTokenPayload>(
       response,

@@ -11,6 +11,7 @@ import {
   updateAudioDraft,
 } from "./draft-store";
 import { type ByosProviderOptions, createByosProviders } from "./providers";
+import { ByosReconnectRequiredError } from "./types";
 
 const active = new Map<string, AbortController>();
 const [activeIds, setActiveIds] = createSignal<string[]>([]);
@@ -116,10 +117,15 @@ export async function replayAudioDrafts(
           await persistDb();
           await deleteAudioDraft(options.userId, draft.id);
           window.dispatchEvent(new Event("byos-upload-complete"));
-        } catch {
+        } catch (error) {
           if (!controller.signal.aborted && stillCurrent()) {
-            draft.error =
-              "Upload waiting. Check your connection and storage settings, then retry.";
+            draft.reconnectProvider =
+              error instanceof ByosReconnectRequiredError
+                ? error.providerId
+                : undefined;
+            draft.error = draft.reconnectProvider
+              ? `Upload waiting. ${error instanceof Error ? error.message : ""}`
+              : "Upload waiting. Check your connection and storage settings, then retry.";
             await updateAudioDraft(draft);
           }
         } finally {

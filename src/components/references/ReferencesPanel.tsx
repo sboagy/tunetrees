@@ -33,6 +33,7 @@ import {
   registerReferenceDraftCapture,
 } from "@/lib/byos/draft-store";
 import { getStorageConfig } from "@/lib/byos/provider-selection";
+import { ByosReconnectRequiredError } from "@/lib/byos/types";
 import {
   cancelAudioUpload,
   isAudioUploadActive,
@@ -417,8 +418,17 @@ export const ReferencesPanel: Component = () => {
             userId: currentUser.id,
             getAppAccessToken: () => session()?.access_token,
           });
-        } catch {
-          toast.error("This audio is unavailable on this device.");
+        } catch (error) {
+          if (error instanceof ByosReconnectRequiredError) {
+            toast.error(error.message, {
+              action: {
+                label: "Storage settings",
+                onClick: () => openUserSettings("storage-provider"),
+              },
+            });
+          } else {
+            toast.error("This audio is unavailable on this device.");
+          }
           return;
         }
       }
@@ -615,6 +625,15 @@ export const ReferencesPanel: Component = () => {
                 ? "Uploading…"
                 : draft.error || "Queued for upload"}
             </p>
+            <Show when={draft.reconnectProvider}>
+              <button
+                type="button"
+                class="min-h-11 underline mr-3"
+                onClick={() => openUserSettings("storage-provider")}
+              >
+                Storage settings
+              </button>
+            </Show>
             <button
               type="button"
               class="min-h-11 underline mr-3"
