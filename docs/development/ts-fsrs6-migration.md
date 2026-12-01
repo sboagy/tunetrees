@@ -1,8 +1,11 @@
 # ts-fsrs 6 package upgrade (#899)
 
+This is the historical record of the 6.0.0 upgrade in November 2026.
+For the current integration, see [scheduling](../reference/scheduling.md).
+
 ## Model and API boundary
 
-TuneTrees pins `ts-fsrs` to 6.0.0 and continues to use the FSRS-6 model.
+At the time, TuneTrees pinned `ts-fsrs` to 6.0.0 and continued to use the FSRS-6 model.
 Package v5 already used FSRS-6; upgrading the package is separate from adopting
 FSRS-7. Node 24 is required, matching the supported app runtime.
 

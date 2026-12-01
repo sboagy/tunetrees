@@ -266,6 +266,42 @@ describe("FSRS package migration compatibility", () => {
     }
   );
 
+  // Captured with ts-fsrs 6.0.0 before the 6.0.1 fuzzing update.
+  it.each([
+    [0, 1, "2026-11-06T12:01:00.000Z", 0],
+    [0, 2, "2026-11-06T12:05:30.000Z", 0],
+    [0, 3, "2026-11-06T12:10:00.000Z", 0],
+    [0, 4, "2026-11-15T12:00:00.000Z", 9],
+    [1, 1, "2026-11-06T12:01:00.000Z", 0],
+    [1, 2, "2026-11-06T12:05:30.000Z", 0],
+    [1, 3, "2026-11-06T12:10:00.000Z", 0],
+    [1, 4, "2027-02-26T12:00:00.000Z", 112],
+    [2, 1, "2026-11-06T12:10:00.000Z", 0],
+    [2, 2, "2027-02-13T12:00:00.000Z", 99],
+    [2, 3, "2027-02-17T12:00:00.000Z", 103],
+    [2, 4, "2027-02-26T12:00:00.000Z", 112],
+    [3, 1, "2026-11-06T12:10:00.000Z", 0],
+    [3, 2, "2026-11-06T12:15:00.000Z", 0],
+    [3, 3, "2027-02-17T12:00:00.000Z", 103],
+    [3, 4, "2027-02-26T12:00:00.000Z", 112],
+  ])(
+    "preserves fuzzed state %i and rating %i",
+    async (state, quality, due, scheduledDays) => {
+      const service = scheduler(prefs, options);
+      service.config.fuzz = true;
+      const review = { ...input, quality };
+      const schedule =
+        state === 0
+          ? await service.processFirstReview(review)
+          : await service.processReview(
+              review,
+              history({ state, stability: 100 })
+            );
+      expect(schedule.nextDue.toISOString()).toBe(due);
+      expect(schedule.scheduled_days).toBe(scheduledDays);
+    }
+  );
+
   it("rejects invalid persisted state rather than discarding learned memory", async () => {
     const service = scheduler(prefs, options);
     await expect(
