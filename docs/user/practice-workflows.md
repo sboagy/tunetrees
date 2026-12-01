@@ -1,0 +1,105 @@
+# Practicing with daily and multi-day queues
+
+> **Draft for review — November 30, 2026.** These instructions cover the Practice grid. They have been checked against source, but not yet walked through in the app.
+
+## Where your practice tunes come from
+
+New to TuneTrees? Start with [Getting Started](getting-started.md) to set up your account, create a repertoire, and add your first tunes. Then return here to plan your practice sessions.
+
+**Catalog → Repertoire → Practice queue**
+
+- **Catalog:** browse tunes you might want to play and add chosen tunes to your repertoire.
+- **Repertoire:** your collection of tunes to learn, maintain, or rehearse. You can also create a custom tune here if it is missing from the catalog.
+- **Practice queue:** a selection from that repertoire to work on. TuneTrees selects tunes using their practice goals, due dates, and workload settings. You can also choose specific repertoire tunes with **Add To Review**.
+
+Adding a tune to your repertoire makes it available for practice; it does not mean every tune will appear in every queue. Completing a tune in a queue leaves it in your repertoire for future practice.
+
+## Your queue is a batch of tunes
+
+A practice queue is a list of tunes to work on. Play a tune, rate how it went, and choose **Submit** to save your practice. You can finish a queue in one session or keep working through it over several days.
+
+The queue's date names the batch, not the day you practiced. If you rate a tune on Thursday in Monday's queue, that is Thursday practice. A submitted tune is completed for that queue; it does not mean you have finished learning it.
+
+> **Known issues right now**
+>
+> - Submit ratings as you go, and before closing the app or changing dates. Unsubmitted ratings and notes can currently be lost, even during a reload within the same queue. Submitting promptly reduces, but does not remove, this risk.
+> - Avoid opening future dates. Although described as previews, they can save queues and change which queue opens later.
+> - Check the date and tunes after selecting today. If no queue appears for today, keep using your most recent queue for now. Browser reload is not a reliable way to create today's queue.
+
+## A practice session
+
+Each tune has a practice goal, such as remembering it (**Recall**). The rating choices depend on that goal.
+
+1. Open **Practice** and check the repertoire and queue date.
+2. Play tunes and rate how they went. For Recall, choose **Again**, **Hard**, **Good**, or **Easy**.
+3. Choose **Submit** to save the ratings you have selected. Check that submission succeeds; if an error appears, use the offered recovery action.
+4. Stop when you need to. Leave tunes you did not play unrated.
+
+You can rate after each tune or at the end of the session. TuneTrees uses the time you select the rating as the practice time. Submit during that session rather than leaving ratings until tomorrow; submitting later does not change their original practice time.
+
+Do not rate an unplayed tune just to clear the queue.
+
+## Next time: start fresh or keep going?
+
+You do not need to enable a different mode. When you return, choose one:
+
+- **Start fresh:** use today's queue to reconsider what needs attention. On desktop, choose **New Practice Queue** when it appears in the Practice toolbar. On phones, choose the amber list-and-arrow button beside **Submit** when it appears. If you manually selected an older date, use the queue date selector to return to today; see the known issue above if no queue appears.
+- **Keep going:** check that the same queue date is selected, then continue the tunes you have not submitted. If necessary, find that date in the queue selector.
+
+As a practical checkpoint, consider starting today's queue after two or three practice sessions, or when you have finished most of the current queue. This gives newly due tunes a chance to appear. It is a suggestion for reviewing your workload, not a rule you must follow: tunes outside a retained queue are not automatically added as they become due.
+
+### An example week
+
+On Monday you submit 8 tunes from a 12-tune queue and stop. On Tuesday you choose Tuesday's queue for a fresh selection. The four tunes you did not play on Monday remain unpracticed; some may wait if other tunes fill Tuesday's queue.
+
+You skip Wednesday. On Thursday you keep Tuesday's queue and continue where you left off. Your new ratings count as Thursday practice. You can repeat a submitted tune or add more tunes without creating another queue. At the next session, you can choose a fresh queue again.
+
+## Doing more
+
+On desktop, **Add More** and **Show Submitted** are in the Practice toolbar. On phones, open the three-dot **More options** menu.
+
+### Add more tunes
+
+Choose **Add More**, enter a count, then choose **Add**. Fewer tunes may be added if there are not enough available. The queue keeps its date.
+
+Currently, Add More chooses work relative to that queue's date. Adding tunes to an older queue does not necessarily give you today's priorities.
+
+### Repeat a tune you have already submitted
+
+1. Turn on **Show Submitted** to reveal submitted tunes.
+2. In the tune's row, open the dropdown showing its submitted rating and choose **Practice Again**.
+3. Play it, rate this attempt, and choose **Submit**.
+
+The new attempt is saved alongside the earlier practice. Starting a repeat alone does not save another attempt; canceling it preserves the earlier completion.
+
+**Again** is a Recall rating for the attempt you just made. **Practice Again** starts another attempt on a submitted tune. A tune does not automatically return to unfinished work when you rate it Again or when it becomes due again.
+
+### Choose particular tunes
+
+For a performance or group session, select the tunes in **Repertoire** and choose **Add To Review**. Return to **Practice** and check the destination queue. Use **Practice Again** for further attempts on tunes already submitted there.
+
+## After a break or with a large backlog
+
+You do not need to create queues or ratings for the days you missed. Resume your previous queue or choose today's queue, then rate how you play now. For Recall, scheduling takes the time since your previous practice into account.
+
+Keep the session manageable. If today's and recently overdue tunes fill the queue, older neglected tunes may keep waiting. Choose particular neglected tunes from **Repertoire** when you want to work on them.
+
+To change workload limits, open **User Settings → Goals**, edit the goal, and look for **Minimum Reviews per Day** and **Maximum Reviews per Day**. These limits control how many tunes each goal contributes to the queue. They do not tell you how long to practice. A 30-tune queue kept for three days is not automatically divided into ten tunes per day, and repeating tunes takes additional time.
+
+Checking **Unlimited** under **Maximum Reviews per Day** removes the maximum on how many due tunes are selected. Multi-day practice does not require it. Changing a Recall maximum can also change how soon future reviews are scheduled; use **Add More** for extra work in one session instead of changing that setting just to enlarge a queue.
+
+## Where did my tune go?
+
+| Your question | What to do |
+| --- | --- |
+| Where did the tune I just submitted go? | Turn on **Show Submitted**. Submitted tunes may be hidden. |
+| Why is Monday's queue still showing? | Check its date and choose whether to continue or start today's queue. A queue can stay selected across days. |
+| I finished everything — now what? | Stop, repeat a tune, or use **Add More**. Finishing does not automatically create another queue. |
+| The queue looks empty. Am I caught up? | Turn on **Show Submitted** first. Hidden submitted tunes or an empty queue do not mean your whole repertoire is up to date. |
+| Why is a due tune missing? | Check **Repertoire** and add it deliberately if you want to practice it. An older queue does not automatically gain newly due tunes, and a fresh queue may have room for only some due tunes. |
+| Why didn't selecting today give me a different list? | Check the displayed date. Selecting an existing queue resumes it; it does not create a second batch for the same date. See the known issue above if today's queue does not yet exist. |
+| I'm using another device. Where is my queue? | Check synchronization, repertoire and queue date. The selected date may differ between devices. |
+
+### Can I keep one queue forever?
+
+That workflow is not yet established. For now, reconsider the queue after a few sessions rather than relying on maintaining it indefinitely.

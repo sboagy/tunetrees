@@ -165,6 +165,8 @@ Investigate whether fuzz should be on by default for Recall/FSRS goals. Compare 
 
 ## Proposed musician workflow
 
+The [draft user guide](../user/practice-workflows.md) translates these workflows into musician-facing instructions. The publication checklist below identifies decisions and interaction checks needed before publication; it does not approve additional behavior.
+
 These are intended workflows, not safety certification of the current app. F3 must be resolved before relying on drafts across reloads or queue navigation. Submitting before switching is sensible but is not a complete workaround for staging-triggered timezone deletion. No assurance that deleted notes can be recovered is made.
 
 ### One queue per practice day
@@ -199,6 +201,36 @@ Unresolved pattern requiring more work: keep one queue indefinitely, adding and 
 Protect issue #961's scope boundary by distinguishing between **supporting daily and multi-day queues reliably** and **supporting an indefinitely maintained queue**. The latter introduces additional decisions about removal, re-entry, empty queues, and discoverability. It may be valuable to the musician, but it deserves an explicit choice rather than becoming an incidental requirement.
 
 Several existing child issues address capabilities useful to both patterns. Completing those shared capabilities does not, by itself, approve perpetual-queue support or make it an additional acceptance requirement for this epic. Decide explicitly whether any remaining perpetual-queue work belongs in #961 or a separate follow-up.
+
+## User-guide review and publication checklist
+
+The user guide describes the reviewed behavior, with a single known-issues notice. Approved future behavior belongs here until implemented and verified: Add More should prioritize today, and submitted tunes becoming due again should be discoverable without automatically reopening them. Precise timing, hidden-row treatment and controls remain open.
+
+Writing the guide exposed these product questions; they are candidates for investigation, not newly approved UI requirements:
+
+- **Starting today:** provide a discoverable route whether today's queue exists or not, including after manual selection (#961, #982). At the reviewed source, desktop has a visible **New Practice Queue** label. Mobile has an amber list/arrow icon beside Submit with a screen-reader label of the same name; the review's claim that both layouts are tooltip-only is incorrect. Touch discoverability still needs evaluation. A consistently available, visibly labeled action is a proposal, not a settled design.
+- **Finding submitted tunes:** verify users can discover repeats and due-again tunes when Show Submitted is off (#984). Do not rely on documentation to repair an undiscoverable interaction.
+- **New work outside a retained queue:** consider whether an in-app indication of other due tunes would help (#984, #985). No count, badge or additional toolbar control is approved. A suggested checkpoint after a few sessions is workflow advice, not a scheduler guarantee or fixed refresh policy.
+- **Preview and draft safety:** a shorter guide cannot make these defects safe. Preserve the safety-first investigation order; verify draft preservation, read-only previews and day boundaries before publishing reliable workflow claims (#981, #980, #982, #983).
+
+The review's suggested “most recently due first” wording would misdescribe sorting within overdue groups. The user guide instead explains the outcome: today's and recently overdue work can fill the queue before older neglected tunes.
+
+### Publication checklist
+
+- [ ] Link the user guide's first explanation of goals to a musician-facing goals guide when that document exists.
+
+- [ ] Verify draft and note preservation before presenting either workflow as safe (#981).
+- [ ] Specify and test the exact route to today's queue when it exists and when it does not, including after manual selection. Distinguish selecting, refreshing, and adding work; verify labels and placement on desktop and mobile (#961, #982).
+- [ ] Resolve day boundaries and the short-interval minimum so “today” and “next day” have an explanation musicians can rely on (#982, #983).
+- [ ] Verify Add More uses today's priorities; decide how tunes already practiced today are handled before updating the user instructions (#985).
+- [ ] Design and verify due-again discovery, including when submitted tunes are hidden, before adding a click-by-click instruction (#984).
+- [ ] Add queue-removal instructions only after its controls, draft handling, re-entry and empty-queue behavior are agreed (#955). Keep perpetual queues explicitly unresolved unless separately approved.
+- [ ] Verify future-date previews do not save queues or affect selection before documenting them as previews (#980).
+- [ ] Walk through Monday-to-Thursday practice, an incomplete daily queue, an empty queue, a repeat/cancel, and a device switch. Check that the guide explains every decision without requiring knowledge of the scheduler implementation.
+- [ ] Reconcile the older Getting Started, Features and FAQ guidance before publication. In particular, browser reload does not regenerate the queue, refresh is not a safe recovery instruction for unsubmitted work, and practice is not limited to Recall ratings.
+
+- [ ] Verify the grid instructions in the actual app and separately establish the flashcard repeat path before broadening the guide's scope. Add labeled desktop/mobile screenshots when controls stabilize.
+- [ ] Check the single known-issues notice still gives useful actions without implying prompt Submit prevents staging-triggered deletion. Do not replace unresolved navigation with an invented recovery sequence.
 
 ## #959 calendar recommendation — proposed, not approved
 
