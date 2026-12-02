@@ -12,7 +12,7 @@ Implementation and browser acceptance for #981 are complete. Practice reads pres
 
 After both CodeRabbit fixes, the full five-command quality gate passed with 1,571 unit tests. The isolated Chromium rerun passed all five #981 cases plus authentication setup in 49.3 seconds. The user also reported a passing full E2E run on the earlier implementation. The final acceptance changes were verified with the focused spec.
 
-Draft PR #992 remains open. Before release, update its description with the three upstream limitations, share the final workflow evidence with epic #961, and coordinate the single-user cutover. The generator dependency is pinned to the pushed commit from open oosync PR #94. Upstream follow-ups cover rejected-upload recovery, physical deletes, and delayed offline uploads. [TuneTrees PR #992](https://github.com/sboagy/tunetrees/pull/992) · [Epic #961](https://github.com/sboagy/tunetrees/issues/961) · [oosync #93](https://github.com/sboagy/oosync/issues/93) · [oosync #95](https://github.com/sboagy/oosync/issues/95) · [oosync #96](https://github.com/sboagy/oosync/issues/96)
+Draft PR #992 remains open. Before release, update its description with the three upstream limitations, share the final workflow evidence with epic #961, and coordinate the single-user cutover. TuneTrees pins the merged oosync PR #94 commit on `main` (`758a25caea86b19c66a0692de468c1bdca9a9036`). Upstream follow-ups cover rejected-upload recovery, physical deletes, and delayed offline uploads. [TuneTrees PR #992](https://github.com/sboagy/tunetrees/pull/992) · [Epic #961](https://github.com/sboagy/tunetrees/issues/961) · [oosync #93](https://github.com/sboagy/oosync/issues/93) · [oosync #95](https://github.com/sboagy/oosync/issues/95) · [oosync #96](https://github.com/sboagy/oosync/issues/96)
 
 ## Status and authorization
 
@@ -29,7 +29,8 @@ Draft PR #992 remains open. Before release, update its description with the thre
 - [x] Begin implementation preflight: inspect installed codegen FK support and local transient row count.
 - [x] Implement and validate composite-FK generator support in `oosync.worktrees/981_pres_evals_oo_1`.
 - [x] Commit/push the oosync dependency: `2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`; open [oosync PR #94](https://github.com/sboagy/oosync/pull/94).
-- [x] Pin the pushed oosync dependency in TuneTrees before integrating the new schema (`2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`); PR #94 remains unmerged by user choice.
+- [x] Test the new schema against the oosync PR head (`2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`) before the upstream merge.
+- [x] Update the TuneTrees package and lockfile to the merged oosync SHA. Its Git tree matches the tested PR head.
 - [x] Accept the returning-device deletion limitation for #981. Keep physical deletes for `table_transient_data` and leave propagation to [sboagy/oosync#95](https://github.com/sboagy/oosync/issues/95).
 - [x] Implement source migration, generated contract and scoped readers/writers.
 - [x] Complete focused tests, browser/sync acceptance and repository checks.
