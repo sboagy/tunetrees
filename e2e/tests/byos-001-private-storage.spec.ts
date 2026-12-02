@@ -208,9 +208,10 @@ test.describe("BYOS-001: private storage regressions", () => {
       await expect(link).toBeVisible({ timeout: 20000 });
       await link.click();
       await expect(
-        second.getByText(
-          "Dropbox needs to be connected again on this device. Reconnect the original account to play this audio."
-        )
+        second.getByText("Dropbox needs to be connected again on this device.")
+      ).toBeVisible({ timeout: 10000 });
+      await expect(
+        second.getByText("Reconnect the original account to play this audio.")
       ).toBeVisible({ timeout: 10000 });
       await expect(
         second.getByRole("button", { name: "Reconnect storage" })

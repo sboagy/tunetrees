@@ -1,5 +1,6 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { decryptJsonForSession } from "@/lib/byos/session-crypto";
 import ByosCallback from "@/routes/byos/callback";
 
 const mocks = vi.hoisted(() => ({
@@ -94,12 +95,14 @@ describe("storage OAuth callback", () => {
     mocks.complete.mockRejectedValueOnce(new Error("cancelled"));
     render(() => <ByosCallback />);
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledOnce());
-    expect(JSON.parse(sessionStorage.getItem("byos-reconnect-error")!)).toEqual(
-      {
-        userId: "alice",
-        providerId: "google-drive",
-      }
-    );
+    expect(
+      await decryptJsonForSession(
+        sessionStorage.getItem("byos-reconnect-error")!
+      )
+    ).toEqual({
+      userId: "alice",
+      providerId: "google-drive",
+    });
     expect(mocks.save).not.toHaveBeenCalled();
   });
 

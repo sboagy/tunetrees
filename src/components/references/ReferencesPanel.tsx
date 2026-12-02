@@ -34,6 +34,7 @@ import {
 } from "@/lib/byos/draft-store";
 import { reconnectByosProvider } from "@/lib/byos/provider-manager";
 import { getStorageConfig } from "@/lib/byos/provider-selection";
+import { decryptJsonForSession } from "@/lib/byos/session-crypto";
 import {
   type ByosProviderId,
   ByosReconnectRequiredError,
@@ -62,6 +63,7 @@ import {
   updateReferenceOrder,
 } from "@/lib/db/queries/references";
 import { generateId } from "@/lib/utils/uuid";
+import { ByosPlaybackError } from "./ByosPlaybackError";
 import { ReferenceForm, type ReferenceFormData } from "./ReferenceForm";
 import { ReferenceList } from "./ReferenceList";
 
@@ -88,7 +90,7 @@ export const ReferencesPanel: Component = () => {
   const [isSaving, setIsSaving] = createSignal(false);
   const [revision, setRevision] = createSignal(0);
   const [playbackError, setPlaybackError] = createSignal<{
-    providerId: ByosProviderId;
+    providerId?: ByosProviderId;
     message: string;
   }>();
   const [reconnecting, setReconnecting] = createSignal(false);
@@ -158,22 +160,31 @@ export const ReferencesPanel: Component = () => {
     if (!userId) return;
     const raw = sessionStorage.getItem("byos-reconnect-error");
     if (!raw) return;
-    try {
-      const value: unknown = JSON.parse(raw);
-      if (
-        value &&
-        typeof value === "object" &&
-        "userId" in value &&
-        "providerId" in value &&
-        value.userId === userId &&
-        (value.providerId === "google-drive" || value.providerId === "dropbox")
-      ) {
-        setPlaybackError(new ByosReconnectRequiredError(value.providerId));
-        sessionStorage.removeItem("byos-reconnect-error");
-      }
-    } catch {
-      sessionStorage.removeItem("byos-reconnect-error");
-    }
+    void decryptJsonForSession(raw)
+      .then((value) => {
+        if (
+          value &&
+          typeof value === "object" &&
+          "userId" in value &&
+          "providerId" in value &&
+          value.userId === userId &&
+          (value.providerId === "google-drive" ||
+            value.providerId === "dropbox")
+        ) {
+          setPlaybackError({
+            providerId: value.providerId,
+            message: new ByosReconnectRequiredError(value.providerId).message,
+          });
+        }
+      })
+      .catch(() => {
+        // A missing session key or invalid ciphertext makes the marker unusable.
+      })
+      .finally(() => {
+        if (sessionStorage.getItem("byos-reconnect-error") === raw) {
+          sessionStorage.removeItem("byos-reconnect-error");
+        }
+      });
   });
   createEffect(() => {
     const userId = user()?.id;
@@ -482,8 +493,8 @@ export const ReferencesPanel: Component = () => {
             mediaAsset.byosProvider === "dropbox"
           ) {
             setPlaybackError({
-              providerId: mediaAsset.byosProvider,
-              message: "This audio is unavailable. Check your connection.",
+              message:
+                "This audio is temporarily unavailable. Check your connection and try again.",
             });
           } else {
             toast.error("This audio is unavailable on this device.");
@@ -640,20 +651,12 @@ export const ReferencesPanel: Component = () => {
       {/* Add reference form */}
       <Show when={playbackError()}>
         {(error) => (
-          <div class="my-2 text-sm" role="status">
-            <p>
-              {error().message} Reconnect the original account to play this
-              audio.
-            </p>
-            <button
-              type="button"
-              class="min-h-11 underline"
-              disabled={reconnecting()}
-              onClick={() => void reconnect(error().providerId)}
-            >
-              Reconnect storage
-            </button>
-          </div>
+          <ByosPlaybackError
+            message={error().message}
+            providerId={error().providerId}
+            reconnecting={reconnecting()}
+            onReconnect={(providerId) => void reconnect(providerId)}
+          />
         )}
       </Show>
       <Show when={reconnectError()}>
@@ -707,12 +710,12 @@ export const ReferencesPanel: Component = () => {
                 ? "Uploading…"
                 : draft.error || "Queued for upload"}
             </p>
-            <Show when={draft.error && draft.destination}>
+            <Show when={draft.reconnectProvider}>
               <button
                 type="button"
                 class="min-h-11 underline mr-3"
                 disabled={reconnecting()}
-                onClick={() => void reconnect(draft.destination!.providerId)}
+                onClick={() => void reconnect(draft.reconnectProvider!)}
               >
                 Reconnect storage
               </button>
