@@ -6,6 +6,7 @@ import codegenConfig from "../../../oosync.codegen.config.json";
 import { initializeViews } from "../../../src/lib/db/init-views";
 import { installSyncTriggers } from "../../../src/lib/db/install-triggers";
 import { getPracticeList } from "../../../src/lib/db/queries/practice";
+import { clearPracticeEvaluationDraft } from "../../../src/lib/goals/staging";
 import { getTestSqlite } from "./sqlite-wasm-test-utils";
 
 vi.mock("../../../src/lib/db/client-sqlite", () => ({ persistDb: vi.fn() }));
@@ -139,6 +140,37 @@ describe("practice reads preserve unsubmitted data", () => {
       raw.exec(`SELECT has_staged, recall_eval, note_private, purpose, latest_practiced, notes
       FROM practice_list_staged WHERE repertoire_id = 'rep'`)[0].values
     ).toEqual([[0, null, null, null, null, "Saved Notes-panel text"]]);
+  });
+
+  it("adds only the cleared entry's composite delete key to the outbox", () => {
+    raw.run(
+      `INSERT INTO daily_practice_queue (id,user_ref,repertoire_ref,tune_ref,window_start_utc,window_end_utc,bucket,order_index,snapshot_coalesced_ts,generated_at,last_modified_at)
+      VALUES ('later','owner','rep','tune',?, ?,1,0,?,?,?)`,
+      [thursday, "2026-11-27T00:00:00", thursday, thursday, thursday]
+    );
+    raw.run(`INSERT INTO table_transient_data (queue_entry_id,user_id,repertoire_id,tune_id,recall_eval,last_modified_at)
+      VALUES ('later','owner','rep','tune','hard','2026-11-26T09:00:00')`);
+    const before = Number(
+      raw.exec("SELECT MAX(rowid) FROM sync_push_queue")[0].values[0][0]
+    );
+    clearPracticeEvaluationDraft(db, {
+      queueEntryId: "later",
+      userId: "owner",
+      repertoireId: "rep",
+      tuneId: "tune",
+    });
+    expect(
+      raw.exec(
+        `SELECT table_name,operation,json_extract(row_id,'$.queue_entry_id'),json_extract(row_id,'$.user_id'),json_extract(row_id,'$.repertoire_id'),json_extract(row_id,'$.tune_id') FROM sync_push_queue WHERE rowid > ${before}`
+      )[0].values
+    ).toEqual([
+      ["table_transient_data", "DELETE", "later", "owner", "rep", "tune"],
+    ]);
+    expect(
+      raw.exec(
+        "SELECT queue_entry_id FROM table_transient_data WHERE user_id='owner' AND repertoire_id='rep'"
+      )[0].values
+    ).toEqual([["monday-entry"]]);
   });
 
   it("preserves drafts when no fallback queue exists", async () => {

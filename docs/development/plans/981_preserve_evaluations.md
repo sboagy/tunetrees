@@ -6,6 +6,14 @@ Branch: `981_pres_evals`
 Updated: 2026-12-02
 Source baseline: `bbf020d3980f42a1de0d77f01362ee113c061fcb`
 
+## Current status
+
+Implementation and browser acceptance for #981 are complete. Practice reads preserve unsubmitted evaluations, each queue entry owns its draft, and Submit consumes only the reviewed entry. Repertoire shows saved values. Saved Notes-panel records are independent of staging and Submit.
+
+After both CodeRabbit fixes, the full five-command quality gate passed with 1,571 unit tests. The isolated Chromium rerun passed all five #981 cases plus authentication setup in 49.3 seconds. The user also reported a passing full E2E run on the earlier implementation. The final acceptance changes were verified with the focused spec.
+
+Draft PR #992 remains open. Before release, update its description with the three upstream limitations, share the final workflow evidence with epic #961, and coordinate the single-user cutover. The generator dependency is pinned to the pushed commit from open oosync PR #94. Upstream follow-ups cover rejected-upload recovery, physical deletes, and delayed offline uploads. [TuneTrees PR #992](https://github.com/sboagy/tunetrees/pull/992) · [Epic #961](https://github.com/sboagy/tunetrees/issues/961) · [oosync #93](https://github.com/sboagy/oosync/issues/93) · [oosync #95](https://github.com/sboagy/oosync/issues/95) · [oosync #96](https://github.com/sboagy/oosync/issues/96)
+
 ## Status and authorization
 
 - [x] Investigate read-triggered deletion and distinguish saved notes from transient fields.
@@ -23,8 +31,8 @@ Source baseline: `bbf020d3980f42a1de0d77f01362ee113c061fcb`
 - [x] Commit/push the oosync dependency: `2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`; open [oosync PR #94](https://github.com/sboagy/oosync/pull/94).
 - [x] Pin the pushed oosync dependency in TuneTrees before integrating the new schema (`2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`); PR #94 remains unmerged by user choice.
 - [x] Accept the returning-device deletion limitation for #981. Keep physical deletes for `table_transient_data` and leave propagation to [sboagy/oosync#95](https://github.com/sboagy/oosync/issues/95).
-- [ ] Implement source migration, generated contract and scoped readers/writers.
-- [ ] Complete focused tests, browser/sync acceptance and repository checks.
+- [x] Implement source migration, generated contract and scoped readers/writers.
+- [x] Complete focused tests, browser/sync acceptance and repository checks.
 - [ ] Execute the separately coordinated deployment.
 
 On 2026-12-02, the user moved this plan to `docs/development/plans/981_preserve_evaluations.md` and authorized committing/pushing the plan, opening a brief draft PR, then proceeding with implementation. Use this tracked file as the implementation checklist and mark `- [x]` only when the corresponding work is complete. Production deployment remains separately coordinated. If a product question is necessary, ask and stop until the user answers.
@@ -38,10 +46,6 @@ An evaluation entered in Monday's queue belongs exclusively to Monday's queue en
 Successful Submit consumes only the matching entry's reviewed transient row. Existing explicit clear/cancel and note recovery remain available. Queue reads never mutate transient data. “Preserve as left” applies to navigation; it does not bypass stale-context checks after another practice event or a deliberate goal change.
 
 Saved Notes-panel notes remain in the independent `note` table. Preserve any existing transient `note_private`, `note_public` and `purpose` values within their entry as defensive compatibility behavior, without inventing an editor for those fields.
-
-## Readiness
-
-D1 and D2 are resolved. No product decision remains open from the review; the codegen dependency is implemented, validated and pushed in oosync PR #94, pending consumer pinning. The deterministic-ID proposal is withdrawn; retain UUIDv7 entry IDs and the existing natural-key sync behavior. Queue-entry ownership and the simple single-user cutover remain approved. Implementation is authorized after the initial plan commit, push and draft PR are complete.
 
 ## Data model
 
@@ -62,31 +66,32 @@ Source confirms that independently created entries for the same owner/repertoire
 
 Retry limits, permanent rejection state, dependency-aware recovery and a possible user-directed reset belong to [sboagy/oosync#93](https://github.com/sboagy/oosync/issues/93), which already covers this problem. A preflight check or reconciliation UI is an idea to evaluate there, not approved #981 implementation. A preflight alone cannot prevent another device from writing afterward.
 
-- [ ] Preserve IDs on ordinary load/Refresh/Add More and reuse downloaded entries. Complete initial sync after the coordinated reset before offline practice; do not claim this prevents all future races.
-- [ ] Reproduce the divergent-ID case with the proposed FK, record which operations fail and whether unrelated work on that device is affected. With synchronized parents, verify independent drafts on both clients and exact-entry deletion on the originating client and server; independent conflicting creation need not converge automatically under the accepted scope.
-- [ ] Verify current error visibility and supported recovery behavior. Record any reliance on #93 explicitly; do not claim bounded retries, isolated per-row rejection or a safe reset recovery that has not been implemented/tested. Release notes must disclose the remaining failure mode if #93 is not yet available.
+- [x] Preserve IDs on ordinary load, Refresh and Add More and reuse downloaded entries. Step 4 of the cutover covers initial queue sync on each production client.
+- [x] Reproduce the divergent-ID upload at the Worker and verify the effect on unrelated work in the same transaction. The synchronized-parent browser scenario is tracked under Tests and acceptance.
+- [x] Trace error handling in the pinned client and record the recovery gap under #93. A failed Worker response leaves the upload pending. The sync service reports repeated non-network errors through the app’s sync error notification.
+- [x] Confirm the losing browser’s pending outbox and visible sync failure with a rejected upload.
 - [x] Keep the existing logical entry conflict target when adding the parent UNIQUE constraint. Check generator selection does not inadvertently change it.
-- [ ] Reject ambiguous entries for a tune in the same normalized window before staging. Space/T duplicates must not be resolved by silently selecting MIN(id) or merging evaluations.
+- [x] Reject ambiguous entries for a tune in the same normalized window before staging. Space/T duplicates must not be resolved by silently selecting MIN(id) or merging evaluations.
 
 ### 1. Source schema and generated contract
 
 - [x] Read root/scoped AGENTS, `ARCHITECTURE.md`, the shared PWA architecture and `docs/development/schema-promotion.md` before implementation. The planning review has consulted the architecture/runbook; source edits must follow current instructions.
-- [ ] Create a Supabase migration for the reference, primary key and required ownership validation. Inventory dependent views/functions/triggers and constraints before altering the key, including `guard_staged_goal_visibility` in `20261117090000...`, the loop in `20261117100000...`, and the baseline readable/practice views. Identify authoritative sources; leave duplicate `sql_scripts/view_practice_list_staged*.sql` / `scripts/create-views*.ts` variants untouched unless an active workflow uses them.
-- [ ] Treat this as a breaking schema change using the explicitly agreed manual single-user cutover below, not as a rolling-compatible standard promotion. No legacy draft backfill, dual-write scheme or expand/contract compatibility layer is planned.
+- [x] Create a Supabase migration for the reference, primary key and required ownership validation. Inventory dependent views/functions/triggers and constraints before altering the key, including `guard_staged_goal_visibility` in `20261117090000...`, the loop in `20261117100000...`, and the baseline readable/practice views. Identify authoritative sources; leave duplicate `sql_scripts/view_practice_list_staged*.sql` / `scripts/create-views*.ts` variants untouched unless an active workflow uses them.
+- [x] Treat this as a breaking schema change using the explicitly agreed manual single-user cutover below, not as a rolling-compatible standard promotion. No legacy draft backfill, dual-write scheme or expand/contract compatibility layer is planned.
 - [x] Make an unexpected nonempty transient table a clear stop condition for the cutover migration; do not silently truncate it or assign old rows to guessed entries. Fresh test databases and the agreed emptied database are supported.
-- [ ] Apply to local Postgres (`npx supabase db push --local` or the repository equivalent), then run `npm run codegen:schema`. Reset/reinitialize local browser SQLite through the supported workflow; adjust migration/version inputs as required by that workflow, never generated wrappers directly.
-- [ ] Inspect generator-produced SQLite/Postgres schema, table metadata, composite outbox keys, Worker upsert/delete conflict handling and dependency ordering. Existing sync metadata already orders queue entries before transient data and local apply defers FK failures; retain this and test it rather than inventing new ordering infrastructure. Separately verify dependent deletes precede parent deletes.
+- [x] Apply to local Postgres (`npx supabase db push --local` or the repository equivalent), then run `npm run codegen:schema`. Reset/reinitialize local browser SQLite through the supported workflow; adjust migration/version inputs as required by that workflow, never generated wrappers directly.
+- [x] Inspect generator-produced SQLite/Postgres schema, table metadata, composite outbox keys, Worker upsert/delete conflict handling and dependency ordering. Existing sync metadata already orders queue entries before transient data and local apply defers FK failures; retain this and test it rather than inventing new ordering infrastructure. Separately verify dependent deletes precede parent deletes.
 - [x] Update `oosync.codegen.config.json` only if necessary for the new field/policy. Prefer existing generator/runtime capabilities; do not assume an oosync change is needed. If required, follow its boundary instructions and land/pin it first.
 - [x] Run `npm run codegen:schema:check`, `npm run typecheck`, `npm run lint` and `npm run test:unit` once the implementation is coherent; run typecheck immediately after code changes as required by repository instructions.
 
 ### 2. Scope staging, mutation and async ownership
 
-- [ ] Thread `queue_entry_id` through staging input, draft identity, where predicates, upsert target, reviewed receipts, restoration after failures and explicit clear/recovery. Resolve the actual selected active entry; do not infer it from practice time or latest queue date.
-- [ ] Update `src/lib/goals/staging.ts`, `commit.ts`, `practice-session.ts` and their consumers in `src/routes/practice/` so reads and writes match entry plus owner/tune/repertoire.
-- [ ] Include entry identity in async request ownership and snapshot comparisons. A request started on Monday must never overwrite or restore Thursday's evaluation after navigation. Preserve existing lifetime and database/user checks.
-- [ ] `readGoalCommitItems` selects only matching transient rows for the selected queue. Commit validates receipt entry identity again and deletes only the consumed row; retry remains idempotent. Clear/cancel and reviewed-note recovery likewise affect only the specified entry.
-- [ ] Audit deliberate all-entry operations separately: goal assignment invalidates incompatible evaluations for that tune/repertoire across entries while preserving notes, and goal deletion continues checking all relevant pending work. Do not accidentally turn those into first-row-only queries after key expansion.
-- [ ] Audit every `tableTransientData`/`table_transient_data` caller, including legacy app services still callable, test APIs, diagnostics, SQL and fixtures. Retire or adapt paths that cannot supply a queue entry; do not synthesize a fallback that shares overrides across queues. If an active non-queue evaluation workflow needs a new policy, ask and wait.
+- [x] Thread `queue_entry_id` through staging input, draft identity, where predicates, upsert target, reviewed receipts, restoration after failures and explicit clear/recovery. Resolve the actual selected active entry; do not infer it from practice time or latest queue date.
+- [x] Update `src/lib/goals/staging.ts`, `commit.ts`, `practice-session.ts` and their consumers in `src/routes/practice/` so reads and writes match entry plus owner/tune/repertoire.
+- [x] Include entry identity in async request ownership and snapshot comparisons. A request started on Monday must never overwrite or restore Thursday's evaluation after navigation. Preserve existing lifetime and database/user checks.
+- [x] `readGoalCommitItems` selects only matching transient rows for the selected queue. Commit validates receipt entry identity again and deletes only the consumed row; retry remains idempotent. Clear/cancel and reviewed-note recovery likewise affect only the specified entry.
+- [x] Audit deliberate all-entry operations separately: goal assignment invalidates incompatible evaluations for that tune/repertoire across entries while preserving notes, and goal deletion continues checking all relevant pending work. Do not accidentally turn those into first-row-only queries after key expansion.
+- [x] Audit every `tableTransientData`/`table_transient_data` caller, including legacy app services still callable, test APIs, diagnostics, SQL and fixtures. Retire or adapt paths that cannot supply a queue entry; do not synthesize a fallback that shares overrides across queues. If an active non-queue evaluation workflow needs a new policy, ask and wait.
 
 Concrete caller checklist (not exhaustive):
 
@@ -96,21 +101,21 @@ Concrete caller checklist (not exhaustive):
 - [x] `assignment.ts`: replace the single-row `.get()` with explicit iteration across entries and evaluate each row's incompatible goal independently.
 - [x] `practice.ts:PracticeListStagedWithQueue` and `getPracticeList`: return the actual queue-row ID for grid/flashcard staging. Reject normalized-window ambiguity before choosing an entry.
 - [x] `commit.ts`: reuse existing `GoalCommitItem.queueRowId`, include entry in draft predicates and assert `draft.queueEntryId === item.queueRowId`; no extra receipt abstraction is needed.
-- [ ] `src/test/test-api.ts`: update tune-only transient lookup and joins around staging/queue reads so multiple entry overrides cannot multiply unrelated rows.
+- [x] `src/test/test-api.ts`: update tune-only transient lookup and joins around staging/queue reads so multiple entry overrides cannot multiply unrelated rows.
 
 ### 3. Keep grid overrides correctly scoped
 
-- [ ] Change practice view/query composition so queue entry identity participates in the transient join **before** COALESCE/override calculations. Joining by tune/user/repertoire first and applying GROUP BY afterward can mix values or duplicate rows; it is not a valid fix.
-- [ ] Audit all consumers of `practice_list_staged`, both SQLite view definitions in `src/lib/db/init-views.ts` and Postgres source views. Carry entry identity through the relevant row types. Queue-less repertoire/catalog consumers must remain one row per intended item and must not arbitrarily select a queue's evaluation. Approved D2: use durable tune/history values there. Repertoire is the place to inspect the underlying saved values without the selected practice queue's transient overrides, across all overridden fields—not just the evaluation. `getRepertoireTunesStaged` currently exposes staged goal/latest values, recall evaluation, transient notes/purpose and has_staged; removing these previews is the explicitly approved behavior. Do not merely hide the Staged indicator while leaving transient values in other columns. Include `tests/lib/db/init-views.test.ts` and `view-column-meta.test.ts`. Audit the Postgres practice view even if no active app/Worker reader is found; prevent misleading duplicate rows rather than leaving its old join accidentally intact.
-- [ ] Inspect initialization/recreation of local views during the approved reset and generated view outputs. Modify source SQL/configuration and regenerate where applicable; never patch generated banners.
+- [x] Change practice view/query composition so queue entry identity participates in the transient join **before** COALESCE/override calculations. Joining by tune/user/repertoire first and applying GROUP BY afterward can mix values or duplicate rows; it is not a valid fix.
+- [x] Audit all consumers of `practice_list_staged`, both SQLite view definitions in `src/lib/db/init-views.ts` and Postgres source views. Carry entry identity through the relevant row types. Queue-less repertoire/catalog consumers must remain one row per intended item and must not arbitrarily select a queue's evaluation. Approved D2: use durable tune/history values there. Repertoire is the place to inspect the underlying saved values without the selected practice queue's transient overrides, across all overridden fields—not just the evaluation. `getRepertoireTunesStaged` currently exposes staged goal/latest values, recall evaluation, transient notes/purpose and has_staged; removing these previews is the explicitly approved behavior. Do not merely hide the Staged indicator while leaving transient values in other columns. Include `tests/lib/db/init-views.test.ts` and `view-column-meta.test.ts`. Audit the Postgres practice view even if no active app/Worker reader is found; prevent misleading duplicate rows rather than leaving its old join accidentally intact.
+- [x] Inspect initialization/recreation of local views during the approved reset and generated view outputs. Modify source SQL/configuration and regenerate where applicable; never patch generated banners.
 - [x] Remove `clearStaleStagedEvaluations` and its call in `getPracticeList` after confirming no other callers. Remove helper-only `persistDb`, `BetterSQLite3Database`, `AnyDatabase` and the misleading defensive-cleanup comment; retain `SqliteDatabase`.
-- [ ] Keep existing window normalization, mixed-format MAX fallback, ordering and queue membership selection unchanged except for entry-scoped overrides. Do not fix #982 date semantics here.
+- [x] Keep existing window normalization, mixed-format MAX fallback, ordering and queue membership selection unchanged except for entry-scoped overrides. Do not fix #982 date semantics here.
 
 ### 4. Allocation and explicit cleanup
 
 - [x] Change `src/lib/goals/queue.ts` draft protection/exclusion from any draft for a tune to drafts belonging to entries of the queue being operated on. Monday's draft alone must not prevent Thursday from allocating or adding that tune; other ordinary eligibility rules still apply.
-- [ ] Characterize automatic allocation, Refresh, Add More and manual addition separately. Manual addition currently bypasses the exclusion set; preserve intentional selection behavior while ensuring entry-specific reads/staging.
-- [ ] Retain existing active entries with evaluations during Refresh. New entries start without another entry's override; do not clone transient rows when generating a queue.
+- [x] Characterize automatic allocation, Refresh, Add More and manual addition separately. Manual addition currently bypasses the exclusion set; preserve intentional selection behavior while ensuring entry-specific reads/staging.
+- [x] Retain existing active entries with evaluations during Refresh. New entries start without another entry's override; do not clone transient rows when generating a queue.
 - [x] `src/lib/db/migration-version.ts`: raw reset disables foreign keys, but the fallback clear path does not and currently clears queue rows before transient rows while catching failures. Put transient rows before parents in the fallback; do not refactor the safe raw path just for this change. Inspect the corresponding table lists in `src/lib/auth/TTAuthProvider.tsx` for actual execution order, not merely presence in an inventory.
 - [x] Required catalog purge fix in `user-genre-selection.ts`: delete transient rows before queue rows. Sync trigger suppression does not disable foreign-key checks. Preserve its existing scope and suppression. Do not add read-time orphan cleanup, expiry, cross-queue transfer or automatic submission.
 
@@ -143,26 +148,28 @@ Separate existing deletion regressions from new ownership requirements and uncha
 | Stage an evaluation that changes multiple preview fields, then switch Practice → Repertoire → Practice | Practice shows its entry-specific overrides; Repertoire shows underlying saved values for every affected field; returning to Practice restores the same display without changing the transient row |
 | Async staging followed by queue/user/DB switch | Old request cannot alter or restore another entry's evaluation |
 
-- [ ] Assert outbox deltas after fixture setup, not an empty outbox that ignores legitimate writes. Assert independent composite keys for two entries and deletion of only the submitted/cleared row.
-- [ ] Test independent offline creation of the same logical entry with different UUIDv7 IDs. Assert that constraints preserve integrity, rejected work is not falsely acknowledged, and document the affected device's pending/error state and recovery gap under #93. Do not require deterministic IDs or automatic reconciliation as #981 acceptance.
-- [ ] Exercise FK/dependency ordering through real outbox/Worker sync, including queue entry creation followed by offline staging and reconnect. Same-entry conflicts retain existing conflict handling; distinct entries must not collide.
+- [x] Assert outbox deltas after fixture setup, not an empty outbox that ignores legitimate writes. Assert independent composite keys for two entries and deletion of only the submitted/cleared row.
+- [x] Exercise two independently chosen IDs for the same logical entry at the Worker boundary. Verify the rejected batch preserves the accepted parent and draft and rolls back an unrelated valid write. The losing browser’s outbox and error display are tracked in section 0.
+- [x] Exercise parent-plus-draft upload and composite-key deletion through the SQLite outbox and Worker integration fixture. Both distinct entry drafts reach the server and a peer pull. Browser offline/reconnect is tracked below.
 - [x] Update DB integration fixtures in `scripts/test-goal-cutover-transaction.mjs` and `scripts/test-goal-practice-storage.mjs` to create valid parent entries and supply entry IDs; run `npm run test:db:goal-cutover` and `npm run test:db:practice-goals` (the former is a CI gate).
 - [x] Fix E2E remote reset ordering in `e2e/helpers/practice-scenarios.ts`: the DETERMINISTIC_TABLES loop and explicit queue-before-transient clears must delete transient dependents first. Check `e2e/setup/auth.setup.ts` across its user_ref/user_id table loops. Preserve already-safe `deleteDependentTuneRows` ordering. Exercise real reset helpers against the new FK.
-- [ ] Run existing evaluation, hydration, ownership, staging-race, goal and Submit suites; add narrow regressions where coverage is absent.
-- [ ] Reuse `e2e/tests/sync-005-queue-utc-midnight-timezone.spec.ts`, `practice-evaluation-reset.spec.ts`, and `sync-001-queue-stable-on-reload.spec.ts` where applicable. Use deterministic standard-time, DST and transition instants with browser `timezoneId: "Australia/Sydney"`; Node `TZ` alone is insufficient.
-- [ ] Verify stage/navigation/reload, offline/reconnect/retry and two independent updated clients sharing one test account. Confirm both clients can download the distinct entry evaluations. For Submit or explicit Clear that removes a draft, verify the originating client and server delete only the matching row and preserve the other entry.
+- [x] Run existing evaluation, hydration, ownership, staging-race, goal and Submit suites; add narrow regressions where coverage is absent.
+- [x] Reuse `e2e/tests/sync-005-queue-utc-midnight-timezone.spec.ts`, `practice-evaluation-reset.spec.ts`, and `sync-001-queue-stable-on-reload.spec.ts` where applicable. Use deterministic standard-time, DST and transition instants with browser `timezoneId: "Australia/Sydney"`; Node `TZ` alone is insufficient.
+- [x] With both clients using shared queue-entry IDs, stage independent evaluations, reconnect the offline client and verify both on the server. After a full download, confirm reload and Submit delete only the selected evaluation on the submitting client and server. The other entry’s draft survives.
+- [x] Reproduce the delayed offline upload and defer its incremental delivery to [sboagy/oosync#96](https://github.com/sboagy/oosync/issues/96). Once TuneTrees pins the upstream fix, re-enable the incremental-pull assertion in `sync-006-queue-entry-evaluations.spec.ts`. The reconnect, full-download and Submit assertions remain active.
 
 **Follow-up after #981.** Once TuneTrees pins the fix for [sboagy/oosync#95](https://github.com/sboagy/oosync/issues/95), repeat the two-client test with the peer offline during Submit or Clear. On reconnect, verify incremental sync removes the previously downloaded draft from the peer and preserves the other entry. This check is deferred from #981 acceptance.
-- [ ] Use isolated test fixtures. Obtain authorization before starting/restarting dev servers. Read the design system before UI interaction review and apply relevant checks; no UI redesign is planned.
+- [x] Use isolated test fixtures. Obtain authorization before starting/restarting dev servers. Read the design system before UI interaction review and apply relevant checks; no UI redesign is planned.
 - [x] Run focused tests, `npm run test:unit`, `npm run format`, `npm run lint`, `npm run typecheck`, `npm run format:check`, and `npm run codegen:schema:check`. Include the CI quality job (`npm run check`, `npm run typecheck` and `node --test worker/scripts/run-wrangler-dev.test.mjs`). Inspect formatting diffs. Record browser/sync gaps explicitly rather than claiming unit tests prove them.
 
 ## Documentation and delivery
 
 - [x] Update `ARCHITECTURE.md` in the implementation: transient overrides are queue-entry-owned; reads never mutate them; Submit/clear operate on matching entries; deliberate goal changes/catalog purge retain their defined scope; allocation no longer excludes a tune solely for another queue's draft. Document D2: Repertoire and other views not tied to a queue show only saved/submitted values, with no transient overrides or Staged indicator. Document the accepted D1 limitation: two devices independently creating the same logical queue entry can encounter database-constraint rejection during sync; retry/recovery is tracked in [sboagy/oosync#93](https://github.com/sboagy/oosync/issues/93).
-- [ ] Disclose the stale-draft limitation and link oosync#95 in the final PR description.
-- [ ] Update affected schema/view/service documentation and fixtures. Coordinate the corrected description and final workflow evidence with #961; #980 preview behavior, #982 date semantics and #955 queue removal remain separate.
-- [ ] Prepare a concise implementation summary recording source migration/codegen provenance, validation and the manual cutover requirement. The current GitHub issue's earlier narrow description will need reconciliation when issue updates are requested.
-- [ ] Keep local/uncommitted/committed/pushed status distinct. No commit, push or PR without instruction; obtain commit-message approval before a requested commit.
+- [ ] Disclose the delayed-upload (oosync#96), stale-draft (oosync#95) and queue-entry conflict / recovery (oosync#93) limitations in the final PR description.
+- [x] Update affected architecture, schema/view documentation and fixtures.
+- [ ] Coordinate final workflow evidence with #961. #980 preview behavior, #982 date semantics and #955 queue removal remain separate.
+- [x] Prepare a concise implementation summary recording source migration/codegen provenance, validation and the manual cutover requirement. The current GitHub issue's earlier narrow description will need reconciliation when issue updates are requested.
+- [x] Keep local/uncommitted/committed/pushed status distinct. No commit, push or PR without instruction; obtain commit-message approval before a requested commit.
 
 ## Simple single-user cutover
 
@@ -194,7 +201,9 @@ The second review accepted the ownership and single-user cutover direction. Two 
 
 The source-backed caller, fixture and deletion-order corrections above are plan updates only. Composite-FK codegen support, full runtime sync behavior and upgrade behavior for the final migration remain verification tasks. At the end of planning, no application code, migrations, resets or tests had been executed; update the checklist and evidence as implementation proceeds.
 
-## Implementation checkpoint — 2026-12-02
+## Implementation history — 2026-12-02
+
+The following checkpoints record the state at each stage. The current status and checklist above reflect the final acceptance run.
 
 - Initial plan commit: `3ff0faf9`, pushed to `origin/981_pres_evals`.
 - Draft PR: https://github.com/sboagy/tunetrees/pull/992 (base `main`).
@@ -252,4 +261,16 @@ these changes.
 
 The subsequent CI gate check caught unsorted imports in `src/test/test-api.ts`. After correcting them, the Biome check, typecheck and five Worker launcher tests passed. The coverage-enabled unit suite passed all 1,564 tests. The schema, seed and four database test commands from CI also exited successfully.
 
-The user reports that the full E2E suite passed for the queue-entry implementation after review fixes. The pre-commit verification passed all five TuneTrees quality gates (1,564 unit tests), the format check and all five Worker launcher tests. The separate two-client browser acceptance item remains open.
+The user reports that the full E2E suite passed for the queue-entry implementation after review fixes. The pre-commit verification passed all five TuneTrees quality gates (1,564 unit tests), the format check and all five Worker launcher tests. At that checkpoint the separate two-client browser acceptance item was still open.
+
+### Acceptance reconciliation
+
+- The queue-entry implementation was committed and pushed in `815c1e54`. The source migrations, regenerated schemas, queue-scoped views and readers, saved-only Repertoire behavior and guarded cutover are in that commit. Production deployment remains separately coordinated.
+- The acceptance tests exercise four allocation paths, deferred staging after a queue switch, stale Thursday Submit after a Monday commit, and the four-part DELETE key emitted by an explicit clear. The tests use the same tune and repertoire across entries so a tune-only predicate would affect the wrong draft.
+- The Worker integration reproduced PostgreSQL error `23503` on a conflicting parent. The accepted parent and draft survived. An unrelated entry in the rejected upload was absent on the server and succeeded when sent in a separate valid upload. This establishes transaction scope. A focused Chromium test put the offline client and server on different IDs for the same logical entry. On reconnect the periodic uploader displayed “Sync upload failed (attempt 1)”. The local draft and pending outbox survived, and the server had no draft referencing the rejected ID. Retry and recovery are tracked in [sboagy/oosync#93](https://github.com/sboagy/oosync/issues/93).
+- On the acceptance changes, the full five-command TuneTrees quality gate passed with 1,571 unit tests. The format check, five Worker launcher tests and practice-goals database integration also passed.
+- All three Sydney Chromium cases passed. The entry’s full transient row survived reload during standard time, daylight time and the spring transition. Only the user runs the full E2E suite. Their earlier passing run predates the new acceptance cases.
+- Two authenticated Chromium clients with live clocks reproduced a separate incremental-sync defect. Both had the same parent IDs before editing. The phone staged Hard offline at 18:45:54.436 UTC. The laptop synced at 18:45:56.707 UTC. The Worker accepted the phone’s upload at 18:45:57.855 UTC. The laptop’s next incremental pull returned zero changes. The Worker filters rows by their client modification time, which preceded the laptop’s last sync. A full download returned both evaluations. After reload, submitting Good removed only that draft on the laptop and server, preserving Hard. Both clients were online at the failing assertion. The test used the running dev server on port 5173. The user approved deferring incremental delivery to [sboagy/oosync#96](https://github.com/sboagy/oosync/issues/96). The focused test skips only that assertion.
+- The first focused Chromium rerun after deferring #96 stopped before the application loaded. Port 5173 refused the connection and the local Worker was also stopped. After those services became available, the focused run overlapped the user’s full E2E suite on shared test accounts. The two-client case found an empty historical queue before offline staging. The rejected-upload case passed. The agent stopped the focused runner and left the combined browser verification open for an isolated result.
+- After the full E2E runner stopped, the isolated Chromium run passed all five #981 cases plus auth setup in 49.2 seconds against the existing dev server and Worker. This completes browser acceptance for the agreed scope. The delayed-upload assertion remains deferred to oosync#96.
+- Two CodeRabbit passes on the acceptance changes each found one minor timing issue. The rejected-upload test now waits for SQLite to persist its draft. The two-client test derives its dates from the queue created during setup, including when setup crosses UTC midnight. All five quality gates passed after both fixes. The isolated post-review Chromium rerun passed all five #981 cases plus auth setup in 49.3 seconds on the existing dev server and Worker.

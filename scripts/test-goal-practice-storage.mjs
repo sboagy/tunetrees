@@ -469,8 +469,15 @@ try {
     queueEntryId: secondEntryId,
     practiceRecordId: randomUUID(),
   };
+  const independentEntry = change("daily_practice_queue", {
+    ...queue,
+    id: secondEntryId,
+    windowStartUtc: "2025-11-20T12:00:00Z",
+    windowEndUtc: "2025-11-21T12:00:00Z",
+  });
   const conflictingId = randomUUID();
   const conflict = await sync([
+    independentEntry,
     change("daily_practice_queue", { ...queue, id: conflictingId }),
     change("table_transient_data", {
       ...originalDraft,
@@ -482,16 +489,21 @@ try {
     false,
     "reject a draft referencing the losing device's queue ID"
   );
-  const [accepted] =
+  const accepted =
     await sql`SELECT id FROM public.daily_practice_queue WHERE user_ref = ${userId}`;
-  assert.equal(accepted.id, queueEntryId);
+  assert.deepEqual(
+    accepted.map((row) => row.id),
+    [queueEntryId],
+    "the rejected upload rolls back the independent entry in the same batch"
+  );
+  const savedDrafts =
+    await sql`SELECT queue_entry_id FROM public.table_transient_data WHERE user_id = ${userId}`;
+  assert.deepEqual(
+    savedDrafts.map((row) => row.queue_entry_id),
+    [queueEntryId]
+  );
   const secondPush = await sync([
-    change("daily_practice_queue", {
-      ...queue,
-      id: secondEntryId,
-      windowStartUtc: "2025-11-20T12:00:00Z",
-      windowEndUtc: "2025-11-21T12:00:00Z",
-    }),
+    independentEntry,
     change("table_transient_data", secondDraft),
   ]);
   assert.equal(secondPush.status, 200, await secondPush.clone().text());

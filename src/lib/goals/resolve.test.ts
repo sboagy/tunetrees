@@ -1027,6 +1027,35 @@ describe("atomic goal practice submission", () => {
     expect(queue()?.completedAt).toBeNull();
   });
 
+  it("requires a fresh Thursday preview after Monday's evaluation is submitted", async () => {
+    const first = await item();
+    const windowStart = "2026-11-19T12:00:00Z";
+    const later = await item("tune", "easy", windowStart, "thursday");
+    expect((await submit([first])).status).toBe("committed");
+    expect((await submit([later])).status).toBe("stale");
+    expect(drafts()).toEqual([later.draft]);
+    const result = await stageGoalPracticeEvaluation(
+      db,
+      {
+        queueEntryId: later.queueRowId,
+        userId: "owner",
+        repertoireId: "rep",
+        tuneId: "tune",
+        evaluationId: "easy",
+        practiced: new Date(windowStart),
+      },
+      () => true
+    );
+    expect(result.status).toBe("staged");
+    const [reviewed] = capture(windowStart);
+    expect(reviewed.draft.practiced).toBe(later.draft.practiced);
+    expect(events().map((event) => event.id)).toEqual([
+      first.draft.practiceRecordId,
+    ]);
+    expect((await submit([reviewed])).status).toBe("committed");
+    expect(drafts()).toEqual([]);
+  });
+
   it.each(["hard", "good", "easy"])(
     "commits the same fuzzed %s result shown in repeated previews",
     async (evaluationId) => {

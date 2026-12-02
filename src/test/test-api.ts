@@ -1077,12 +1077,16 @@ async function seedSetlistsScenario(input: SeedSetlistsScenarioInput) {
 }
 
 /** Recovery fixtures modify only the current test user's already-staged draft. */
-async function getPracticeDraft(repertoireId: string, tuneId: string) {
+async function getPracticeDraft(
+  repertoireId: string,
+  tuneId: string,
+  windowStart?: string
+) {
   const db = await ensureDb();
   const userId = await resolveUserId(db);
-  const entry = (await getPracticeList(db, userId, repertoireId)).find(
-    (row) => row.id === tuneId
-  );
+  const entry = (
+    await getPracticeList(db, userId, repertoireId, undefined, windowStart)
+  ).find((row) => row.id === tuneId);
   if (!entry) return null;
   return (
     db
