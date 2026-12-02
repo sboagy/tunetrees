@@ -581,6 +581,10 @@ clears incompatible performance drafts in one synchronous transaction. Notes,
 submitted history, due dates and queue membership survive. An unchanged effective
 goal keeps its draft. SQLite persistence follows the transaction and can be retried.
 
+Practice-list reads never clear transient evaluations or notes. Selecting a queue
+window, including an empty or future window, is read-only; draft timestamps are
+not an expiry rule. Explicit staging, clear and Submit own draft mutations.
+
 `goals/staging.ts` supplies the active practice staging boundary. It calculates asynchronously, then rechecks the caller lifetime,
 owner-scoped context and original draft in one synchronous SQLite transaction before
 upserting. The synchronous comparison and durable fingerprints share the same input

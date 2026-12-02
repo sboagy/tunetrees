@@ -17,6 +17,11 @@ Source baseline: `bbf020d3980f42a1de0d77f01362ee113c061fcb`
 - [x] Review the third review against source and incorporate concrete caller/reset/test requirements.
 - [x] Keep UUIDv7 entry IDs; treat rare identity-conflict recovery as separate oosync work.
 - [x] Resolve D2: Repertoire shows saved/submitted values without any queue-specific transient overrides.
+- [x] Commit/push the reviewed plan and open draft PR #992 (`3ff0faf9`).
+- [x] Begin implementation preflight: inspect installed codegen FK support and local transient row count.
+- [x] Implement and validate composite-FK generator support in `oosync.worktrees/981_pres_evals_oo_1`.
+- [x] Commit/push the oosync dependency: `2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`; open [oosync PR #94](https://github.com/sboagy/oosync/pull/94).
+- [x] Pin the pushed oosync dependency in TuneTrees before integrating the new schema (`2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`); PR #94 remains unmerged by user choice.
 - [ ] Implement source migration, generated contract and scoped readers/writers.
 - [ ] Complete focused tests, browser/sync acceptance and repository checks.
 - [ ] Execute the separately coordinated deployment.
@@ -35,7 +40,7 @@ Saved Notes-panel notes remain in the independent `note` table. Preserve any exi
 
 ## Readiness
 
-D1 and D2 are resolved. No product decision remains open from this review; technical verification tasks remain. The deterministic-ID proposal is withdrawn; retain UUIDv7 entry IDs and the existing natural-key sync behavior. Queue-entry ownership and the simple single-user cutover remain approved. Implementation is authorized after the initial plan commit, push and draft PR are complete.
+D1 and D2 are resolved. No product decision remains open from the review; the codegen dependency is implemented, validated and pushed in oosync PR #94, pending consumer pinning. The deterministic-ID proposal is withdrawn; retain UUIDv7 entry IDs and the existing natural-key sync behavior. Queue-entry ownership and the simple single-user cutover remain approved. Implementation is authorized after the initial plan commit, push and draft PR are complete.
 
 ## Data model
 
@@ -97,7 +102,7 @@ Concrete caller checklist (not exhaustive):
 - [ ] Change practice view/query composition so queue entry identity participates in the transient join **before** COALESCE/override calculations. Joining by tune/user/repertoire first and applying GROUP BY afterward can mix values or duplicate rows; it is not a valid fix.
 - [ ] Audit all consumers of `practice_list_staged`, both SQLite view definitions in `src/lib/db/init-views.ts` and Postgres source views. Carry entry identity through the relevant row types. Queue-less repertoire/catalog consumers must remain one row per intended item and must not arbitrarily select a queue's evaluation. Approved D2: use durable tune/history values there. Repertoire is the place to inspect the underlying saved values without the selected practice queue's transient overrides, across all overridden fields—not just the evaluation. `getRepertoireTunesStaged` currently exposes staged goal/latest values, recall evaluation, transient notes/purpose and has_staged; removing these previews is the explicitly approved behavior. Do not merely hide the Staged indicator while leaving transient values in other columns. Include `tests/lib/db/init-views.test.ts` and `view-column-meta.test.ts`. Audit the Postgres practice view even if no active app/Worker reader is found; prevent misleading duplicate rows rather than leaving its old join accidentally intact.
 - [ ] Inspect initialization/recreation of local views during the approved reset and generated view outputs. Modify source SQL/configuration and regenerate where applicable; never patch generated banners.
-- [ ] Remove `clearStaleStagedEvaluations` and its call in `getPracticeList` after confirming no other callers. Remove helper-only `persistDb`, `BetterSQLite3Database`, `AnyDatabase` and the misleading defensive-cleanup comment; retain `SqliteDatabase`.
+- [x] Remove `clearStaleStagedEvaluations` and its call in `getPracticeList` after confirming no other callers. Remove helper-only `persistDb`, `BetterSQLite3Database`, `AnyDatabase` and the misleading defensive-cleanup comment; retain `SqliteDatabase`.
 - [ ] Keep existing window normalization, mixed-format MAX fallback, ordering and queue membership selection unchanged except for entry-scoped overrides. Do not fix #982 date semantics here.
 
 ### 4. Allocation and explicit cleanup
@@ -184,3 +189,26 @@ The second review accepted the ownership and single-user cutover direction. Two 
 **D2 — Repertoire display outside a queue (approved 2026-12-02).** Show saved/submitted values in Repertoire and other queue-independent views; show unsubmitted overrides only inside their owning practice queue. The user explicitly wants Repertoire to provide access to the underlying values obscured by Practice's transient overrides. This applies to every overridden field, not just evaluation, and removes the Staged indication outside a queue. Saved notes remain unchanged. This is intended behavior to implement and test, not a claim that the current Repertoire query already behaves this way.
 
 The source-backed caller, fixture and deletion-order corrections above are plan updates only. Composite-FK codegen support, full runtime sync behavior and upgrade behavior for the final migration remain verification tasks. At the end of planning, no application code, migrations, resets or tests had been executed; update the checklist and evidence as implementation proceeds.
+
+## Implementation checkpoint — 2026-12-02
+
+- Initial plan commit: `3ff0faf9`, pushed to `origin/981_pres_evals`.
+- Draft PR: https://github.com/sboagy/tunetrees/pull/992 (base `main`).
+- Source preflight: installed `node_modules/oosync/src/codegen-schema.ts`, `buildForeignKeyByTableColumn` (around lines 2086–2106), explicitly throws `Unsupported composite foreign key` in strict mode; lenient mode skips it. The adjacent oosync main checkout contains the same limitation. Do not bypass with lenient codegen or hand-edit generated schema.
+- Local Postgres read-only check: `public.table_transient_data` count was 0. This is local evidence only, not a production check or permission to clear data.
+- The user provided `/Users/sboag/gittt/oosync.worktrees/981_pres_evals_oo_1` for the dependency implementation. Composite-FK support is now implemented there; no app-specific ownership-validation fallback is needed.
+- oosync changes (committed/pushed as `2005f19`, PR #94): emit composite SQLite foreign keys as ordered tuple constraints with update/delete actions; retain single-column output; reject unsupported deferred, MATCH FULL, cross-schema and partial-column delete semantics in strict mode; avoid using scope columns as parent IDs in inferred pull rules. Architecture/README updated.
+- Validation passed: the exact required sequence `npm run lint && npm run check && npm run typecheck && npm run test:unit` (exit 0; 11 test files, 70 tests); `npm run test:postgres` (69 tests, including 6 new codegen integration cases); `git diff --check`. The new tests use disposable schemas on local Postgres, compile generated TypeScript, verify actual SQLite constraints, and exercise generation plus positive/negative drift checking.
+- TuneTrees baseline validation: invoking the modified worktree generator with `--check --config=oosync.codegen.config.json` passes against the current local schema without changing consumer artifacts.
+- Quality-gate rerun after user feedback: aligned oosync `biome.json` schema with installed CLI 2.6.8, then reran the exact lint/check/typecheck/test:unit chain successfully with no Biome diagnostics (70 tests). The separate local Postgres collation-version diagnostic remains unchanged.
+- TuneTrees schema migration, application changes, reset and feature acceptance have not run. The initial TuneTrees plan and the oosync dependency are pushed. This TuneTrees checklist update remains local/uncommitted; the oosync worktree is clean.
+
+### Consumer integration checkpoint
+
+- Pinned root package and lockfile to oosync `2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`; the Worker resolves this root dependency. No merge is required to test the pushed commit.
+- Removed the read-triggered transient deletion and its unused imports from `getPracticeList`; documented read-only behavior in `ARCHITECTURE.md`.
+- Added six real SQLite WASM regressions using the migration chain, actual views and sync triggers. They assert complete transient-row preservation, saved-note preservation and unchanged outbox after fixture writes for older drafts, future/empty windows, space/T input, omitted/blank window and no fallback queue. Five fail against the original implementation; all six pass with the removal.
+- Queue-entry schema, scoped staging/Submit/views, and browser/two-client acceptance remain pending. These consumer edits are local and uncommitted.
+- Consumer verification passed with the pinned dependency: `npm run typecheck`, `npm run lint`, `npm run format:check`, `npm run codegen:schema:check`, and `npm run test:unit` (121 files, 1,561 tests). Codegen still reports the pre-existing local Postgres collation warning. The full unit run also prints existing jsdom `scrollTo` diagnostics; no test failures.
+
+- User reports E2E passed for this checkpoint. This is user-run evidence; the agent did not run the full suite. Only the user may run the full E2E suite or start/restart servers unless explicitly authorized otherwise. Agents may run focused E2E sets during fix cycles against already running servers, ensuring Playwright cannot auto-start servers.

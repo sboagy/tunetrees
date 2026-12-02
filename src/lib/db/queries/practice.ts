@@ -17,10 +17,9 @@
  */
 
 import { and, eq, getTableColumns, sql } from "drizzle-orm";
-import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { orderPracticeHistory } from "../../utils/practice-history";
 import { generateId } from "../../utils/uuid";
-import { persistDb, type SqliteDatabase } from "../client-sqlite";
+import type { SqliteDatabase } from "../client-sqlite";
 import { practiceHistoryOrderSql } from "../practice-history-sql";
 import {
   practiceRecord,
@@ -60,85 +59,6 @@ export type PracticeListStagedWithQueue = PracticeListStagedRow & {
   order_index: number;
   completed_at: string | null;
 };
-
-type AnyDatabase = SqliteDatabase | BetterSQLite3Database;
-
-/**
- * Clear stale staged evaluations for a repertoire within the active queue window.
- *
- * This is a defensive cleanup pass that removes rows in `table_transient_data`
- * that no longer belong to the active queue window or predate the window
- * (e.g., abandoned staging due to failed submit, queue regeneration, or window
- * format mismatches). It is intentionally safe to call on every practice list
- * load; a no-op when no stale rows exist.
- *
- * @param db - SQLite database instance (SQLite WASM in app or better-sqlite3 in tests)
- * @param userId - Supabase Auth UUID
- * @param repertoireId - Repertoire ID
- * @param windowStartIso19 - Window start timestamp normalized to ISO (YYYY-MM-DDTHH:MM:SS)
- * @returns Count of stale rows removed
- */
-export async function clearStaleStagedEvaluations(
-  db: AnyDatabase,
-  userId: string,
-  repertoireId: string,
-  windowStartIso19: string
-): Promise<number> {
-  const result = db.get<{ count: number }>(sql`
-    SELECT COUNT(*) as count
-    FROM table_transient_data
-    WHERE table_transient_data.user_id = ${userId}
-    AND table_transient_data.repertoire_id = ${repertoireId}
-			AND (
-				NOT EXISTS (
-					SELECT 1
-					FROM daily_practice_queue dpq
-					WHERE dpq.tune_ref = table_transient_data.tune_id
-						AND dpq.user_ref = ${userId}
-            AND dpq.repertoire_ref = ${repertoireId}
-						AND dpq.active = 1
-						AND substr(replace(dpq.window_start_utc, ' ', 'T'), 1, 19) = ${windowStartIso19}
-				)
-				OR substr(replace(table_transient_data.last_modified_at, ' ', 'T'), 1, 19) < ${windowStartIso19}
-			)
-  `);
-  const countValue = result?.count;
-  const count =
-    typeof countValue === "number"
-      ? countValue
-      : Number.parseInt(String(countValue ?? 0), 10);
-  if (!Number.isFinite(count) || count <= 0) {
-    return 0;
-  }
-
-  db.run(sql`
-    DELETE FROM table_transient_data
-    WHERE table_transient_data.user_id = ${userId}
-    AND table_transient_data.repertoire_id = ${repertoireId}
-			AND (
-				NOT EXISTS (
-					SELECT 1
-					FROM daily_practice_queue dpq
-					WHERE dpq.tune_ref = table_transient_data.tune_id
-						AND dpq.user_ref = ${userId}
-            AND dpq.repertoire_ref = ${repertoireId}
-						AND dpq.active = 1
-						AND substr(replace(dpq.window_start_utc, ' ', 'T'), 1, 19) = ${windowStartIso19}
-				)
-				OR substr(replace(table_transient_data.last_modified_at, ' ', 'T'), 1, 19) < ${windowStartIso19}
-			)
-  `);
-
-  if (typeof indexedDB !== "undefined") {
-    await persistDb();
-  }
-
-  console.log(
-    `[clearStaleStagedEvaluations] Removed ${count} stale staged row(s) for user=${userId}, repertoire=${repertoireId}, window=${windowStartIso19}`
-  );
-
-  return count;
-}
 
 /**
  * Get practice list filtered by daily practice queue
@@ -208,9 +128,6 @@ export async function getPracticeList(
   }
 
   const windowStartIso19 = isoFormat.replace(" ", "T").substring(0, 19);
-  // Defensive cleanup: remove stale staged rows that no longer match this
-  // active queue window or that predate the window.
-  await clearStaleStagedEvaluations(db, userId, repertoireId, windowStartIso19);
 
   // Select from the MOST RECENT active queue snapshot
   // Match BOTH '2025-11-08T00:00:00' AND '2025-11-08 00:00:00' formats

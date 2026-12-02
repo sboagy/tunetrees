@@ -1,0 +1,118 @@
+import { readFileSync } from "node:fs";
+import { drizzle } from "drizzle-orm/sql-js";
+import type { SqliteRawDatabase } from "oosync/runtime/browser-sqlite";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import codegenConfig from "../../../oosync.codegen.config.json";
+import { initializeViews } from "../../../src/lib/db/init-views";
+import { installSyncTriggers } from "../../../src/lib/db/install-triggers";
+import { getPracticeList } from "../../../src/lib/db/queries/practice";
+import { getTestSqlite } from "./sqlite-wasm-test-utils";
+
+vi.mock("../../../src/lib/db/client-sqlite", () => ({ persistDb: vi.fn() }));
+
+let raw: SqliteRawDatabase;
+let db: ReturnType<typeof drizzle>;
+const monday = "2026-11-23T00:00:00";
+const thursday = "2026-11-26T00:00:00";
+
+beforeEach(async () => {
+  raw = (await getTestSqlite()).createDatabase();
+  for (const file of codegenConfig.browserSqlite.migrationFiles) {
+    for (const statement of readFileSync(file.slice(1), "utf8").split(
+      "--> statement-breakpoint"
+    )) {
+      if (statement.trim()) raw.exec(statement);
+    }
+  }
+  // The runtime adapter implements the sql.js boundary used by Drizzle.
+  db = drizzle(raw as never);
+  await initializeViews(db);
+  installSyncTriggers(raw);
+  raw.run(
+    "INSERT INTO user_profile (id, last_modified_at) VALUES ('owner', ?), ('other', ?)",
+    [monday, monday]
+  );
+  raw.run(
+    `INSERT INTO repertoire (repertoire_id, user_ref, last_modified_at)
+    VALUES ('rep', 'owner', ?), ('other-rep', 'owner', ?), ('foreign', 'other', ?)`,
+    [monday, monday, monday]
+  );
+  raw.run(
+    "INSERT INTO tune (id, title, last_modified_at) VALUES ('tune', 'Test tune', ?)",
+    [monday]
+  );
+  raw.run(
+    `INSERT INTO repertoire_tune (tune_ref, repertoire_ref, last_modified_at)
+    VALUES ('tune', 'rep', ?)`,
+    [monday]
+  );
+  raw.run(
+    `INSERT INTO daily_practice_queue
+    (id, user_ref, repertoire_ref, tune_ref, window_start_utc, window_end_utc,
+     bucket, order_index, snapshot_coalesced_ts, generated_at, last_modified_at)
+    VALUES ('monday-entry', 'owner', 'rep', 'tune', ?, ?, 1, 0, ?, ?, ?)`,
+    [monday, thursday, monday, monday, monday]
+  );
+  raw.run(`INSERT INTO table_transient_data
+    (user_id, tune_id, repertoire_id, recall_eval, practiced, note_private,
+     note_public, purpose, last_modified_at, sync_version,
+     predecessor_fingerprint, calculation_config_hash, practice_record_id)
+    VALUES ('owner', 'tune', 'rep', 'good', '2026-11-22T22:30:00',
+      'private text', 'public text', 'retain purpose',
+      '2026-11-22T22:30:00', 7, 'predecessor', 'config', 'pending-event'),
+      ('owner', 'tune', 'other-rep', 'easy', NULL, NULL, NULL, NULL,
+       '2026-11-20T12:00:00', 2, NULL, NULL, 'other-event'),
+      ('other', 'tune', 'foreign', 'hard', NULL, NULL, NULL, NULL,
+       '2026-11-20T12:00:00', 3, NULL, NULL, 'foreign-event')`);
+  raw.run(
+    `INSERT INTO note (id, tune_ref, user_ref, note_text, last_modified_at)
+    VALUES ('saved-note', 'tune', 'owner', 'Saved Notes-panel text', ?)`,
+    [monday]
+  );
+});
+
+afterEach(() => raw.close());
+
+function snapshot() {
+  return raw.exec(`SELECT * FROM table_transient_data
+    ORDER BY user_id, repertoire_id, tune_id`);
+}
+
+describe("practice reads preserve unsubmitted data", () => {
+  it.each([
+    ["its own window with an older draft", monday, 1],
+    ["an empty future window", thursday, 0],
+    ["a space-formatted selected window", monday.replace("T", " "), 1],
+    ["the fallback window", undefined, 1],
+    ["a blank selected window", "  ", 1],
+  ])(
+    "preserves rows and outbox when reading %s",
+    async (_name, window, count) => {
+      const before = snapshot();
+      const notes = raw.exec("SELECT * FROM note");
+      const outbox = raw.exec("SELECT * FROM sync_push_queue ORDER BY id");
+      expect(outbox[0].values.length).toBeGreaterThan(0);
+
+      const rows = await getPracticeList(db, "owner", "rep", 7, window);
+
+      expect(rows).toHaveLength(count);
+      expect(snapshot()).toEqual(before);
+      expect(raw.exec("SELECT * FROM note")).toEqual(notes);
+      expect(raw.exec("SELECT * FROM sync_push_queue ORDER BY id")).toEqual(
+        outbox
+      );
+    }
+  );
+
+  it("preserves drafts when no fallback queue exists", async () => {
+    raw.run("UPDATE daily_practice_queue SET active = 0");
+    const before = snapshot();
+    const outbox = raw.exec("SELECT * FROM sync_push_queue ORDER BY id");
+
+    expect(await getPracticeList(db, "owner", "rep")).toEqual([]);
+    expect(snapshot()).toEqual(before);
+    expect(raw.exec("SELECT * FROM sync_push_queue ORDER BY id")).toEqual(
+      outbox
+    );
+  });
+});
