@@ -62,7 +62,10 @@ vi.mock("@/lib/goals/assignment", () => ({
   },
 }));
 vi.mock("@/lib/goals/practice-session", () => ({
-  readPracticeSession: () => new Map(),
+  readPracticeSession: () =>
+    new Map(
+      ["tune", "other"].map((id) => [id, { queue: { id: `queue-${id}` } }])
+    ),
 }));
 vi.mock("solid-sonner", () => ({ toast: { error: mocks.error } }));
 function deferred<T>() {
@@ -106,7 +109,7 @@ function createDbFake(): SqliteDatabase {
               const { params } = dialect.sqlToQuery(predicate);
               if (table === repertoireTune)
                 return { goal: goals.get(String(params[0])) };
-              const row = stagedRows.get(String(params[1]));
+              const row = stagedRows.get(String(params[2]));
               return row ? { recallEval: row.recall_eval } : undefined;
             },
           }),

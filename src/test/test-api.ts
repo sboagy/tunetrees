@@ -16,6 +16,7 @@ import {
 } from "@/lib/db/client-sqlite";
 import { createGroup } from "@/lib/db/queries/groups";
 import { getMediaAssetByReferenceId } from "@/lib/db/queries/media-assets";
+import { getPracticeList } from "@/lib/db/queries/practice";
 import {
   addTuneSetToSetlist,
   addTuneToSetlist,
@@ -48,6 +49,7 @@ import { serializeCapabilities } from "@/lib/plugins/capabilities";
 import { GOAL_PLUGIN_SCRIPT } from "@/lib/plugins/scheduling-template";
 import { supabase } from "@/lib/supabase/client";
 import { generateId } from "@/lib/utils/uuid";
+import { runInOrder } from "../lib/utils/run-in-order";
 import { isTransientRemoteRead } from "./remote-read";
 
 type SeedSchedulingPluginInput = {
@@ -537,7 +539,7 @@ async function updateScheduledDates(
   let updated = 0;
 
   for (const { tuneId, scheduled } of updates) {
-    const result = await db
+    const result = db
       .update(repertoireTune)
       .set({
         scheduled: scheduled,
@@ -550,7 +552,8 @@ async function updateScheduledDates(
           eq(repertoireTune.tuneRef, tuneId)
         )
       )
-      .returning();
+      .returning()
+      .all();
 
     if (result && result.length > 0) {
       updated++;
@@ -853,9 +856,9 @@ function isSyncComplete(): boolean {
  * Get any sync errors that occurred
  * Returns array of error messages
  */
-async function getSyncErrors(): Promise<string[]> {
+function getSyncErrors(): Promise<string[]> {
   // For now, return empty array - in future could query error log table
-  return [];
+  return Promise.resolve([]);
 }
 
 /**
@@ -1014,7 +1017,7 @@ async function seedSetlistsScenario(input: SeedSetlistsScenarioInput) {
   });
 
   const createdTuneSets: Array<{ id: string; name: string }> = [];
-  for (const tuneSetInput of sharedTuneSets) {
+  await runInOrder(sharedTuneSets, async (tuneSetInput) => {
     const createdTuneSet = await createTuneSet(db, userId, {
       name: tuneSetInput.name,
       description: tuneSetInput.description,
@@ -1022,28 +1025,31 @@ async function seedSetlistsScenario(input: SeedSetlistsScenarioInput) {
       setKind: "practice_set",
     });
 
-    for (const [index, tuneId] of tuneSetInput.tuneIds.entries()) {
-      await addTuneToTuneSet(db, createdTuneSet.id, tuneId, userId, index);
-    }
+    await runInOrder(
+      tuneSetInput.tuneIds.entries(),
+      async ([index, tuneId]) => {
+        await addTuneToTuneSet(db, createdTuneSet.id, tuneId, userId, index);
+      }
+    );
 
     createdTuneSets.push({
       id: createdTuneSet.id,
       name: createdTuneSet.name,
     });
-  }
+  });
 
   const createdSetlists: Array<{ id: string; name: string }> = [];
-  for (const setlistInput of setlists) {
+  await runInOrder(setlists, async (setlistInput) => {
     const createdSetlist = await createSetlist(db, userId, {
       groupRef: group.id,
       name: setlistInput.name,
       description: setlistInput.description,
     });
 
-    for (const item of setlistInput.items ?? []) {
+    await runInOrder(setlistInput.items ?? [], async (item) => {
       if (item.kind === "tune") {
         await addTuneToSetlist(db, createdSetlist.id, item.tuneId, userId);
-        continue;
+        return;
       }
 
       const tuneSet = createdTuneSets[item.tuneSetIndex];
@@ -1054,13 +1060,13 @@ async function seedSetlistsScenario(input: SeedSetlistsScenarioInput) {
       }
 
       await addTuneSetToSetlist(db, createdSetlist.id, tuneSet.id, userId);
-    }
+    });
 
     createdSetlists.push({
       id: createdSetlist.id,
       name: createdSetlist.name,
     });
-  }
+  });
 
   return {
     groupId: group.id,
@@ -1074,17 +1080,15 @@ async function seedSetlistsScenario(input: SeedSetlistsScenarioInput) {
 async function getPracticeDraft(repertoireId: string, tuneId: string) {
   const db = await ensureDb();
   const userId = await resolveUserId(db);
+  const entry = (await getPracticeList(db, userId, repertoireId)).find(
+    (row) => row.id === tuneId
+  );
+  if (!entry) return null;
   return (
     db
       .select()
       .from(tableTransientData)
-      .where(
-        and(
-          eq(tableTransientData.userId, userId),
-          eq(tableTransientData.repertoireId, repertoireId),
-          eq(tableTransientData.tuneId, tuneId)
-        )
-      )
+      .where(eq(tableTransientData.queueEntryId, entry.queue_entry_id))
       .get() ?? null
   );
 }
@@ -1110,6 +1114,7 @@ async function seedPracticeSubmissionRecovery(input: {
       })
       .where(
         and(
+          eq(tableTransientData.queueEntryId, draft.queueEntryId),
           eq(tableTransientData.userId, draft.userId),
           eq(tableTransientData.repertoireId, input.repertoireId),
           eq(tableTransientData.tuneId, input.tuneId)
@@ -1644,91 +1649,15 @@ if (globalThis.window !== undefined) {
       ) => {
         const db = await ensureDb();
         const userRef = await resolveUserId(db);
-        let rows: Array<{
-          id: string;
-          repertoire_ref: string;
-          tune_ref: string;
-          latest_due: string | null;
-          latest_interval: number | null;
-          latest_quality: number | null;
-          latest_state: number | null;
-          has_staged: number;
-        }>;
-        if (tuneIds && tuneIds.length > 0) {
-          const inList = tuneIds.map((id) => `'${id}'`).join(",");
-          rows = db.all<{
-            id: string;
-            repertoire_ref: string;
-            tune_ref: string;
-            latest_due: string | null;
-            latest_interval: number | null;
-            latest_quality: number | null;
-            latest_state: number | null;
-            has_staged: number;
-          }>(sql`
-            SELECT
-              tune.id as id,
-              repertoire.repertoire_id as repertoire_ref,
-              tune.id as tune_ref,
-              COALESCE(td.due, pr.due) AS latest_due,
-              COALESCE(td.interval, pr.interval) AS latest_interval,
-              COALESCE(td.quality, pr.quality) AS latest_quality,
-              COALESCE(td.state, pr.state) AS latest_state,
-              CASE WHEN td.practiced IS NOT NULL OR td.due IS NOT NULL THEN 1 ELSE 0 END AS has_staged
-            FROM tune
-            LEFT JOIN repertoire_tune ON repertoire_tune.tune_ref = tune.id
-            LEFT JOIN repertoire ON repertoire.repertoire_id = repertoire_tune.repertoire_ref
-            LEFT JOIN (
-              SELECT pr.* FROM practice_record pr
-              INNER JOIN (
-                SELECT tune_ref, repertoire_ref, MAX(id) as max_id
-                FROM practice_record
-                GROUP BY tune_ref, repertoire_ref
-              ) latest ON pr.tune_ref = latest.tune_ref
-                AND pr.repertoire_ref = latest.repertoire_ref
-                AND pr.id = latest.max_id
-            ) pr ON pr.tune_ref = tune.id AND pr.repertoire_ref = repertoire_tune.repertoire_ref
-            LEFT JOIN table_transient_data td ON td.tune_id = tune.id AND td.repertoire_id = repertoire_tune.repertoire_ref
-            WHERE repertoire.repertoire_id = ${repertoireId} AND repertoire.user_ref = ${userRef} AND tune.id IN (${sql.raw(inList)})
-          `);
-        } else {
-          rows = db.all<{
-            id: string;
-            repertoire_ref: string;
-            tune_ref: string;
-            latest_due: string | null;
-            latest_interval: number | null;
-            latest_quality: number | null;
-            latest_state: number | null;
-            has_staged: number;
-          }>(sql`
-            SELECT
-              tune.id as id,
-              repertoire.repertoire_id as repertoire_ref,
-              tune.id as tune_ref,
-              COALESCE(td.due, pr.due) AS latest_due,
-              COALESCE(td.interval, pr.interval) AS latest_interval,
-              COALESCE(td.quality, pr.quality) AS latest_quality,
-              COALESCE(td.state, pr.state) AS latest_state,
-              CASE WHEN td.practiced IS NOT NULL OR td.due IS NOT NULL THEN 1 ELSE 0 END AS has_staged
-            FROM tune
-            LEFT JOIN repertoire_tune ON repertoire_tune.tune_ref = tune.id
-            LEFT JOIN repertoire ON repertoire.repertoire_id = repertoire_tune.repertoire_ref
-            LEFT JOIN (
-              SELECT pr.* FROM practice_record pr
-              INNER JOIN (
-                SELECT tune_ref, repertoire_ref, MAX(id) as max_id
-                FROM practice_record
-                GROUP BY tune_ref, repertoire_ref
-              ) latest ON pr.tune_ref = latest.tune_ref
-                AND pr.repertoire_ref = latest.repertoire_ref
-                AND pr.id = latest.max_id
-            ) pr ON pr.tune_ref = tune.id AND pr.repertoire_ref = repertoire_tune.repertoire_ref
-            LEFT JOIN table_transient_data td ON td.tune_id = tune.id AND td.repertoire_id = repertoire_tune.repertoire_ref
-            WHERE repertoire.repertoire_id = ${repertoireId} AND repertoire.user_ref = ${userRef}
-          `);
-        }
-        return rows;
+        const rows = await getPracticeList(db, userRef, repertoireId);
+        return rows
+          .filter((row) => !tuneIds?.length || tuneIds.includes(row.id))
+          .map((row) => ({
+            ...row,
+            repertoire_ref: repertoireId,
+            tune_ref: row.id,
+            has_staged: Number(row.has_staged),
+          }));
       },
       getQueueWindows: async (repertoireId: string) => {
         const db = await ensureDb();
@@ -1888,30 +1817,34 @@ if (globalThis.window !== undefined) {
 
         // Seed notes
         for (let i = 0; i < (input.noteCount ?? 0); i++) {
-          await db.insert(note).values({
-            tuneRef: input.tuneId,
-            userRef,
-            noteText: `Test note ${i + 1}`,
-            public: 0,
-            deleted: 0,
-            displayOrder: i + 1,
-            createdDate: now,
-            lastModifiedAt: now,
-            syncVersion: 1,
-          });
+          db.insert(note)
+            .values({
+              tuneRef: input.tuneId,
+              userRef,
+              noteText: `Test note ${i + 1}`,
+              public: 0,
+              deleted: 0,
+              displayOrder: i + 1,
+              createdDate: now,
+              lastModifiedAt: now,
+              syncVersion: 1,
+            })
+            .run();
         }
 
         // Seed references
         for (let i = 0; i < (input.referenceCount ?? 0); i++) {
-          await db.insert(reference).values({
-            tuneRef: input.tuneId,
-            userRef,
-            url: `https://example.com/ref${i + 1}`,
-            comment: `Test reference ${i + 1}`,
-            deleted: 0,
-            lastModifiedAt: now,
-            syncVersion: 1,
-          });
+          db.insert(reference)
+            .values({
+              tuneRef: input.tuneId,
+              userRef,
+              url: `https://example.com/ref${i + 1}`,
+              comment: `Test reference ${i + 1}`,
+              deleted: 0,
+              lastModifiedAt: now,
+              syncVersion: 1,
+            })
+            .run();
         }
 
         return {

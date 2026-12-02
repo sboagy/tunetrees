@@ -125,7 +125,7 @@ try {
 
     // Legacy completion used local noon, not the staged practice/creation time.
     // Exercise both sides of the old invalid chronological bounds through SQL.
-    for (const practiced of ["2020-01-01 09:00:00", "2020-01-01 23:00:00"]) {
+    async function verifyLegacyPracticeTime(practiced) {
       await rollbackCase(tx, async (sp) => {
         await sp`UPDATE public.practice_record SET practiced = ${practiced},
           last_modified_at = '2020-01-01 17:00:00' WHERE id = ${eventId}`;
@@ -157,6 +157,8 @@ try {
         );
       });
     }
+    await verifyLegacyPracticeTime("2020-01-01 09:00:00");
+    await verifyLegacyPracticeTime("2020-01-01 23:00:00");
 
     // Window recovery uses current rows, including retry validation under locks.
     await rollbackCase(tx, async (sp) => {
@@ -212,8 +214,8 @@ try {
     });
     await assertUnconverted(tx);
     await rollbackCase(tx, async (sp) => {
-      await sp`INSERT INTO public.table_transient_data (user_id, repertoire_id, tune_id, note_private)
-        VALUES (${userId}, ${repertoireId}, ${tuneId}, 'pending')`;
+      await sp`INSERT INTO public.table_transient_data (queue_entry_id, user_id, repertoire_id, tune_id, note_private)
+        VALUES (${queueId}, ${userId}, ${repertoireId}, ${tuneId}, 'pending')`;
       await assert.rejects(
         migrateGoals(
           { begin: (callback) => sp.savepoint(callback) },
@@ -437,13 +439,10 @@ try {
     // Plans created while staging was empty must still fail if any draft arrives.
     // Include sparse and note-only rows; absence of an evaluation is not consent
     // to discard work. Everything, including the inserted draft, stays unchanged.
-    for (const draft of [
-      {},
-      { note_private: "Private pending note" },
-      { evaluation_id: "again", scheduler_id: "fsrs" },
-    ]) {
+    async function verifyPendingDraft(draft) {
       await rollbackCase(tx, async (sp) => {
         await sp`INSERT INTO public.table_transient_data ${sp({
+          queue_entry_id: queueId,
           user_id: userId,
           repertoire_id: repertoireId,
           tune_id: tuneId,
@@ -484,6 +483,9 @@ try {
         );
       });
     }
+    await verifyPendingDraft({});
+    await verifyPendingDraft({ note_private: "Private pending note" });
+    await verifyPendingDraft({ evaluation_id: "again", scheduler_id: "fsrs" });
 
     await rollbackCase(tx, async (sp) => {
       // Existing new configuration and friendly names survive a key-only conversion.
@@ -566,7 +568,7 @@ try {
     );
     await assertUnconverted(tx);
 
-    for (const kind of ["assignment", "history"]) {
+    async function verifyMissingReference(kind) {
       const incomplete = structuredClone(plan);
       incomplete.references.updates = incomplete.references.updates.filter(
         (entry) => entry.expected.kind !== kind
@@ -577,6 +579,8 @@ try {
       );
       await assertUnconverted(tx);
     }
+    await verifyMissingReference("assignment");
+    await verifyMissingReference("history");
     const missingGoal = structuredClone(plan);
     missingGoal.goalUpdates = [];
     await assert.rejects(
@@ -653,8 +657,8 @@ try {
     await assert.rejects(
       sql.begin(async (other) => {
         await other`SET LOCAL lock_timeout = '100ms'`;
-        await other`INSERT INTO public.table_transient_data (user_id, repertoire_id, tune_id)
-          VALUES (${userId}, ${repertoireId}, ${tuneId})`;
+        await other`INSERT INTO public.table_transient_data (queue_entry_id, user_id, repertoire_id, tune_id)
+          VALUES (${queueId}, ${userId}, ${repertoireId}, ${tuneId})`;
       }),
       (error) => error.code === "55P03"
     );

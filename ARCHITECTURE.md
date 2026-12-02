@@ -581,6 +581,18 @@ clears incompatible performance drafts in one synchronous transaction. Notes,
 submitted history, due dates and queue membership survive. An unchanged effective
 goal keeps its draft. SQLite persistence follows the transaction and can be retried.
 
+Each transient evaluation belongs to a daily practice queue entry. The composite
+foreign key also checks its user, repertoire and tune. The Practice grid joins the
+entry before applying scheduling and evaluation overrides. Repertoire shows the
+saved values and no Staged indicator. Submit, clear and note recovery address a
+single entry. A goal change can invalidate incompatible evaluations across entries,
+preserving their notes. Refresh protects its own entries and other queues can
+allocate the same tune.
+
+Queue entries keep UUIDv7 IDs and sync on the logical user/repertoire/window/tune
+key. Independent creation on two devices can therefore produce a rejected draft
+upload on the losing device. Retry and recovery are tracked in sboagy/oosync#93.
+
 Practice-list reads never clear transient evaluations or notes. Selecting a queue
 window, including an empty or future window, is read-only; draft timestamps are
 not an expiry rule. Explicit staging, clear and Submit own draft mutations.

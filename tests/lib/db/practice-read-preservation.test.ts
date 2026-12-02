@@ -46,24 +46,29 @@ beforeEach(async () => {
     VALUES ('tune', 'rep', ?)`,
     [monday]
   );
-  raw.run(
-    `INSERT INTO daily_practice_queue
+  for (const [id, owner, rep] of [
+    ["monday-entry", "owner", "rep"],
+    ["other-entry", "owner", "other-rep"],
+    ["foreign-entry", "other", "foreign"],
+  ])
+    raw.run(
+      `INSERT INTO daily_practice_queue
     (id, user_ref, repertoire_ref, tune_ref, window_start_utc, window_end_utc,
      bucket, order_index, snapshot_coalesced_ts, generated_at, last_modified_at)
-    VALUES ('monday-entry', 'owner', 'rep', 'tune', ?, ?, 1, 0, ?, ?, ?)`,
-    [monday, thursday, monday, monday, monday]
-  );
+    VALUES (?, ?, ?, 'tune', ?, ?, 1, 0, ?, ?, ?)`,
+      [id, owner, rep, monday, thursday, monday, monday, monday]
+    );
   raw.run(`INSERT INTO table_transient_data
     (user_id, tune_id, repertoire_id, recall_eval, practiced, note_private,
      note_public, purpose, last_modified_at, sync_version,
-     predecessor_fingerprint, calculation_config_hash, practice_record_id)
+     predecessor_fingerprint, calculation_config_hash, practice_record_id, queue_entry_id)
     VALUES ('owner', 'tune', 'rep', 'good', '2026-11-22T22:30:00',
       'private text', 'public text', 'retain purpose',
-      '2026-11-22T22:30:00', 7, 'predecessor', 'config', 'pending-event'),
+      '2026-11-22T22:30:00', 7, 'predecessor', 'config', 'pending-event','monday-entry'),
       ('owner', 'tune', 'other-rep', 'easy', NULL, NULL, NULL, NULL,
-       '2026-11-20T12:00:00', 2, NULL, NULL, 'other-event'),
+       '2026-11-20T12:00:00', 2, NULL, NULL, 'other-event','other-entry'),
       ('other', 'tune', 'foreign', 'hard', NULL, NULL, NULL, NULL,
-       '2026-11-20T12:00:00', 3, NULL, NULL, 'foreign-event')`);
+       '2026-11-20T12:00:00', 3, NULL, NULL, 'foreign-event','foreign-entry')`);
   raw.run(
     `INSERT INTO note (id, tune_ref, user_ref, note_text, last_modified_at)
     VALUES ('saved-note', 'tune', 'owner', 'Saved Notes-panel text', ?)`,
@@ -103,6 +108,38 @@ describe("practice reads preserve unsubmitted data", () => {
       );
     }
   );
+
+  it("isolates all queue overrides while Repertoire exposes the saved row", async () => {
+    raw.run(
+      `INSERT INTO daily_practice_queue (id, user_ref, repertoire_ref, tune_ref,
+      window_start_utc, window_end_utc, bucket, order_index, snapshot_coalesced_ts,
+      generated_at, last_modified_at)
+      VALUES ('thursday-entry','owner','rep','tune',?,?,1,0,?,?,?)`,
+      [thursday, "2026-11-27T00:00:00", thursday, thursday, thursday]
+    );
+    const [first] = await getPracticeList(db, "owner", "rep", 7, monday);
+    const [later] = await getPracticeList(db, "owner", "rep", 7, thursday);
+    expect(first).toMatchObject({
+      queue_entry_id: "monday-entry",
+      has_staged: 1,
+      recall_eval: "good",
+      note_private: "private text",
+      purpose: "retain purpose",
+      latest_practiced: "2026-11-22T22:30:00",
+    });
+    expect(later).toMatchObject({
+      queue_entry_id: "thursday-entry",
+      has_staged: 0,
+      recall_eval: null,
+      note_private: null,
+      purpose: null,
+      latest_practiced: null,
+    });
+    expect(
+      raw.exec(`SELECT has_staged, recall_eval, note_private, purpose, latest_practiced, notes
+      FROM practice_list_staged WHERE repertoire_id = 'rep'`)[0].values
+    ).toEqual([[0, null, null, null, null, "Saved Notes-panel text"]]);
+  });
 
   it("preserves drafts when no fallback queue exists", async () => {
     raw.run("UPDATE daily_practice_queue SET active = 0");

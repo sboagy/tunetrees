@@ -303,6 +303,7 @@ describe("goal-aware daily queue", () => {
     queue("draft", { orderIndex: 1, allocationGoalId: recall.id });
     db.insert(tableTransientData)
       .values({
+        queueEntryId: "q-draft",
         userId: "owner",
         repertoireId: "rep",
         tuneId: "draft",

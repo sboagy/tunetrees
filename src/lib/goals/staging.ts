@@ -1,21 +1,55 @@
 import { and, eq, sql } from "drizzle-orm";
 import { persistDb, type SqliteDatabase } from "../db/client-sqlite";
-import { tableTransientData } from "../db/schema";
+import { dailyPracticeQueue, tableTransientData } from "../db/schema";
 import { practiceContextKey, prepareGoalPracticePreview } from "./preview";
 import { readGoalPracticeContext, readGoalRepertoireSnapshot } from "./resolve";
 
-type StageInput = Parameters<typeof prepareGoalPracticePreview>[1];
+type StageInput = Parameters<typeof prepareGoalPracticePreview>[1] & {
+  queueEntryId: string;
+};
 type PracticeDraftIdentity = Pick<
   StageInput,
-  "userId" | "repertoireId" | "tuneId"
+  "userId" | "repertoireId" | "tuneId" | "queueEntryId"
 >;
 
 export function practiceDraftWhere(input: PracticeDraftIdentity) {
   return and(
+    eq(tableTransientData.queueEntryId, input.queueEntryId),
     eq(tableTransientData.userId, input.userId),
     eq(tableTransientData.repertoireId, input.repertoireId),
     eq(tableTransientData.tuneId, input.tuneId)
   );
+}
+
+function requireActiveEntry(
+  db: Pick<SqliteDatabase, "select">,
+  input: PracticeDraftIdentity
+) {
+  const entries = db
+    .select({
+      id: dailyPracticeQueue.id,
+      window: dailyPracticeQueue.windowStartUtc,
+    })
+    .from(dailyPracticeQueue)
+    .where(
+      and(
+        eq(dailyPracticeQueue.userRef, input.userId),
+        eq(dailyPracticeQueue.repertoireRef, input.repertoireId),
+        eq(dailyPracticeQueue.tuneRef, input.tuneId),
+        eq(dailyPracticeQueue.active, 1)
+      )
+    )
+    .all();
+  const entry = entries.find((row) => row.id === input.queueEntryId);
+  if (!entry) throw new Error("Practice queue item is unavailable");
+  const normalize = (window: string) => window.replace(" ", "T").slice(0, 19);
+  if (
+    entries.some(
+      (row) =>
+        row.id !== entry.id && normalize(row.window) === normalize(entry.window)
+    )
+  )
+    throw new Error("Duplicate queue items for the same practice window");
 }
 
 /**
@@ -32,12 +66,14 @@ export async function stageGoalPracticeEvaluation(
   const input = { ...requested, practiced: new Date(requested.practiced) };
   if (!isCurrent()) return { status: "superseded" as const };
   const where = practiceDraftWhere(input);
+  requireActiveEntry(db, input);
   const initialDraft = db.select().from(tableTransientData).where(where).get();
   const initialDraftKey = JSON.stringify(initialDraft ?? null);
   const preview = await prepareGoalPracticePreview(db, input);
 
   const result = db.transaction((tx) => {
     if (!isCurrent()) return { status: "superseded" as const };
+    requireActiveEntry(tx, input);
     const current = readGoalPracticeContext(
       db,
       input.userId,
@@ -82,6 +118,7 @@ export async function stageGoalPracticeEvaluation(
     const stored = tx
       .insert(tableTransientData)
       .values({
+        queueEntryId: input.queueEntryId,
         userId: input.userId,
         tuneId: input.tuneId,
         repertoireId: input.repertoireId,
@@ -92,6 +129,7 @@ export async function stageGoalPracticeEvaluation(
           tableTransientData.tuneId,
           tableTransientData.userId,
           tableTransientData.repertoireId,
+          tableTransientData.queueEntryId,
         ],
         set: {
           ...values,
@@ -124,6 +162,7 @@ export async function clearGoalPracticeEvaluation(
   );
   if (!members.some(({ assignment }) => assignment.tuneRef === input.tuneId))
     throw new Error("Tune is not active in this repertoire");
+  requireActiveEntry(db, input);
   clearPracticeEvaluationDraft(db, input);
   // Also persist an empty retry after a previous in-memory clear failed to save.
   await persistDb();
@@ -202,6 +241,7 @@ export async function clearReviewedDraftNotes(
   )
     throw new Error("Tune is not active in this repertoire");
   db.transaction((tx) => {
+    requireActiveEntry(tx, expected);
     const where = practiceDraftWhere(expected);
     const current = tx.select().from(tableTransientData).where(where).get();
     const alreadyCleared =

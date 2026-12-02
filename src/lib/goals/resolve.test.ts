@@ -80,6 +80,24 @@ const fluency = getBuiltInGoals().find((row) => row.name === "fluency");
 if (!fluency) throw new Error("Missing fixture");
 const fluencyId = fluency.id;
 const context = () => readGoalPracticeContext(db, "owner", "rep", "tune");
+function insertDraftEntry() {
+  db.insert(dailyPracticeQueue)
+    .values({
+      id: "queue-tune",
+      userRef: "owner",
+      repertoireRef: "rep",
+      tuneRef: "tune",
+      windowStartUtc: stamp,
+      windowEndUtc: stamp,
+      bucket: 1,
+      orderIndex: 0,
+      snapshotCoalescedTs: stamp,
+      generatedAt: stamp,
+      lastModifiedAt: stamp,
+    })
+    .run();
+  return "queue-tune";
+}
 function assign(goalId: string | null, key = "recall") {
   raw.run(
     "UPDATE repertoire_tune SET goal_id = ?, goal = ? WHERE repertoire_ref = 'rep'",
@@ -353,6 +371,7 @@ describe("goal assignment changes", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: insertDraftEntry(),
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -375,6 +394,7 @@ describe("goal assignment changes", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: insertDraftEntry(),
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -392,6 +412,7 @@ describe("goal assignment changes", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: insertDraftEntry(),
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -441,6 +462,7 @@ describe("goal assignment changes", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: insertDraftEntry(),
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -468,7 +490,11 @@ describe("goal assignment changes", () => {
 });
 
 describe("goal preview staging", () => {
+  beforeEach(() => {
+    insertDraftEntry();
+  });
   const input = () => ({
+    queueEntryId: "queue-tune",
     userId: "owner",
     repertoireId: "rep",
     tuneId: "tune",
@@ -547,7 +573,7 @@ describe("goal preview staging", () => {
     expect(db.select().from(practiceRecord).all()).toEqual([]);
     expect(
       raw.exec("SELECT count(*) FROM daily_practice_queue")[0].values
-    ).toEqual([[0]]);
+    ).toEqual([[1]]);
     expect(persistDb).toHaveBeenCalledOnce();
   });
 
@@ -897,16 +923,17 @@ describe("prepared goal previews and fingerprints", () => {
 describe("atomic goal practice submission", () => {
   async function item(
     tuneId = "tune",
-    evaluationId = "good"
+    evaluationId = "good",
+    windowStart = stamp,
+    queueRowId = `queue-${tuneId}`
   ): Promise<GoalCommitItem> {
-    const queueRowId = `queue-${tuneId}`;
     db.insert(dailyPracticeQueue)
       .values({
         id: queueRowId,
         userRef: "owner",
         repertoireRef: "rep",
         tuneRef: tuneId,
-        windowStartUtc: stamp,
+        windowStartUtc: windowStart,
         windowEndUtc: "2026-11-17T12:00:00Z",
         bucket: 1,
         orderIndex: 0,
@@ -918,11 +945,12 @@ describe("atomic goal practice submission", () => {
     const result = await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: queueRowId,
         userId: "owner",
         repertoireId: "rep",
         tuneId,
         evaluationId,
-        practiced: new Date(stamp),
+        practiced: new Date(windowStart),
       },
       () => true
     );
@@ -931,7 +959,7 @@ describe("atomic goal practice submission", () => {
       .select()
       .from(tableTransientData)
       .all()
-      .find((row) => row.tuneId === tuneId);
+      .find((row) => row.queueEntryId === queueRowId);
     if (!draft) throw new Error("Missing fixture draft");
     return { queueRowId, draft };
   }
@@ -955,12 +983,49 @@ describe("atomic goal practice submission", () => {
     clearGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: "queue-tune",
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
       },
       isCurrent
     );
+
+  it("clears the selected entry and keeps the other entry ready for Submit", async () => {
+    const first = await item();
+    const last = await item(
+      "tune",
+      "easy",
+      "2026-11-19T12:00:00Z",
+      "later-entry"
+    );
+    await clearGoalPracticeEvaluation(db, last.draft, () => true);
+    expect(drafts()).toEqual([first.draft]);
+    expect(capture("2026-11-19T12:00:00Z")).toEqual([]);
+    expect((await submit(capture())).status).toBe("committed");
+    expect(events().map((row) => row.id)).toEqual([
+      first.draft.practiceRecordId,
+    ]);
+  });
+  it("submits Thursday while retaining Monday's independently staged evaluation", async () => {
+    const monday = await item();
+    const thursday = "2026-11-19T12:00:00Z";
+    expect(capture(thursday)).toEqual([]);
+    const later = await item("tune", "easy", thursday, "thursday");
+    expect(later.draft.practiceRecordId).not.toBe(
+      monday.draft.practiceRecordId
+    );
+    expect(capture()).toEqual([monday]);
+    expect(capture(thursday)).toEqual([later]);
+    expect((await submit(capture(thursday))).status).toBe("committed");
+    expect(drafts()).toEqual([monday.draft]);
+    expect(events().map((event) => event.id)).toEqual([
+      later.draft.practiceRecordId,
+    ]);
+    await expect(submit(capture())).rejects.toThrow();
+    expect(drafts()).toEqual([monday.draft]);
+    expect(queue()?.completedAt).toBeNull();
+  });
 
   it.each(["hard", "good", "easy"])(
     "commits the same fuzzed %s result shown in repeated previews",
@@ -1028,6 +1093,7 @@ describe("atomic goal practice submission", () => {
       clearGoalPracticeEvaluation(
         db,
         {
+          queueEntryId: "queue-tune",
           userId: "other",
           repertoireId: "rep",
           tuneId: "tune",
@@ -1104,6 +1170,7 @@ describe("atomic goal practice submission", () => {
       await stageGoalPracticeEvaluation(
         db,
         {
+          queueEntryId: "queue-tune",
           userId: "owner",
           repertoireId: "rep",
           tuneId: "tune",
@@ -1135,6 +1202,7 @@ describe("atomic goal practice submission", () => {
       await stageGoalPracticeEvaluation(
         db,
         {
+          queueEntryId: "queue-tune",
           userId: "owner",
           repertoireId: "rep",
           tuneId: "tune",
@@ -1174,6 +1242,7 @@ describe("atomic goal practice submission", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: "queue-tune",
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -1388,6 +1457,7 @@ describe("atomic goal practice submission", () => {
       const result = await stageGoalPracticeEvaluation(
         db,
         {
+          queueEntryId: insertDraftEntry(),
           userId: "owner",
           repertoireId: "rep",
           tuneId: "tune",
@@ -1408,6 +1478,7 @@ describe("atomic goal practice submission", () => {
         stageGoalPracticeEvaluation(
           db,
           {
+            queueEntryId: "queue-tune",
             userId: "owner",
             repertoireId: "rep",
             tuneId: "tune",
@@ -1500,6 +1571,7 @@ describe("atomic goal practice submission", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: "queue-tune",
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -1524,6 +1596,7 @@ describe("atomic goal practice submission", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: "queue-tune",
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -1990,6 +2063,7 @@ describe("manual goal-aware practice history", () => {
     await stageGoalPracticeEvaluation(
       db,
       {
+        queueEntryId: "queue",
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",

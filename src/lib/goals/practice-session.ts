@@ -33,6 +33,7 @@ export function readPracticeSession(
     .leftJoin(
       tableTransientData,
       and(
+        eq(tableTransientData.queueEntryId, dailyPracticeQueue.id),
         eq(tableTransientData.userId, dailyPracticeQueue.userRef),
         eq(tableTransientData.repertoireId, dailyPracticeQueue.repertoireRef),
         eq(tableTransientData.tuneId, dailyPracticeQueue.tuneRef)

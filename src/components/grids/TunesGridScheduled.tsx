@@ -130,7 +130,7 @@ export const TunesGridScheduled: Component<
   });
 
   // Callback for recall evaluation changes
-  const handleRecallEvalChange = async (tuneId: string, evaluation: string) => {
+  const handleRecallEvalChange = (tuneId: string, evaluation: string) => {
     console.log(`Tune ${tuneId} recall eval changed to: ${evaluation}`);
     // Delegate to parent (centralized logic for optimistic update + staging)
     props.onRecallEvalChange?.(tuneId, evaluation);
@@ -159,7 +159,10 @@ export const TunesGridScheduled: Component<
     },
     async (params) => {
       if (!params) return {};
-      return await getViewColumnDescriptions(params.db, "practice_list_staged");
+      return await getViewColumnDescriptions(
+        params.db,
+        "practice_queue_staged"
+      );
     }
   );
 

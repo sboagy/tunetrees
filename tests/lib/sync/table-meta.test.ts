@@ -39,8 +39,8 @@ describe("TABLE_REGISTRY completeness", () => {
 
   it("has the expected number of tables", () => {
     // Update this if adding/removing tables
-    expect(SYNCABLE_TABLES.length).toBe(32);
-    expect(Object.keys(TABLE_REGISTRY).length).toBe(32);
+    expect(SYNCABLE_TABLES).toHaveLength(32);
+    expect(Object.keys(TABLE_REGISTRY)).toHaveLength(32);
   });
 });
 
@@ -62,7 +62,7 @@ describe("COMPOSITE_PK_TABLES", () => {
   });
 
   it("has 7 composite key tables", () => {
-    expect(COMPOSITE_PK_TABLES.length).toBe(7);
+    expect(COMPOSITE_PK_TABLES).toHaveLength(7);
   });
 });
 
@@ -102,6 +102,7 @@ describe("getPrimaryKey", () => {
       "tune_id",
       "user_id",
       "repertoire_id",
+      "queue_entry_id",
     ]);
     expect(getPrimaryKey("table_state")).toEqual([
       "user_id",
@@ -293,6 +294,7 @@ describe("buildRowIdForOutbox", () => {
       user_id: "user-1",
       tune_id: "tune-2",
       repertoire_id: "repertoire-3",
+      queue_entry_id: "queue-4",
       other_field: "ignored",
     });
     const parsed = JSON.parse(rowId);
@@ -300,6 +302,7 @@ describe("buildRowIdForOutbox", () => {
       user_id: "user-1",
       tune_id: "tune-2",
       repertoire_id: "repertoire-3",
+      queue_entry_id: "queue-4",
     });
   });
 
@@ -322,12 +325,14 @@ describe("parseOutboxRowId", () => {
       user_id: "user-1",
       tune_id: "tune-2",
       repertoire_id: "repertoire-3",
+      queue_entry_id: "queue-4",
     });
     const result = parseOutboxRowId("table_transient_data", json);
     expect(result).toEqual({
       user_id: "user-1",
       tune_id: "tune-2",
       repertoire_id: "repertoire-3",
+      queue_entry_id: "queue-4",
     });
   });
 

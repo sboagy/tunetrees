@@ -5,7 +5,7 @@
  * All functions read from local SQLite WASM (no server calls).
  *
  * Architecture:
- * - Queries `practice_list_staged` VIEW (complete enriched dataset)
+ * - Queries `practice_queue_staged` VIEW (complete enriched dataset)
  * - VIEW does ALL JOINs and COALESCE operations
  * - Filters by `daily_practice_queue` for frozen snapshot
  *
@@ -18,6 +18,7 @@
 
 import { and, eq, getTableColumns, sql } from "drizzle-orm";
 import { orderPracticeHistory } from "../../utils/practice-history";
+import { runInOrder } from "../../utils/run-in-order";
 import { generateId } from "../../utils/uuid";
 import type { SqliteDatabase } from "../client-sqlite";
 import { practiceHistoryOrderSql } from "../practice-history-sql";
@@ -29,6 +30,7 @@ import {
   repertoireTune,
   tune,
 } from "../schema";
+import { sqliteResult } from "../sqlite-result";
 import type {
   DailyPracticeQueue,
   IUserSchedulingOptions,
@@ -42,7 +44,7 @@ import { readPracticeRecordsForTune } from "./practice-records";
 /**
  * Practice List Staged Row
  *
- * Canonical shape for rows from the `practice_list_staged` VIEW.
+ * Canonical shape for rows from the `practice_queue_staged` VIEW.
  * This is shared with the UI grid layer via ITuneOverview to avoid drift.
  */
 export type PracticeListStagedRow = ITuneOverview;
@@ -54,6 +56,7 @@ export type PracticeListStagedRow = ITuneOverview;
  * This is what the practice grid actually displays.
  */
 export type PracticeListStagedWithQueue = PracticeListStagedRow & {
+  queue_entry_id: string;
   // From daily_practice_queue
   bucket: number;
   order_index: number;
@@ -63,7 +66,7 @@ export type PracticeListStagedWithQueue = PracticeListStagedRow & {
 /**
  * Get practice list filtered by daily practice queue
  *
- * Queries practice_list_staged VIEW JOINed with daily_practice_queue.
+ * Queries practice_queue_staged VIEW JOINed with daily_practice_queue.
  * The queue provides the frozen snapshot of which tunes to practice today,
  * including tunes already submitted (filtering for completed_at should be done
  * by caller).
@@ -83,32 +86,33 @@ export type PracticeListStagedWithQueue = PracticeListStagedRow & {
  * // Returns tunes from today's frozen queue snapshot
  * ```
  */
-export async function getPracticeList(
+export function getPracticeList(
   db: SqliteDatabase,
   userId: string,
   repertoireId: string,
   _delinquencyWindowDays: number = 7, // Kept for API compatibility
   windowStartUtc?: string
 ): Promise<PracticeListStagedWithQueue[]> {
-  // Query practice_list_staged INNER JOIN daily_practice_queue
-  // Queue determines which tunes to practice and their ordering
+  return sqliteResult(() => {
+    // Query practice_queue_staged INNER JOIN daily_practice_queue
+    // Queue determines which tunes to practice and their ordering
 
-  // Determine which queue window to query.
-  // Prefer the caller-provided window (matches UI-selected queue date),
-  // falling back to "most recent active" for backward compatibility.
-  //
-  // NOTE: There are TWO window formats in the DB for the same date:
-  // 'YYYY-MM-DDTHH:MM:SS' (ISO with T) and 'YYYY-MM-DD HH:MM:SS' (space format).
-  // Match BOTH to avoid split-window mismatches.
-  let isoFormat: string | undefined;
+    // Determine which queue window to query.
+    // Prefer the caller-provided window (matches UI-selected queue date),
+    // falling back to "most recent active" for backward compatibility.
+    //
+    // NOTE: There are TWO window formats in the DB for the same date:
+    // 'YYYY-MM-DDTHH:MM:SS' (ISO with T) and 'YYYY-MM-DD HH:MM:SS' (space format).
+    // Match BOTH to avoid split-window mismatches.
+    let isoFormat: string | undefined;
 
-  const requestedWindow = windowStartUtc?.trim();
-  if (requestedWindow) {
-    isoFormat = requestedWindow.includes("T")
-      ? requestedWindow
-      : requestedWindow.replace(" ", "T");
-  } else {
-    const maxWindow = db.get<{ max_window: string }>(sql`
+    const requestedWindow = windowStartUtc?.trim();
+    if (requestedWindow) {
+      isoFormat = requestedWindow.includes("T")
+        ? requestedWindow
+        : requestedWindow.replace(" ", "T");
+    } else {
+      const maxWindow = db.get<{ max_window: string }>(sql`
       SELECT MAX(window_start_utc) as max_window
       FROM daily_practice_queue
       WHERE user_ref = ${userId}
@@ -116,46 +120,41 @@ export async function getPracticeList(
         AND active = 1
     `);
 
-    isoFormat = maxWindow?.max_window; // e.g., '2025-11-08T00:00:00'
-  }
+      isoFormat = maxWindow?.max_window; // e.g., '2025-11-08T00:00:00'
+    }
 
-  // If no window exists, return empty array
-  if (!isoFormat) {
-    console.log(
-      `[getPracticeList] No queue window found, returning empty list`
-    );
-    return [];
-  }
+    // If no window exists, return empty array
+    if (!isoFormat) {
+      console.log(
+        `[getPracticeList] No queue window found, returning empty list`
+      );
+      return [];
+    }
 
-  const windowStartIso19 = isoFormat.replace(" ", "T").substring(0, 19);
+    const windowStartIso19 = isoFormat.replace(" ", "T").substring(0, 19);
 
-  // Select from the MOST RECENT active queue snapshot
-  // Match BOTH '2025-11-08T00:00:00' AND '2025-11-08 00:00:00' formats
-  // Use GROUP BY to eliminate duplicates (some tunes may exist in both windows)
-  // Take the MIN bucket/order_index if duplicates exist
-  // The result must include tunes with non-null completed_at values.
-  const rows = db.all<PracticeListStagedWithQueue>(sql`
+    const rows = db.all<PracticeListStagedWithQueue>(sql`
     SELECT 
       pls.*,
-      MIN(dpq.bucket) as bucket,
-      MIN(dpq.order_index) as order_index,
-      MIN(dpq.completed_at) as completed_at
-    FROM practice_list_staged pls
+      dpq.bucket as bucket,
+      dpq.order_index as order_index,
+      dpq.completed_at as completed_at
+    FROM practice_queue_staged pls
     INNER JOIN daily_practice_queue dpq 
-      ON dpq.tune_ref = pls.id
-      AND dpq.user_ref = pls.user_ref
-      AND dpq.repertoire_ref = pls.repertoire_id
+      ON dpq.id = pls.queue_entry_id
     WHERE dpq.user_ref = ${userId}
       AND dpq.repertoire_ref = ${repertoireId}
       AND dpq.active = 1
       AND substr(replace(dpq.window_start_utc, ' ', 'T'), 1, 19) = ${windowStartIso19}
-    GROUP BY pls.id
-    ORDER BY MIN(dpq.bucket) ASC, MIN(dpq.order_index) ASC
+    ORDER BY dpq.bucket ASC, dpq.order_index ASC
   `);
 
-  console.log(`[getPracticeList] JOIN returned ${rows.length} rows`);
+    if (new Set(rows.map((row) => row.id)).size !== rows.length)
+      throw new Error("Duplicate queue items for the same practice window");
+    console.log(`[getPracticeList] JOIN returned ${rows.length} rows`);
 
-  return rows;
+    return rows;
+  });
 }
 
 /**
@@ -171,7 +170,7 @@ export async function getPracticeList(
  * @param queueDate - Date for the queue (defaults to today)
  * @returns Array of daily practice queue entries
  */
-export async function getDailyPracticeQueue(
+export function getDailyPracticeQueue(
   _db: SqliteDatabase,
   _userId: string,
   _repertoireId: string,
@@ -179,7 +178,7 @@ export async function getDailyPracticeQueue(
 ): Promise<DailyPracticeQueue[]> {
   // NOTE: Not yet implemented (currently unused)
   console.warn("getDailyPracticeQueue: Not implemented");
-  return [];
+  return Promise.resolve([]);
 }
 
 /**
@@ -202,12 +201,14 @@ export async function getDailyPracticeQueue(
  * }
  * ```
  */
-export async function getLatestPracticeRecord(
+export function getLatestPracticeRecord(
   db: SqliteDatabase,
   tuneId: string,
   repertoireId: string
 ): Promise<PracticeRecord | null> {
-  return readPracticeRecordsForTune(db, tuneId, repertoireId)[0] ?? null;
+  return sqliteResult(() => {
+    return readPracticeRecordsForTune(db, tuneId, repertoireId)[0] ?? null;
+  });
 }
 
 /**
@@ -411,7 +412,7 @@ export async function addTunesToPracticeQueue(
   let skipped = 0;
   const addedTuneIds: string[] = [];
 
-  for (const tuneId of tuneIds) {
+  await runInOrder(tuneIds, async (tuneId) => {
     try {
       // Touch lastModifiedAt for sync tracking (do NOT set scheduled — that
       // field is reserved for explicit user-set overrides via ScheduledOverridePicker)
@@ -483,7 +484,7 @@ export async function addTunesToPracticeQueue(
       console.error(`Error adding tune ${tuneId} to practice queue:`, error);
       skipped++;
     }
-  }
+  });
 
   return { added, skipped, tuneIds: addedTuneIds };
 }

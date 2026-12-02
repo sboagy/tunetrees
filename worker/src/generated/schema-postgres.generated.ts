@@ -492,6 +492,7 @@ export const tableTransientData = pgTable("table_transient_data", {
   predecessorFingerprint: text("predecessor_fingerprint"),
   calculationConfigHash: text("calculation_config_hash"),
   practiceRecordId: uuid("practice_record_id"),
+  queueEntryId: uuid("queue_entry_id").notNull(),
 });
 
 export const tag = pgTable("tag", {

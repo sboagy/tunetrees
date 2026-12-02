@@ -6,6 +6,7 @@
  */
 
 import {
+  foreignKey,
   index,
   integer,
   primaryKey,
@@ -56,6 +57,12 @@ export const dailyPracticeQueue = sqliteTable(
     uniqueIndex(
       "daily_practice_queue_user_ref_playlist_ref_window_start_utc_key"
     ).on(t.userRef, t.repertoireRef, t.windowStartUtc, t.tuneRef),
+    uniqueIndex("queue_entry_owner_tune_key").on(
+      t.id,
+      t.userRef,
+      t.repertoireRef,
+      t.tuneRef
+    ),
     index("idx_daily_practice_queue_allocation_goal_id").on(t.allocationGoalId),
     index("idx_queue_generated_at").on(t.generatedAt),
     index("idx_queue_user_playlist_active").on(
@@ -650,10 +657,25 @@ export const tableTransientData = sqliteTable(
     predecessorFingerprint: text("predecessor_fingerprint"),
     calculationConfigHash: text("calculation_config_hash"),
     practiceRecordId: text("practice_record_id"),
+    queueEntryId: text("queue_entry_id").notNull(),
     ...sqliteSyncColumns,
   },
   (t) => [
-    primaryKey({ columns: [t.tuneId, t.userId, t.repertoireId] }),
+    primaryKey({
+      columns: [t.tuneId, t.userId, t.repertoireId, t.queueEntryId],
+    }),
+    foreignKey({
+      name: "draft_queue_entry_fk",
+      columns: [t.queueEntryId, t.userId, t.repertoireId, t.tuneId],
+      foreignColumns: [
+        dailyPracticeQueue.id,
+        dailyPracticeQueue.userRef,
+        dailyPracticeQueue.repertoireRef,
+        dailyPracticeQueue.tuneRef,
+      ],
+    })
+      .onDelete("no action")
+      .onUpdate("no action"),
     index("idx_table_transient_data_goal_id").on(t.goalId),
   ]
 );

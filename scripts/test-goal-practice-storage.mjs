@@ -27,6 +27,7 @@ const eventId = randomUUID();
 const otherUserId = randomUUID();
 const otherRepertoireId = randomUUID();
 const otherEventId = randomUUID();
+const queueEntryId = randomUUID();
 const privateGoalId = randomUUID();
 const goalId = "00000000-0000-0000-0000-000000000003";
 const stamp = "2025-11-17T12:00:00.000Z";
@@ -59,7 +60,7 @@ function localRows(query) {
 
 async function sync(
   changes,
-  pullTables = ["practice_record", "table_transient_data"]
+  { pullTables = ["practice_record", "table_transient_data"], lastSyncAt } = {}
 ) {
   return await worker.fetch(
     new Request("http://local.test/api/sync", {
@@ -72,6 +73,7 @@ async function sync(
         changes,
         schemaVersion: 1,
         pullTables,
+        lastSyncAt,
         initialPageCount: 10,
       }),
     }),
@@ -93,6 +95,7 @@ function change(table, data) {
         tune_id: data.tuneId,
         user_id: data.userId,
         repertoire_id: data.repertoireId,
+        queue_entry_id: data.queueEntryId,
       }),
     data,
     deleted: false,
@@ -148,14 +151,18 @@ async function concurrentUpserts(
         (error) => ({ code: error.code })
       );
     const deadline = Date.now() + 5000;
-    let waiting = false;
-    while (!waiting && Date.now() < deadline) {
+    async function waitForAdvisoryLock() {
+      if (Date.now() >= deadline) return false;
       const [activity] =
         await sql`SELECT wait_event FROM pg_stat_activity WHERE pid = ${pid}`;
-      waiting = activity?.wait_event === "advisory";
-      if (!waiting) await delay(10);
+      if (activity?.wait_event === "advisory") return true;
+      await delay(10);
+      return waitForAdvisoryLock();
     }
-    assert.ok(waiting, "second insert must wait for the natural-key lock");
+    assert.ok(
+      await waitForAdvisoryLock(),
+      "second insert must wait for the natural-key lock"
+    );
     release();
     await first;
     assert.equal((await second).code, expectedCode);
@@ -206,6 +213,22 @@ try {
   );
   installSyncTriggers(local);
   local.run(
+    `INSERT INTO daily_practice_queue
+    (id, user_ref, repertoire_ref, tune_ref, window_start_utc, window_end_utc, bucket, order_index,
+     snapshot_coalesced_ts, generated_at, last_modified_at) VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`,
+    [
+      queueEntryId,
+      userId,
+      repertoireId,
+      tuneId,
+      stamp,
+      "2025-11-18T12:00:00Z",
+      stamp,
+      stamp,
+      stamp,
+    ]
+  );
+  local.run(
     `INSERT INTO practice_record
     (id, repertoire_ref, tune_ref, practiced, due, goal_id, evaluation_id, evaluation_snapshot,
      scheduler_id, scheduler_version, scheduler_state, interval_days, last_modified_at)
@@ -216,8 +239,8 @@ try {
     `INSERT INTO table_transient_data
     (user_id, repertoire_id, tune_id, practiced, goal_id, evaluation_id, evaluation_snapshot,
      scheduler_id, scheduler_version, scheduler_state, interval_days, predecessor_record_id,
-     predecessor_fingerprint, calculation_config_hash, practice_record_id, last_modified_at)
-    VALUES (?, ?, ?, ?, ?, 'fluent', ?, 'builtin:interval-ladder', 1, ?, ?, ?, 'before', 'config', ?, ?)`,
+     predecessor_fingerprint, calculation_config_hash, practice_record_id, last_modified_at, queue_entry_id)
+    VALUES (?, ?, ?, ?, ?, 'fluent', ?, 'builtin:interval-ladder', 1, ?, ?, ?, 'before', 'config', ?, ?, ?)`,
     [
       userId,
       repertoireId,
@@ -230,9 +253,10 @@ try {
       eventId,
       randomUUID(),
       stamp,
+      queueEntryId,
     ]
   );
-  assert.equal(localRows("SELECT * FROM sync_push_queue").length, 2);
+  assert.equal(localRows("SELECT * FROM sync_push_queue").length, 3);
   const originalEvent = camelizeKeys(
     localRows("SELECT * FROM practice_record")[0]
   );
@@ -248,6 +272,10 @@ try {
     0.1
   );
   const changes = [
+    change(
+      "daily_practice_queue",
+      camelizeKeys(localRows("SELECT * FROM daily_practice_queue")[0])
+    ),
     change("practice_record", originalEvent),
     change("table_transient_data", originalDraft),
   ];
@@ -430,6 +458,70 @@ try {
     (${randomUUID()}, ${userId}, ${repertoireId}, ${tuneId}, 1, 0, ${privateGoalId})`,
     "23514"
   );
+  // A second window may independently stage the same tune. Deleting one
+  // composite key must preserve the other entry on the server.
+  const secondEntryId = randomUUID();
+  const queue = camelizeKeys(
+    localRows("SELECT * FROM daily_practice_queue")[0]
+  );
+  const secondDraft = {
+    ...originalDraft,
+    queueEntryId: secondEntryId,
+    practiceRecordId: randomUUID(),
+  };
+  const conflictingId = randomUUID();
+  const conflict = await sync([
+    change("daily_practice_queue", { ...queue, id: conflictingId }),
+    change("table_transient_data", {
+      ...originalDraft,
+      queueEntryId: conflictingId,
+    }),
+  ]);
+  assert.equal(
+    conflict.ok,
+    false,
+    "reject a draft referencing the losing device's queue ID"
+  );
+  const [accepted] =
+    await sql`SELECT id FROM public.daily_practice_queue WHERE user_ref = ${userId}`;
+  assert.equal(accepted.id, queueEntryId);
+  const secondPush = await sync([
+    change("daily_practice_queue", {
+      ...queue,
+      id: secondEntryId,
+      windowStartUtc: "2025-11-20T12:00:00Z",
+      windowEndUtc: "2025-11-21T12:00:00Z",
+    }),
+    change("table_transient_data", secondDraft),
+  ]);
+  assert.equal(secondPush.status, 200, await secondPush.clone().text());
+  const beforeDelete = await (await sync([])).json();
+  assert.deepEqual(
+    new Set(
+      beforeDelete.changes
+        .filter((row) => row.table === "table_transient_data")
+        .map((row) => row.data.queueEntryId)
+    ),
+    new Set([queueEntryId, secondEntryId])
+  );
+  const deleted = await sync([
+    { ...change("table_transient_data", secondDraft), deleted: true },
+  ]);
+  assert.equal(deleted.status, 200, await deleted.clone().text());
+  const afterDelete = await (await sync([])).json();
+  assert.deepEqual(
+    afterDelete.changes
+      .filter((row) => row.table === "table_transient_data" && !row.deleted)
+      .map((row) => row.data.queueEntryId),
+    [queueEntryId]
+  );
+  const incremental = await (
+    await sync([], {
+      pullTables: ["table_transient_data"],
+      lastSyncAt: beforeDelete.syncedAt,
+    })
+  ).json();
+  console.log("Peer incremental pull after hard delete:", incremental.changes);
   // Old bundles can still create and update records without the new payload.
   const legacyId = randomUUID();
   await sql`INSERT INTO public.practice_record(id, repertoire_ref, tune_ref, practiced, quality)
@@ -456,6 +548,7 @@ try {
   await sql.begin(async (tx) => {
     await tx`SELECT set_config('app.allow_practice_record_delete', 'on', true)`;
     await tx`DELETE FROM public.table_transient_data WHERE user_id = ${userId}`;
+    await tx`DELETE FROM public.daily_practice_queue WHERE user_ref = ${userId}`;
     await tx`DELETE FROM public.practice_record WHERE repertoire_ref IN (${repertoireId}, ${otherRepertoireId})`;
     await tx`DELETE FROM public.goal WHERE id = ${privateGoalId}`;
     await tx`DELETE FROM public.repertoire WHERE repertoire_id IN (${repertoireId}, ${otherRepertoireId})`;

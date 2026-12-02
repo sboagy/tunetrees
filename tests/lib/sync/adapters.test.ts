@@ -50,7 +50,12 @@ describe("createAdapter", () => {
   it("creates adapter for table_transient_data (composite PK)", () => {
     const adapter = createAdapter("table_transient_data");
     // Keep ordering consistent with the generated table metadata.
-    expect(adapter.primaryKey).toEqual(["tune_id", "user_id", "repertoire_id"]);
+    expect(adapter.primaryKey).toEqual([
+      "tune_id",
+      "user_id",
+      "repertoire_id",
+      "queue_entry_id",
+    ]);
   });
 
   it("throws for unregistered table", () => {
@@ -90,7 +95,7 @@ describe("hasAdapter", () => {
 describe("getRegisteredTables", () => {
   it("returns all syncable table names", () => {
     const tables = getRegisteredTables();
-    expect(tables.length).toBe(SYNCABLE_TABLES.length);
+    expect(tables).toHaveLength(SYNCABLE_TABLES.length);
     for (const table of SYNCABLE_TABLES) {
       expect(tables).toContain(table);
     }

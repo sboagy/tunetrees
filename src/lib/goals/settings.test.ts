@@ -81,6 +81,25 @@ afterEach(() => {
   vi.mocked(persistDb).mockReset();
 });
 
+function insertDraftEntry() {
+  db.insert(dailyPracticeQueue)
+    .values({
+      id: "queue-tune",
+      userRef: "owner",
+      repertoireRef: "rep",
+      tuneRef: "tune",
+      windowStartUtc: stamp,
+      windowEndUtc: stamp,
+      bucket: 1,
+      orderIndex: 0,
+      snapshotCoalescedTs: stamp,
+      generatedAt: stamp,
+      lastModifiedAt: stamp,
+    })
+    .run();
+  return "queue-tune";
+}
+
 async function assignedCustom() {
   await createConfiguredGoal(db, "owner", "custom-id", custom);
   db.insert(tune).values({ id: "tune", lastModifiedAt: stamp }).run();
@@ -275,6 +294,7 @@ describe("goal settings persistence", () => {
     const source = await assignedCustom();
     db.insert(tableTransientData)
       .values({
+        queueEntryId: insertDraftEntry(),
         userId: "owner",
         repertoireId: "rep",
         tuneId: "tune",
@@ -369,6 +389,7 @@ it("blocks deletion for attributed drafts even after assignment changes", async 
   db.update(repertoireTune).set({ goalId: recall.id, goal: "recall" }).run();
   db.insert(tableTransientData)
     .values({
+      queueEntryId: insertDraftEntry(),
       userId: "owner",
       repertoireId: "rep",
       tuneId: "tune",
