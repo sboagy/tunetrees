@@ -148,12 +148,14 @@ export function usePracticeEvaluations(
     // undefined means the staged row could not be read.
     let staged: string | undefined;
     try {
-      if (db && userId && repertoireId) {
+      const queueEntryId = session().rows.get(tuneId)?.queue.id;
+      if (db && userId && repertoireId && queueEntryId) {
         const row = db
           .select({ recallEval: tableTransientData.recallEval })
           .from(tableTransientData)
           .where(
             and(
+              eq(tableTransientData.queueEntryId, queueEntryId),
               eq(tableTransientData.userId, userId),
               eq(tableTransientData.tuneId, tuneId),
               eq(tableTransientData.repertoireId, repertoireId)
@@ -235,6 +237,56 @@ export function usePracticeEvaluations(
     return stagedTuneIds.size;
   });
 
+  const writeEvaluation = async (
+    db: SqliteDatabase,
+    userId: string,
+    repertoireId: string,
+    tuneId: string,
+    queueEntryId: string,
+    evaluation: string,
+    current: () => boolean
+  ) => {
+    if (evaluation === "") {
+      await clearGoalPracticeEvaluation(
+        db,
+        {
+          userId,
+          tuneId,
+          repertoireId,
+          queueEntryId,
+        },
+        current
+      );
+      if (current())
+        setRepeating((prev) => {
+          const next = new Set(prev);
+          next.delete(tuneId);
+          return next;
+        });
+      console.log(
+        `🗑️  [PracticePage] Cleared staged evaluation for tune ${tuneId}`
+      );
+    } else {
+      const result = await stageGoalPracticeEvaluation(
+        db,
+        {
+          userId,
+          repertoireId,
+          tuneId,
+          queueEntryId,
+          evaluationId: evaluation,
+          practiced: new Date(),
+        },
+        current
+      );
+      if (!current()) return;
+      if (result.status !== "staged")
+        throw new Error(
+          "Practice inputs changed. Choose the evaluation again to review a fresh result."
+        );
+    }
+  };
+
   const handleRecallEvalChange = async (tuneId: string, evaluation: string) => {
     if (props.isSubmitting?.()) return;
     const row = untrack(() => session().rows.get(tuneId));
@@ -274,40 +326,16 @@ export function usePracticeEvaluations(
       if (!request.isCurrent()) return;
       if (!db || !repertoireId || !userIdValue)
         throw new Error("Practice data is not ready");
-      if (evaluation === "") {
-        await clearGoalPracticeEvaluation(
-          db,
-          { userId: userIdValue, tuneId, repertoireId },
-          request.isCurrent
-        );
-        if (request.isCurrent())
-          setRepeating((prev) => {
-            const next = new Set(prev);
-            next.delete(tuneId);
-            return next;
-          });
-        console.log(
-          `🗑️  [PracticePage] Cleared staged evaluation for tune ${tuneId}`
-        );
-      } else {
-        const result = await stageGoalPracticeEvaluation(
-          db,
-          {
-            userId: userIdValue,
-            repertoireId,
-            tuneId,
-            evaluationId: evaluation,
-            practiced: new Date(),
-          },
-          request.isCurrent
-        );
-        if (!request.isCurrent()) return;
-        if (result.status !== "staged")
-          throw new Error(
-            "Practice inputs changed. Choose the evaluation again to review a fresh result."
-          );
-      }
-
+      if (!row) throw new Error("Practice queue item is unavailable");
+      await writeEvaluation(
+        db,
+        userIdValue,
+        repertoireId,
+        tuneId,
+        row.queue.id,
+        evaluation,
+        request.isCurrent
+      );
       if (request.isCurrent()) props.incrementPracticeListStagedChanged();
     } catch (error) {
       if (!request.isCurrent()) return;

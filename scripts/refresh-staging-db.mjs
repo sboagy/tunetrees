@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import bcrypt from "bcryptjs";
+import { orderStagingCopyBlocks } from "./lib/staging-restore-order.mjs";
 
 // Hash for a deliberately disabled staging account — not a live credential.
 const DISABLED_PASSWORD_HASH =
@@ -872,7 +873,9 @@ async function main() {
       await readFile(authUsersDump, "utf8"),
       whitelist
     );
-    const publicSql = await readFile(publicDump, "utf8");
+    const publicSql = orderStagingCopyBlocks(
+      await readFile(publicDump, "utf8")
+    );
     const goalSeedPath = resolve("sql_scripts/seed_goal_configuration.sql");
     // Fail before truncation if the checked-in restore seed is unavailable.
     await readFile(goalSeedPath, "utf8");

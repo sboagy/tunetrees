@@ -250,6 +250,28 @@ function makeQueueRow(
   };
 }
 
+function deactivateRemovedRows(
+  db: SqliteDatabase,
+  active: QueueRow[],
+  retained: QueueRow[],
+  selected: readonly { tuneId: string }[],
+  stamp: string
+) {
+  const selectedIds = new Set(selected.map((row) => row.tuneId));
+  const retainedIds = new Set(retained.map((row) => row.id));
+  for (const row of active) {
+    if (!retainedIds.has(row.id) && !selectedIds.has(row.tuneRef))
+      db.update(dailyPracticeQueue)
+        .set({
+          active: 0,
+          lastModifiedAt: stamp,
+          syncVersion: row.syncVersion + 1,
+        })
+        .where(eq(dailyPracticeQueue.id, row.id))
+        .run();
+  }
+}
+
 function selectAdditions(
   action: GoalQueueAction,
   candidates: readonly ClassifiedGoalCandidate[],
@@ -326,6 +348,10 @@ export async function updateGoalPracticeQueue(
         .from(tableTransientData)
         .where(
           and(
+            inArray(
+              tableTransientData.queueEntryId,
+              windowRows.map((row) => row.id)
+            ),
             eq(tableTransientData.userId, request.userId),
             eq(tableTransientData.repertoireId, request.repertoireId)
           )
@@ -347,19 +373,7 @@ export async function updateGoalPracticeQueue(
       action.kind === "load" && active.length > 0
         ? { selected: [], shortfalls: [] }
         : selectAdditions(action, candidates, retained, excluded);
-    const selectedIds = new Set(selection.selected.map((row) => row.tuneId));
-    const retainedIds = new Set(retained.map((row) => row.id));
-    for (const row of active) {
-      if (!retainedIds.has(row.id) && !selectedIds.has(row.tuneRef))
-        db.update(dailyPracticeQueue)
-          .set({
-            active: 0,
-            lastModifiedAt: stamp,
-            syncVersion: row.syncVersion + 1,
-          })
-          .where(eq(dailyPracticeQueue.id, row.id))
-          .run();
-    }
+    deactivateRemovedRows(db, active, retained, selection.selected, stamp);
     let order =
       retained.reduce((max, row) => Math.max(max, row.orderIndex), -1) + 1;
     const added: string[] = [];

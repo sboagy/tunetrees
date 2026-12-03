@@ -62,7 +62,10 @@ vi.mock("@/lib/goals/assignment", () => ({
   },
 }));
 vi.mock("@/lib/goals/practice-session", () => ({
-  readPracticeSession: () => new Map(),
+  readPracticeSession: () =>
+    new Map(
+      ["tune", "other"].map((id) => [id, { queue: { id: `queue-${id}` } }])
+    ),
 }));
 vi.mock("solid-sonner", () => ({ toast: { error: mocks.error } }));
 function deferred<T>() {
@@ -106,7 +109,7 @@ function createDbFake(): SqliteDatabase {
               const { params } = dialect.sqlToQuery(predicate);
               if (table === repertoireTune)
                 return { goal: goals.get(String(params[0])) };
-              const row = stagedRows.get(String(params[1]));
+              const row = stagedRows.get(String(params[2]));
               return row ? { recallEval: row.recall_eval } : undefined;
             },
           }),
@@ -131,6 +134,7 @@ let db: SqliteDatabase;
 let setDb: (value: SqliteDatabase) => SqliteDatabase;
 let state: ReturnType<typeof usePracticeEvaluations>;
 let dispose: () => void;
+let selectWindow: (value: string) => string;
 let setRepertoire: (value: string) => string;
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -148,6 +152,8 @@ beforeEach(async () => {
     dispose = cleanup;
     const [repertoire, set] = createSignal("rep");
     setRepertoire = set;
+    const [windowStart, setWindowStart] = createSignal("2026-11-18T00:00:00Z");
+    selectWindow = setWindowStart;
     const [localDb, replaceDb] = createSignal(db);
     setDb = replaceDb;
     state = usePracticeEvaluations({
@@ -157,7 +163,7 @@ beforeEach(async () => {
       practiceListData: () => practiceRows,
       filteredPracticeList: () => [],
       userId: () => "user",
-      windowStart: () => "2026-11-18T00:00:00Z",
+      windowStart,
       incrementPracticeListStagedChanged: mocks.refresh,
       suppressNextViewRefresh: () => {},
     });
@@ -181,6 +187,15 @@ const begin = async (value: string) => {
   return { ...reply, task };
 };
 describe("staging request ownership with synchronous writes", () => {
+  it("discards an older queue's pending calculation after switching windows", async () => {
+    const pending = await begin("hard");
+    selectWindow("2026-11-19T00:00:00Z");
+    pending.resolve(schedule(4));
+    await pending.task;
+    expect(row()).toBeUndefined();
+    expect(state.evaluations()).toEqual({});
+    expect(state.hasEvaluationErrors()).toBe(false);
+  });
   it("invalidates pending ratings when the database changes in the same repertoire", async () => {
     const pending = await begin("good");
     setDb(createDbFake());

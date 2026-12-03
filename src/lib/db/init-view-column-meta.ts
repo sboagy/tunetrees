@@ -1,4 +1,5 @@
 import type { BrowserSqliteDatabase as SqliteDatabase } from "oosync/runtime/browser-sqlite";
+import { sqliteResult } from "./sqlite-result";
 
 export type ViewColumnDescription = {
   viewName: string;
@@ -6,7 +7,7 @@ export type ViewColumnDescription = {
   description: string;
 };
 
-const VIEW_COLUMN_DESCRIPTIONS: ViewColumnDescription[] = [
+const REPERTOIRE_COLUMN_DESCRIPTIONS: ViewColumnDescription[] = [
   {
     viewName: "practice_list_staged",
     columnName: "id",
@@ -160,22 +161,22 @@ const VIEW_COLUMN_DESCRIPTIONS: ViewColumnDescription[] = [
   {
     viewName: "practice_list_staged",
     columnName: "purpose",
-    description: "Practice purpose for staged entries.",
+    description: "Practice purpose is blank outside a practice queue.",
   },
   {
     viewName: "practice_list_staged",
     columnName: "note_private",
-    description: "Private practice note for this tune.",
+    description: "Draft private notes are blank outside a practice queue.",
   },
   {
     viewName: "practice_list_staged",
     columnName: "note_public",
-    description: "Public practice note for this tune.",
+    description: "Draft public notes are blank outside a practice queue.",
   },
   {
     viewName: "practice_list_staged",
     columnName: "recall_eval",
-    description: "Latest recall evaluation selection.",
+    description: "Unsubmitted evaluations are blank outside a practice queue.",
   },
   {
     viewName: "practice_list_staged",
@@ -195,7 +196,7 @@ const VIEW_COLUMN_DESCRIPTIONS: ViewColumnDescription[] = [
   {
     viewName: "practice_list_staged",
     columnName: "has_staged",
-    description: "Whether staged changes are present for this tune.",
+    description: "Always zero outside a practice queue.",
   },
   {
     viewName: "practice_list_staged",
@@ -219,32 +220,54 @@ const VIEW_COLUMN_DESCRIPTIONS: ViewColumnDescription[] = [
   },
 ];
 
-export async function initializeViewColumnMeta(
-  db: SqliteDatabase
-): Promise<void> {
-  try {
-    db.run("DELETE FROM view_column_meta");
-  } catch (error) {
-    console.warn("⚠️ Failed to reset view_column_meta table:", error);
-    return;
-  }
+const QUEUE_DESCRIPTIONS: Partial<Record<string, string>> = {
+  purpose: "Practice purpose entered for the selected queue entry.",
+  note_private: "Private draft note for the selected queue entry.",
+  note_public: "Public draft note for the selected queue entry.",
+  recall_eval: "Unsubmitted evaluation for the selected queue entry.",
+  has_staged: "Whether the selected queue entry has staged changes.",
+};
 
-  for (const meta of VIEW_COLUMN_DESCRIPTIONS) {
+const VIEW_COLUMN_DESCRIPTIONS: ViewColumnDescription[] = [
+  ...REPERTOIRE_COLUMN_DESCRIPTIONS,
+  ...REPERTOIRE_COLUMN_DESCRIPTIONS.map(({ columnName, description }) => ({
+    viewName: "practice_queue_staged",
+    columnName,
+    description: QUEUE_DESCRIPTIONS[columnName] ?? description,
+  })),
+  {
+    viewName: "practice_queue_staged",
+    columnName: "queue_entry_id",
+    description: "ID of the practice queue entry for this tune.",
+  },
+];
+
+export function initializeViewColumnMeta(db: SqliteDatabase): Promise<void> {
+  return sqliteResult(() => {
     try {
-      const sanitizedDescription = meta.description.replaceAll("'", "''");
-      const sanitizedViewName = meta.viewName.replaceAll("'", "''");
-      const sanitizedColumnName = meta.columnName.replaceAll("'", "''");
-      db.run(
-        `INSERT OR REPLACE INTO view_column_meta (view_name, column_name, description)
-         VALUES ('${sanitizedViewName}', '${sanitizedColumnName}', '${sanitizedDescription}')`
-      );
+      db.run("DELETE FROM view_column_meta");
     } catch (error) {
-      console.warn(
-        "⚠️ Failed to insert view_column_meta row:",
-        meta.viewName,
-        meta.columnName,
-        error
-      );
+      console.warn("⚠️ Failed to reset view_column_meta table:", error);
+      return;
     }
-  }
+
+    for (const meta of VIEW_COLUMN_DESCRIPTIONS) {
+      try {
+        const sanitizedDescription = meta.description.replaceAll("'", "''");
+        const sanitizedViewName = meta.viewName.replaceAll("'", "''");
+        const sanitizedColumnName = meta.columnName.replaceAll("'", "''");
+        db.run(
+          `INSERT OR REPLACE INTO view_column_meta (view_name, column_name, description)
+         VALUES ('${sanitizedViewName}', '${sanitizedColumnName}', '${sanitizedDescription}')`
+        );
+      } catch (error) {
+        console.warn(
+          "⚠️ Failed to insert view_column_meta row:",
+          meta.viewName,
+          meta.columnName,
+          error
+        );
+      }
+    }
+  });
 }

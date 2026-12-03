@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { initializeViewColumnMeta } from "../../../src/lib/db/init-view-column-meta";
 
 describe("initializeViewColumnMeta", () => {
-  it("seeds view_column_meta with practice_list_staged entries", async () => {
+  it("seeds shared and view-specific descriptions for Repertoire and Practice", async () => {
     const db = new Database(":memory:");
 
     db.exec(`
@@ -31,6 +31,21 @@ describe("initializeViewColumnMeta", () => {
       .get() as { description?: string } | undefined;
     const description = row?.description;
     expect(description).toBe("Tune title (uses any user override).");
+
+    const descriptions = db
+      .prepare(
+        "SELECT description FROM view_column_meta WHERE column_name = ? ORDER BY view_name"
+      )
+      .pluck();
+    expect(descriptions.all("title")).toEqual([description, description]);
+    expect(descriptions.all("has_staged")).toEqual([
+      "Always zero outside a practice queue.",
+      "Whether the selected queue entry has staged changes.",
+    ]);
+    expect(descriptions.all("purpose")).toEqual([
+      "Practice purpose is blank outside a practice queue.",
+      "Practice purpose entered for the selected queue entry.",
+    ]);
 
     db.close();
   });

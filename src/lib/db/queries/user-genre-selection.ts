@@ -27,6 +27,7 @@ import {
   tuneOverride,
   userGenreSelection,
 } from "../schema";
+import { sqliteResult } from "../sqlite-result";
 
 // ============================================================================
 // Types
@@ -90,36 +91,38 @@ export async function getGenresWithSelection(
  * Upsert user genre selection (replace all selections for user with provided genreIds)
  * @param genreIds Array of genre IDs to select (empty array = clear all)
  */
-export async function upsertUserGenreSelection(
+export function upsertUserGenreSelection(
   db: SqliteDatabase,
   userId: string,
   genreIds: string[]
 ): Promise<void> {
-  const now = new Date().toISOString();
+  return sqliteResult(() => {
+    const now = new Date().toISOString();
 
-  // SQLite mutations run synchronously so teardown cannot interleave a partial
-  // selection replacement after the caller checks ownership.
-  // Clear existing selections for this user
-  db.delete(userGenreSelection)
-    .where(eq(userGenreSelection.userId, userId))
-    .run();
+    // SQLite mutations run synchronously so teardown cannot interleave a partial
+    // selection replacement after the caller checks ownership.
+    // Clear existing selections for this user
+    db.delete(userGenreSelection)
+      .where(eq(userGenreSelection.userId, userId))
+      .run();
 
-  // Insert new selections if any provided
-  if (genreIds.length > 0) {
-    const rows = genreIds.map((genreId) => ({
-      userId,
-      genreId,
-      createdAt: now,
-      lastModifiedAt: now,
-      syncVersion: 1,
-      deviceId: null,
-    }));
+    // Insert new selections if any provided
+    if (genreIds.length > 0) {
+      const rows = genreIds.map((genreId) => ({
+        userId,
+        genreId,
+        createdAt: now,
+        lastModifiedAt: now,
+        syncVersion: 1,
+        deviceId: null,
+      }));
 
-    // Insert in batches if needed
-    for (const row of rows) {
-      db.insert(userGenreSelection).values(row).run();
+      // Insert in batches if needed
+      for (const row of rows) {
+        db.insert(userGenreSelection).values(row).run();
+      }
     }
-  }
+  });
 }
 
 /**
@@ -170,15 +173,16 @@ export async function getRequiredGenreIdsForUser(
 /**
  * Get genre_default values from user repertoires (repertoires).
  */
-export async function getRepertoireGenreDefaultsForUser(
+export function getRepertoireGenreDefaultsForUser(
   db: SqliteDatabase,
   userId: string
 ): Promise<string[]> {
-  console.log(
-    `[getRepertoireGenreDefaultsForUser] Querying for userId=${userId}`
-  );
+  return sqliteResult(() => {
+    console.log(
+      `[getRepertoireGenreDefaultsForUser] Querying for userId=${userId}`
+    );
 
-  const rows = db.all<{ genre: string | null }>(sql`
+    const rows = db.all<{ genre: string | null }>(sql`
     SELECT DISTINCT v.genre_default AS genre
     FROM view_repertoire_joined v
     WHERE v.repertoire_deleted = 0
@@ -186,24 +190,26 @@ export async function getRepertoireGenreDefaultsForUser(
       AND v.genre_default IS NOT NULL
   `);
 
-  console.log(
-    `[getRepertoireGenreDefaultsForUser] Found ${rows.length} rows:`,
-    rows
-  );
+    console.log(
+      `[getRepertoireGenreDefaultsForUser] Found ${rows.length} rows:`,
+      rows
+    );
 
-  return rows
-    .map((row) => row.genre)
-    .filter((genreId): genreId is string => !!genreId);
+    return rows
+      .map((row) => row.genre)
+      .filter((genreId): genreId is string => !!genreId);
+  });
 }
 
 /**
  * Get genre IDs referenced by tunes in the user's repertoire.
  */
-export async function getRepertoireTuneGenreIdsForUser(
+export function getRepertoireTuneGenreIdsForUser(
   db: SqliteDatabase,
   userId: string
 ): Promise<string[]> {
-  const rows = db.all<{ genre: string | null }>(sql`
+  return sqliteResult(() => {
+    const rows = db.all<{ genre: string | null }>(sql`
     SELECT DISTINCT COALESCE(o.genre, t.genre) AS genre
     FROM repertoire_tune pt
     JOIN repertoire p
@@ -218,27 +224,29 @@ export async function getRepertoireTuneGenreIdsForUser(
       AND p.user_ref = ${userId}
   `);
 
-  return rows
-    .map((row) => row.genre)
-    .filter((genreId): genreId is string => !!genreId);
+    return rows
+      .map((row) => row.genre)
+      .filter((genreId): genreId is string => !!genreId);
+  });
 }
 
 /**
  * Get counts for user repertoires and repertoire_tune rows.
  */
-export async function getUserRepertoireStats(
+export function getUserRepertoireStats(
   db: SqliteDatabase,
   userId: string
 ): Promise<{ repertoireCount: number; repertoireTuneCount: number }> {
-  const repertoireRows = db.all<{ count: number }>(sql`
+  return sqliteResult(() => {
+    const repertoireRows = db.all<{ count: number }>(sql`
     SELECT COUNT(*) AS count
     FROM repertoire p
     WHERE p.deleted = 0
       AND p.user_ref = ${userId}
   `);
-  const repertoireCount = Number(repertoireRows?.[0]?.count ?? 0);
+    const repertoireCount = Number(repertoireRows?.[0]?.count ?? 0);
 
-  const tuneRows = db.all<{ count: number }>(sql`
+    const tuneRows = db.all<{ count: number }>(sql`
     SELECT COUNT(*) AS count
     FROM repertoire_tune pt
     JOIN repertoire p
@@ -246,9 +254,10 @@ export async function getUserRepertoireStats(
     WHERE pt.deleted = 0
       AND p.user_ref = ${userId}
   `);
-  const repertoireTuneCount = Number(tuneRows?.[0]?.count ?? 0);
+    const repertoireTuneCount = Number(tuneRows?.[0]?.count ?? 0);
 
-  return { repertoireCount, repertoireTuneCount };
+    return { repertoireCount, repertoireTuneCount };
+  });
 }
 
 /**
@@ -302,11 +311,11 @@ export async function purgeLocalCatalogForGenres(
     db.delete(practiceRecord)
       .where(inArray(practiceRecord.tuneRef, tuneIds))
       .run();
-    db.delete(dailyPracticeQueue)
-      .where(inArray(dailyPracticeQueue.tuneRef, tuneIds))
-      .run();
     db.delete(tableTransientData)
       .where(inArray(tableTransientData.tuneId, tuneIds))
+      .run();
+    db.delete(dailyPracticeQueue)
+      .where(inArray(dailyPracticeQueue.tuneRef, tuneIds))
       .run();
     db.delete(repertoireTune)
       .where(inArray(repertoireTune.tuneRef, tuneIds))

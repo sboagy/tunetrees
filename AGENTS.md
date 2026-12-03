@@ -126,7 +126,8 @@ If no backward-compatible solution is obvious, do not quietly generate a destruc
 - Prefer deterministic tests: one input state, one expected output state; no branching logic.
 - Reset local Supabase + auth fixtures with `npm run db:local:reset`.
 - Copilot/agents should not start the dev server unless explicitly requested; ask if you need a restart.
-- Before handing off changes intended for commit or review, prefer repo-wide verification with `npm run format`, `npm run lint`, and `npm run typecheck` when the change touches broad TypeScript or shared surfaces. In CI, the corresponding gate is `npm run format:check`, `npm run lint`, and `npm run typecheck`.
+- Before commit, if the changes are substantial, more than formatting or lint fixes, a coderabbit review and fix cycle should be run.  Note that coderabbit is expensive in terms of time, so be discerning on when to run it.
+- Before handing off changes for commit or review, run the full TuneTrees quality gate from the repository root: `npm run lint && npm run check && npm run typecheck && npm run codegen:schema:check && npm run test:unit`. Report it as passed only when the entire chain exits successfully.
 
 ## What To Read First For Changes
 

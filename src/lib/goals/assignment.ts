@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { persistDb, type SqliteDatabase } from "../db/client-sqlite";
 import { repertoireTune, tableTransientData } from "../db/schema";
 import { readGoalRepertoireSnapshot, resolveGoalReference } from "./resolve";
-import { clearPracticeEvaluationDraft, practiceDraftWhere } from "./staging";
+import { clearPracticeEvaluationDraft } from "./staging";
 
 /** Change current assignments, not submitted history or queue membership.
  * All targets are validated before one synchronous transaction; notes survive
@@ -48,31 +48,26 @@ export async function changePracticeGoals(
       const previousGoalId =
         resolveGoalReference(snapshot.goals, input.userId, assignment)?.id ??
         snapshot.recallId;
-      const draft = tx
+      const drafts = tx
         .select()
         .from(tableTransientData)
         .where(
-          practiceDraftWhere({
-            userId: input.userId,
-            repertoireId: input.repertoireId,
-            tuneId: assignment.tuneRef,
-          })
+          and(
+            eq(tableTransientData.userId, input.userId),
+            eq(tableTransientData.repertoireId, input.repertoireId),
+            eq(tableTransientData.tuneId, assignment.tuneRef)
+          )
         )
-        .get();
-      // An unavailable assignment can already resolve to Recall while its draft
-      // still belongs to the unavailable goal.
-      const incompatibleDraft =
-        Boolean(draft?.evaluationId || draft?.recallEval) &&
-        draft?.goalId !== definition.goalId;
-      if (previousGoalId !== definition.goalId || incompatibleDraft) {
+        .all();
+      for (const draft of drafts) {
         if (
-          clearPracticeEvaluationDraft(tx, {
-            userId: input.userId,
-            repertoireId: input.repertoireId,
-            tuneId: assignment.tuneRef,
-          })
-        )
+          (draft.evaluationId || draft.recallEval) &&
+          (previousGoalId !== definition.goalId ||
+            draft.goalId !== definition.goalId)
+        ) {
+          clearPracticeEvaluationDraft(tx, draft);
           clearedEvaluations++;
+        }
       }
       tx.update(repertoireTune)
         .set({
