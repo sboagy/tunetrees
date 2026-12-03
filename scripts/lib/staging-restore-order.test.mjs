@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 import { orderStagingCopyBlocks } from "./staging-restore-order.mjs";
 
 const copy = (table, data) => `COPY ${table} (id) FROM stdin;\n${data}\n\\.`;
