@@ -1,6 +1,6 @@
 # Practicing with daily and multi-day queues
 
-> **Draft for review — November 30, 2026.** These instructions cover the Practice grid. They have been checked against source, but not yet walked through in the app.
+> **Draft for review — December 3, 2026.** These instructions cover the Practice grid with the queue-entry update merged in #992. They have been checked against source, but not yet walked through in the app.
 
 ## Where your practice tunes come from
 
@@ -22,7 +22,7 @@ The queue's date names the batch, not the day you practiced. If you rate a tune 
 
 > **Known issues right now**
 >
-> - Submit ratings as you go, and before closing the app or changing dates. Unsubmitted ratings and notes can currently be lost, even during a reload within the same queue. Submitting promptly reduces, but does not remove, this risk.
+> - When switching devices, check the queue date and sync status. A rating entered offline can be missing on another device, and a rating already submitted or cleared can still appear there. If you see a sync error, check the original device before repeating the rating.
 > - Avoid opening future dates. Although described as previews, they can save queues and change which queue opens later.
 > - Check the date and tunes after selecting today. If no queue appears for today, keep using your most recent queue for now. Browser reload is not a reliable way to create today's queue.
 
@@ -35,7 +35,11 @@ Each tune has a practice goal, such as remembering it (**Recall**). The rating c
 3. Choose **Submit** to save the ratings you have selected. Check that submission succeeds; if an error appears, use the offered recovery action.
 4. Stop when you need to. Leave tunes you did not play unrated.
 
-You can rate after each tune or at the end of the session. TuneTrees uses the time you select the rating as the practice time. Submit during that session rather than leaving ratings until tomorrow; submitting later does not change their original practice time.
+You can rate after each tune or at the end of the session. The practice time is when you enter or change the rating. You can leave Monday’s queue and return to it later. If the same tune is also in Thursday’s queue, each entry keeps its own rating. Submitting Monday’s rating saves practice at its recorded time and consumes just that entry’s rating.
+
+Practice shows the selected entry’s rating and proposed schedule. Repertoire shows the saved schedule. Save private and public notes in the **Notes** panel independently of **Submit**.
+
+If you rate the same tune in two queues, submit the earlier practice first. If TuneTrees asks you to refresh the later rating, review it and submit again. If a later practice has already been saved and TuneTrees rejects the older rating, it stays in its original queue for you to review or clear.
 
 Do not rate an unplayed tune just to clear the queue.
 
