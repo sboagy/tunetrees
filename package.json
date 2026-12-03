@@ -174,7 +174,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^13.0.3",
-    "concurrently": "^10.0.4",
+    "concurrently": "^10.0.7",
     "dotenv": "^18.0.10",
     "drizzle-kit": "^0.31.11",
     "jsdom": "^30.1.3",
