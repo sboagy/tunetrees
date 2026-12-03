@@ -11,6 +11,7 @@ import log from "loglevel";
 import postgres from "postgres";
 import { CATALOG_INSTRUMENT_IRISH_FLUTE_ID } from "../../src/lib/db/catalog-instrument-ids.js";
 import type { DailyGoalSettings } from "../../src/lib/goals/config";
+import { runInOrder } from "../../src/lib/utils/run-in-order";
 import { setOfflineForTest } from "./sync-error-guard";
 
 log.setLevel("info");
@@ -173,38 +174,37 @@ async function clearTunetreesStorageDbInBrowser() {
     }
   };
 
-  const deleteIndexedDbWithRetries = async () => {
+  const deleteIndexedDbWithRetries = async (attempt = 1): Promise<void> => {
     const maxAttempts = 5;
 
-    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-      try {
-        await deleteIndexedDbOnce();
-        return;
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
+    try {
+      await deleteIndexedDbOnce();
+      return;
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
 
-        if (attempt === maxAttempts) {
-          const finalMessage =
-            errorMessage === "IndexedDB delete blocked"
-              ? `[ClearDBStore] IndexedDB delete blocked after ${maxAttempts} attempts`
-              : `IndexedDB delete failed after ${maxAttempts} attempts: ${errorMessage}`;
-          console.error(finalMessage);
-          throw new Error(finalMessage);
-        }
-
-        const retryDelayMs =
+      if (attempt === maxAttempts) {
+        const finalMessage =
           errorMessage === "IndexedDB delete blocked"
-            ? 500 * attempt
-            : 200 * attempt;
-        const retryLabel =
-          errorMessage === "IndexedDB delete blocked" ? "blocked" : "error";
-        console.warn(
-          `[ClearDBStore] IndexedDB delete ${retryLabel}, retrying in ${retryDelayMs}ms (attempt ${attempt}/${maxAttempts})`,
-          errorMessage
-        );
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+            ? `[ClearDBStore] IndexedDB delete blocked after ${maxAttempts} attempts`
+            : `IndexedDB delete failed after ${maxAttempts} attempts: ${errorMessage}`;
+        console.error(finalMessage);
+        throw new Error(finalMessage);
       }
+
+      const retryDelayMs =
+        errorMessage === "IndexedDB delete blocked"
+          ? 500 * attempt
+          : 200 * attempt;
+      const retryLabel =
+        errorMessage === "IndexedDB delete blocked" ? "blocked" : "error";
+      console.warn(
+        `[ClearDBStore] IndexedDB delete ${retryLabel}, retrying in ${retryDelayMs}ms (attempt ${attempt}/${maxAttempts})`,
+        errorMessage
+      );
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      return deleteIndexedDbWithRetries(attempt + 1);
     }
   };
 
@@ -383,8 +383,6 @@ import {
 } from "./local-db-lifecycle";
 import { getTestUserClient, type TestUser } from "./test-users";
 
-// Cache mapping from Supabase Auth UUID -> user_ref (same value after user_profile.id elimination)
-const internalUserRefCache: Map<string, string> = new Map();
 const E2E_DATABASE_URL =
   process.env.DATABASE_URL ||
   "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
@@ -430,18 +428,6 @@ async function clearPracticeRecordForUser(user: TestUser) {
       [user.userId]
     );
   });
-}
-
-async function getInternalUserRef(
-  _supabase: any,
-  user: TestUser
-): Promise<string | null> {
-  // In E2E fixtures, TestUser.userId is the Supabase Auth UUID (user_profile.id PK).
-  // (Supabase auth uid is available via getTestUserClient, but isn't needed here.)
-  if (!internalUserRefCache.has(user.userId)) {
-    internalUserRefCache.set(user.userId, user.userId);
-  }
-  return user.userId;
 }
 
 async function ensureUserProfileRow(user: TestUser, supabase?: any) {
@@ -544,33 +530,31 @@ function isTransientSetupErrorMessage(message: string | undefined): boolean {
 
 async function retryTransientSetupOperation<T>(
   label: string,
-  operation: () => Promise<T>
+  operation: () => Promise<T>,
+  attempt = 1
 ): Promise<T> {
   const maxAttempts = 3;
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      return await operation();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const isTransient = isTransientSetupErrorMessage(message);
+  try {
+    return await operation();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const isTransient = isTransientSetupErrorMessage(message);
 
-      if (!isTransient || attempt === maxAttempts) {
-        throw error;
-      }
-
-      const backoffMs = Math.min(500 * 2 ** (attempt - 1), 2000);
-      const jitterMs = getRetryJitter(150);
-      const delayMs = backoffMs + jitterMs;
-
-      console.warn(
-        `Retrying ${label} after transient setup error (attempt ${attempt}/${maxAttempts}): ${message}`
-      );
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (!isTransient || attempt === maxAttempts) {
+      throw error;
     }
-  }
 
-  throw new Error(`Unreachable retry state for ${label}`);
+    const backoffMs = Math.min(500 * 2 ** (attempt - 1), 2000);
+    const jitterMs = getRetryJitter(150);
+    const delayMs = backoffMs + jitterMs;
+
+    console.warn(
+      `Retrying ${label} after transient setup error (attempt ${attempt}/${maxAttempts}): ${message}`
+    );
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    return retryTransientSetupOperation(label, operation, attempt + 1);
+  }
 }
 
 async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
@@ -589,7 +573,7 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
     );
   }
 
-  const extraRepertoireIds = (extraRows ?? [])
+  const extraRepertoireIds: string[] = (extraRows ?? [])
     .map((row: { repertoire_id?: string | null }) => row.repertoire_id)
     .filter(
       (value: string | null | undefined): value is string =>
@@ -600,7 +584,7 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
     return;
   }
 
-  for (const repertoireId of extraRepertoireIds) {
+  await runInOrder(extraRepertoireIds, async (repertoireId) => {
     try {
       await clearPracticeRecordForRepertoire(repertoireId);
     } catch (error) {
@@ -609,13 +593,14 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
         `Failed to clear practice_record for extra repertoire ${repertoireId} (${user.name}): ${message}`
       );
     }
-  }
+  });
 
   const extraRepertoireDeletes: Array<{
     table: string;
     column: string;
     extraFilter?: (query: any) => any;
   }> = [
+    { table: "table_transient_data", column: "repertoire_id" },
     { table: "daily_practice_queue", column: "repertoire_ref" },
     { table: "note", column: "repertoire_ref" },
     { table: "repertoire_tune", column: "repertoire_ref" },
@@ -631,22 +616,25 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
     },
   ];
 
-  for (const { table, column, extraFilter } of extraRepertoireDeletes) {
-    let deleteQuery = client
-      .from(table)
-      .delete()
-      .in(column, extraRepertoireIds);
-    if (extraFilter) {
-      deleteQuery = extraFilter(deleteQuery);
-    }
-    const { error } = await deleteQuery;
+  await runInOrder(
+    extraRepertoireDeletes,
+    async ({ table, column, extraFilter }) => {
+      let deleteQuery = client
+        .from(table)
+        .delete()
+        .in(column, extraRepertoireIds);
+      if (extraFilter) {
+        deleteQuery = extraFilter(deleteQuery);
+      }
+      const { error } = await deleteQuery;
 
-    if (error) {
-      throw new Error(
-        `Failed to clear ${table} for extra repertoires (${user.name}): ${error.message}`
-      );
+      if (error) {
+        throw new Error(
+          `Failed to clear ${table} for extra repertoires (${user.name}): ${error.message}`
+        );
+      }
     }
-  }
+  );
 
   const { error: repertoireDeleteError } = await client
     .from("repertoire")
@@ -803,6 +791,7 @@ type DeterministicSetupOptions = {
 };
 
 const DETERMINISTIC_TABLES = [
+  "table_transient_data",
   "daily_practice_queue",
   "practice_record",
   "tune_override",
@@ -829,7 +818,7 @@ async function collectTuneIdsForPrefixes(
 ): Promise<string[]> {
   const allTuneIds: string[] = [];
 
-  for (const prefix of prefixes) {
+  await runInOrder(prefixes, async (prefix) => {
     const { data, error } = await supabase
       .from("tune")
       .select("id,title")
@@ -839,7 +828,7 @@ async function collectTuneIdsForPrefixes(
       console.warn(
         `[${user.name}] Failed to query tunes for purge prefix '${prefix}': ${error.message}`
       );
-      continue;
+      return;
     }
 
     for (const row of data ?? []) {
@@ -847,7 +836,7 @@ async function collectTuneIdsForPrefixes(
         allTuneIds.push(row.id);
       }
     }
-  }
+  });
 
   return [...new Set(allTuneIds)];
 }
@@ -886,7 +875,7 @@ async function deleteDependentTuneRows(
     { table: "tune_override", column: "tune_ref" },
   ];
 
-  for (const { table, column, extraFilters } of tablesToDelete) {
+  await runInOrder(tablesToDelete, async ({ table, column, extraFilters }) => {
     try {
       if (table === "practice_record") {
         const { error } = await supabase.rpc(
@@ -901,7 +890,7 @@ async function deleteDependentTuneRows(
             `[${user.name}] Error deleting from ${table}: ${error.message}`
           );
         }
-        continue;
+        return;
       }
 
       let del = supabase.from(table).delete().in(column, tuneIds);
@@ -920,7 +909,7 @@ async function deleteDependentTuneRows(
         `[${user.name}] Exception deleting from ${table}: ${err?.message || err}`
       );
     }
-  }
+  });
 }
 
 export async function seedSetlistsScenarioLocally(
@@ -1030,11 +1019,10 @@ async function clearDeterministicUserState(
     await clearUserTable(user, "reference");
   }
 
-  for (const tableName of DETERMINISTIC_TABLES) {
+  await runInOrder(DETERMINISTIC_TABLES, async (tableName) => {
     await clearUserTable(user, tableName);
-  }
+  });
 
-  await clearUserTable(user, "table_transient_data");
   await verifyTablesEmpty(user, getDeterministicTablesToVerify(opts));
   await normalizeUserRepertoireRow(user);
   await resetUserProfileAvatar(user);
@@ -1054,7 +1042,7 @@ async function scheduleDeterministicTunes(
   pastDate.setDate(pastDate.getDate() - scheduleTunes.daysAgo);
   const scheduledDateStr = pastDate.toISOString();
 
-  for (const tuneId of scheduleTunes.tuneIds) {
+  await runInOrder(scheduleTunes.tuneIds, async (tuneId) => {
     const { error } = await supabase
       .from("repertoire_tune")
       .update({ scheduled: scheduledDateStr })
@@ -1064,7 +1052,43 @@ async function scheduleDeterministicTunes(
     if (error) {
       throw new Error(`Failed to schedule tune ${tuneId}: ${error.message}`);
     }
+  });
+}
+
+/** Seed requests can briefly fail while another worker finishes its database setup. */
+async function seedWithRetry(
+  label: string,
+  write: () => PromiseLike<{ error: { message: string } | null }>,
+  attempt = 1
+): Promise<void> {
+  const { error } = await write();
+  if (!error) return;
+  if (attempt >= 5)
+    throw new Error(
+      `Failed to seed ${label} after ${attempt} attempts: ${error.message}`
+    );
+  const delay = Math.min(1000 * 2 ** (attempt - 1), 5000) + getRetryJitter(200);
+  console.warn(
+    `Transient error seeding ${label} (attempt ${attempt}/5): ${error.message}. Retrying in ${delay}ms`
+  );
+  await new Promise((resolve) => setTimeout(resolve, delay));
+  return seedWithRetry(label, write, attempt + 1);
+}
+
+/** Check after each completed read so slow responses never overlap the next poll. */
+function pollUntil(
+  timeoutMs: number,
+  intervalMs: number,
+  check: () => Promise<boolean>
+) {
+  const deadline = Date.now() + timeoutMs;
+  async function poll(): Promise<boolean> {
+    if (Date.now() >= deadline) return false;
+    if (await check()) return true;
+    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    return poll();
   }
+  return poll();
 }
 
 export async function seedUserTuneSets(
@@ -1083,15 +1107,11 @@ export async function seedUserTuneSets(
   const { supabase } = await getTestUserClient(userKey);
   const now = new Date().toISOString();
   const createdSetIds: string[] = [];
-  const maxAttempts = 5;
 
-  for (const tuneSet of tuneSets) {
+  await runInOrder(tuneSets, async (tuneSet) => {
     const tuneSetId = randomUUID();
-    let tuneSetAttempt = 0;
-    while (true) {
-      tuneSetAttempt += 1;
-
-      const { error: tuneSetError } = await supabase.from("tune_set").insert({
+    await seedWithRetry(`tune set '${tuneSet.name}' for ${user.name}`, () =>
+      supabase.from("tune_set").insert({
         id: tuneSetId,
         owner_user_ref: user.userId,
         group_ref: null,
@@ -1103,32 +1123,13 @@ export async function seedUserTuneSets(
         sync_version: 1,
         last_modified_at: now,
         device_id: "test-seed",
-      });
-
-      if (!tuneSetError) {
-        break;
-      }
-
-      if (tuneSetAttempt >= maxAttempts) {
-        throw new Error(
-          `Failed to seed tune set '${tuneSet.name}' for ${user.name}: ${tuneSetError.message}`
-        );
-      }
-
-      const backoffMs = Math.min(1000 * 2 ** (tuneSetAttempt - 1), 5000);
-      const jitter = getRetryJitter(200);
-      const delay = backoffMs + jitter;
-
-      console.warn(
-        `[${user.name}] Transient error seeding tune set '${tuneSet.name}' (attempt ${tuneSetAttempt}/${maxAttempts}): ${tuneSetError.message}. Retrying in ${delay}ms`
-      );
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
+      })
+    );
 
     createdSetIds.push(tuneSetId);
 
     if (tuneSet.tuneIds.length === 0) {
-      continue;
+      return;
     }
 
     const itemRows = tuneSet.tuneIds.map((tuneId, index) => ({
@@ -1142,34 +1143,11 @@ export async function seedUserTuneSets(
       device_id: "test-seed",
     }));
 
-    let tuneSetItemAttempt = 0;
-    while (true) {
-      tuneSetItemAttempt += 1;
-
-      const { error: tuneSetItemError } = await supabase
-        .from("tune_set_item")
-        .insert(itemRows);
-
-      if (!tuneSetItemError) {
-        break;
-      }
-
-      if (tuneSetItemAttempt >= maxAttempts) {
-        throw new Error(
-          `Failed to seed tune set items for '${tuneSet.name}' (${user.name}): ${tuneSetItemError.message}`
-        );
-      }
-
-      const backoffMs = Math.min(1000 * 2 ** (tuneSetItemAttempt - 1), 5000);
-      const jitter = getRetryJitter(200);
-      const delay = backoffMs + jitter;
-
-      console.warn(
-        `[${user.name}] Transient error seeding tune set items for '${tuneSet.name}' (attempt ${tuneSetItemAttempt}/${maxAttempts}): ${tuneSetItemError.message}. Retrying in ${delay}ms`
-      );
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
+    await seedWithRetry(
+      `tune set items for '${tuneSet.name}' (${user.name})`,
+      () => supabase.from("tune_set_item").insert(itemRows)
+    );
+  });
 
   return createdSetIds;
 }
@@ -1250,7 +1228,8 @@ export async function setupDeterministicTestParallel(
 export async function seedUserRepertoire(
   user: TestUser,
   tuneIds: string[],
-  preCheck: boolean = false
+  preCheck: boolean = false,
+  scheduled: string | null = null
 ) {
   const userKey = user.email.split(".")[0]; // alice.test@... → alice
   const { supabase } = await getTestUserClient(userKey);
@@ -1260,19 +1239,16 @@ export async function seedUserRepertoire(
     await verifyTablesEmpty(user, ["repertoire_tune"], supabase);
   }
 
-  const maxAttempts = 5;
-  for (const tuneId of tuneIds) {
-    let attempt = 0;
-    while (true) {
-      attempt++;
-      const { error } = await supabase
+  await runInOrder(tuneIds, async (tuneId) => {
+    await seedWithRetry(`tune ${tuneId} for ${user.name}`, () =>
+      supabase
         .from("repertoire_tune")
         .upsert({
           repertoire_ref: user.repertoireId,
           tune_ref: tuneId,
           current: null,
           learned: null,
-          scheduled: null,
+          scheduled,
           goal: "recall",
           deleted: false,
           sync_version: 1,
@@ -1280,35 +1256,15 @@ export async function seedUserRepertoire(
           device_id: "test-seed",
         })
         .eq("repertoire_ref", user.repertoireId)
-        .eq("tune_ref", tuneId);
-
-      if (!error) break;
-
-      if (attempt >= maxAttempts) {
-        throw new Error(
-          `Failed to seed tune ${tuneId} after ${attempt} attempts: ${error.message}`
-        );
-      }
-
-      const backoffMs = Math.min(1000 * 2 ** (attempt - 1), 5000);
-      const jitter = getRetryJitter(200);
-      const delay = backoffMs + jitter;
-
-      console.warn(
-        `[${user.name}] Transient error seeding tune ${tuneId} (attempt ${attempt}/${maxAttempts}): ${error.message}. Retrying in ${delay}ms`
-      );
-      await new Promise((resolve) => setTimeout(resolve, delay));
-    }
-  }
+        .eq("tune_ref", tuneId)
+    );
+  });
 
   // Verify rows reached expected count
   {
     const timeoutMs: number = 8000;
     const retryDelayMs: number = 500;
-    const start = Date.now();
-    let matched = false;
-
-    while (Date.now() - start < timeoutMs) {
+    const matched = await pollUntil(timeoutMs, retryDelayMs, async () => {
       const { count, error } = await supabase
         .from("repertoire_tune")
         .select("*", { count: "exact", head: true })
@@ -1320,16 +1276,10 @@ export async function seedUserRepertoire(
           `[${user.name}] Transient error reading repertoire_tune count, retrying:`,
           error.message
         );
-      } else {
-        const currentCount = count ?? 0;
-        if (currentCount === tuneIds.length) {
-          matched = true;
-          break;
-        }
+        return false;
       }
-
-      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-    }
+      return (count ?? 0) === tuneIds.length;
+    });
 
     if (!matched) {
       console.warn(
@@ -1375,15 +1325,6 @@ function applyTableQueryFilters<
   } else if (tableName === "user_genre_selection") {
     // user_genre_selection is keyed by user_id (not user_ref)
     query = query.eq("user_id", user.userId);
-  } else if (tableName === "tune_override") {
-    // tune_override.user_ref references user_profile.id (Supabase Auth UUID)
-    const cached = internalUserRefCache.get(user.userId);
-    if (cached) {
-      query = query.eq("user_ref", cached);
-    } else {
-      // Fallback: use userId directly (which IS the Supabase Auth UUID)
-      query = query.eq("user_ref", user.userId);
-    }
   } else {
     query = query.eq("user_ref", user.userId);
   }
@@ -1406,25 +1347,15 @@ async function verifyTableEmpty(
 
   const timeoutMs = 16000;
   const retryDelayMs = 500;
-  const start = Date.now();
   let finalCount: number | null = null;
 
-  while (Date.now() - start < timeoutMs) {
+  await pollUntil(timeoutMs, retryDelayMs, async () => {
     // Build count query with same safety filters
     let countQuery = supabase.from(tableName).select("*", {
       count: "exact",
       head: true,
     });
-    if (tableName === "tune_override") {
-      const internalId = await getInternalUserRef(supabase, user);
-      if (internalId) {
-        countQuery = countQuery.eq("user_ref", internalId);
-      } else {
-        countQuery = countQuery.eq("user_ref", "__never_match__");
-      }
-    } else {
-      countQuery = applyTableQueryFilters(tableName, countQuery, user);
-    }
+    countQuery = applyTableQueryFilters(tableName, countQuery, user);
 
     const { count, error: countError } = await countQuery;
 
@@ -1436,15 +1367,15 @@ async function verifyTableEmpty(
     } else {
       finalCount = count ?? 0;
       if (finalCount === 0) {
-        break;
+        return true;
       }
       log.debug(
         `[${user.name}] Waiting for ${tableName} to drain: ${finalCount} remaining`
       );
     }
 
-    await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-  }
+    return false;
+  });
 
   // Final verification
   if (finalCount === null) {
@@ -1453,16 +1384,7 @@ async function verifyTableEmpty(
       count: "exact",
       head: true,
     });
-    if (tableName === "tune_override") {
-      const internalId = await getInternalUserRef(supabase, user);
-      if (internalId) {
-        finalQuery = finalQuery.eq("user_ref", internalId);
-      } else {
-        finalQuery = finalQuery.eq("user_ref", "__never_match__");
-      }
-    } else {
-      finalQuery = applyTableQueryFilters(tableName, finalQuery, user);
-    }
+    finalQuery = applyTableQueryFilters(tableName, finalQuery, user);
 
     const { count: finalCountRead, error: finalReadError } = await finalQuery;
     if (finalReadError) {
@@ -1498,33 +1420,23 @@ async function verifyTablesEmpty(
 
   const timeoutMs = 20000; // increase timeout to reduce flake
   const retryDelayMs = 500;
-  const start = Date.now();
   const tableCounts = new Map<string, number>(tableNames.map((t) => [t, 0]));
 
-  while (Date.now() - start < timeoutMs) {
+  await pollUntil(timeoutMs, retryDelayMs, async () => {
     let allEmpty = true;
-    for (const tableName of tableNames) {
+    await runInOrder(tableNames, async (tableName) => {
       let countQuery = supabase.from(tableName).select("*", {
         count: "exact",
         head: true,
       });
-      if (tableName === "tune_override") {
-        const internalId = await getInternalUserRef(supabase, user);
-        if (internalId) {
-          countQuery = countQuery.eq("user_ref", internalId);
-        } else {
-          countQuery = countQuery.eq("user_ref", "__never_match__");
-        }
-      } else {
-        countQuery = applyTableQueryFilters(tableName, countQuery, user);
-      }
+      countQuery = applyTableQueryFilters(tableName, countQuery, user);
       const { count, error } = await countQuery;
       if (error) {
         allEmpty = false; // treat error as not-empty, continue polling
         log.debug(
           `[${user.name}] Transient count error for ${tableName}, retrying: ${error.message}`
         );
-        continue;
+        return;
       }
       const c = count ?? 0;
       tableCounts.set(tableName, c);
@@ -1535,10 +1447,9 @@ async function verifyTablesEmpty(
         // This is safe because RLS prevents us from touching other users' rows.
         await clearUserTable(user, tableName);
       }
-    }
-    if (allEmpty) break;
-    await new Promise((r) => setTimeout(r, retryDelayMs));
-  }
+    });
+    return allEmpty;
+  });
 
   // Final strict check
   const failures: string[] = [];
@@ -1672,11 +1583,7 @@ export async function setupForPracticeTestsParallel(
   await setOfflineForTest(page.context(), false);
 
   // Avoid racing the app's sync engine while we clear/seed remote tables.
-  const currentUrlBeforeSetup = page.url();
-  const shouldIsolateSync =
-    !!currentUrlBeforeSetup &&
-    currentUrlBeforeSetup !== "about:blank" &&
-    !currentUrlBeforeSetup.startsWith("data:");
+  const shouldIsolateSync = isAppUrl(page.url());
   if (shouldIsolateSync) {
     await setOfflineForTest(page.context(), true);
   }
@@ -1684,8 +1591,8 @@ export async function setupForPracticeTestsParallel(
   try {
     // 1. Clear practice-specific tables
     await clearUserTable(user, "practice_record");
-    await clearUserTable(user, "daily_practice_queue");
     await clearUserTable(user, "table_transient_data");
+    await clearUserTable(user, "daily_practice_queue");
     await clearUserTable(user, "tune_override");
     await clearUserTable(user, "prefs_scheduling_options");
     await clearUserTable(user, "goal_user_settings");
@@ -1716,32 +1623,15 @@ export async function setupForPracticeTestsParallel(
     await seedGoalDailySettings(user, opts?.goalDailySettings);
 
     if (repertoireTunes.length > 0) {
-      await seedUserRepertoire(user, repertoireTunes, true);
-    }
-
-    // 2b. Optionally schedule tunes so they're due today
-    if (scheduleDaysAgo !== undefined) {
-      const userKey = user.email.split(".")[0];
-      const { supabase } = await getTestUserClient(userKey);
-      // Use provided frozen test date base if available; otherwise default to host time.
-      const base = scheduleBaseDate ? new Date(scheduleBaseDate) : new Date();
-      // Subtract daysAgo to get original scheduled date (past due to force inclusion in queue)
-      base.setDate(base.getDate() - scheduleDaysAgo);
-      const scheduleDateStr = base.toISOString();
-
-      for (const tuneId of repertoireTunes) {
-        const { error } = await supabase
-          .from("repertoire_tune")
-          .update({ scheduled: scheduleDateStr })
-          .eq("repertoire_ref", user.repertoireId)
-          .eq("tune_ref", tuneId);
-
-        if (error) {
-          console.warn(
-            `[${user.name}] Failed to schedule tune ${tuneId}: ${error.message}`
-          );
-        }
+      // Seed the due date in the same retried write as repertoire membership.
+      // A separate failed scheduling request used to leave some tunes undated.
+      let scheduled: string | null = null;
+      if (scheduleDaysAgo !== undefined) {
+        const base = scheduleBaseDate ? new Date(scheduleBaseDate) : new Date();
+        base.setDate(base.getDate() - scheduleDaysAgo);
+        scheduled = base.toISOString();
       }
+      await seedUserRepertoire(user, repertoireTunes, true, scheduled);
     }
   } finally {
     if (shouldIsolateSync) {
@@ -1750,15 +1640,7 @@ export async function setupForPracticeTestsParallel(
   }
 
   // 3. Navigate if needed
-  const currentUrl = page.url();
-  if (
-    !currentUrl ||
-    currentUrl === "about:blank" ||
-    currentUrl.startsWith("data:")
-  ) {
-    await page.goto(`${BASE_URL}`);
-    await page.waitForLoadState("domcontentloaded");
-  }
+  await ensureDeterministicSetupPageReady(page, page.url());
 
   // 4-5) Reset local DB and trigger a fresh sync from Supabase.
   await resetLocalDbAndResync(page);
@@ -1931,8 +1813,8 @@ export async function setupForRepertoireTestsParallel(
 
   // 1. Clear practice state
   await clearUserTable(user, "practice_record");
-  await clearUserTable(user, "daily_practice_queue");
   await clearUserTable(user, "table_transient_data");
+  await clearUserTable(user, "daily_practice_queue");
   await clearUserTable(user, "tune_override");
   await clearUserTable(user, "prefs_scheduling_options");
   await clearUserTable(user, "goal_user_settings");
@@ -1976,7 +1858,7 @@ export async function setupForRepertoireTestsParallel(
     base.setDate(base.getDate() - scheduleDaysAgo);
     const scheduleDateStr = base.toISOString();
 
-    for (const tuneId of repertoireTunes) {
+    await runInOrder(repertoireTunes, async (tuneId) => {
       const { error } = await supabase
         .from("repertoire_tune")
         .update({ scheduled: scheduleDateStr })
@@ -1989,7 +1871,7 @@ export async function setupForRepertoireTestsParallel(
           error
         );
       }
-    }
+    });
   }
 
   // 4. Navigate if needed
@@ -2029,15 +1911,7 @@ export async function setupForRepertoireTestsParallel(
     }
   });
 
-  const currentUrl = page.url();
-  if (
-    !currentUrl ||
-    currentUrl === "about:blank" ||
-    currentUrl.startsWith("data:")
-  ) {
-    await page.goto(`${BASE_URL}`);
-    await page.waitForLoadState("domcontentloaded");
-  }
+  await ensureDeterministicSetupPageReady(page, page.url());
 
   // 5-6) Reset local DB and trigger a fresh sync from Supabase.
   await resetLocalDbAndResync(page);
@@ -2114,8 +1988,8 @@ export async function setupForCatalogTestsParallel(
 
   // 2. Clear practice state
   await clearUserTable(user, "practice_record");
-  await clearUserTable(user, "daily_practice_queue");
   await clearUserTable(user, "table_transient_data");
+  await clearUserTable(user, "daily_practice_queue");
   await clearUserTable(user, "tune_override");
   await clearUserTable(user, "prefs_scheduling_options");
   await clearUserTable(user, "goal_user_settings");
@@ -2141,7 +2015,7 @@ export async function setupForCatalogTestsParallel(
       .select("tune_ref")
       .eq("repertoire_ref", user.repertoireId);
     if (!repErr && repRows) {
-      for (const row of repRows) {
+      await runInOrder(repRows, async (row) => {
         const { error } = await supabase
           .from("repertoire_tune")
           .update({ scheduled: scheduleDateStr })
@@ -2152,7 +2026,7 @@ export async function setupForCatalogTestsParallel(
             `[${user.name}] Failed to schedule tune ${row.tune_ref}: ${error.message}`
           );
         }
-      }
+      });
       log.debug(
         `✅ [${user.name}] Scheduled ${repRows.length} repertoire tunes (base: ${scheduleDateStr})`
       );
@@ -2327,13 +2201,14 @@ export async function setupForSetlistTestsParallel(
           const defaultGenreId = selectedGenres[0] ?? null;
           const created: Array<{ id: string; title: string }> = [];
 
-          for (const tune of tunes) {
+          await tunes.reduce(async (previous, tune) => {
+            await previous;
             const id = await api.findOrCreateNamedPublicTune({
               title: tune.title,
               genreId: tune.genreId ?? defaultGenreId,
             });
             created.push({ id, title: tune.title });
-          }
+          }, Promise.resolve());
 
           return created;
         },

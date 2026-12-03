@@ -22,6 +22,7 @@ import {
   latestPracticeRecordsSql,
   practiceHistoryOrderSql,
 } from "./practice-history-sql";
+import { sqliteResult } from "./sqlite-result";
 
 /**
  * View 1: Repertoire with Instrument Information
@@ -127,19 +128,17 @@ ${latestPracticeRecordsSql}
 `;
 
 /**
- * View 3: Practice List with Staged Data
- *
- * Extended practice view including transient/staged data from table_transient_data.
- * Used for practice sessions with uncommitted changes (FSRS preview).
- *
- * The VIEW does ALL JOINs and COALESCE operations - this IS the complete dataset.
- * Grid queries this VIEW filtered by daily_practice_queue for frozen snapshot behavior.
- *
- * Note: Ported from PostgreSQL sql_scripts/view_practice_list_staged.sql
+ * The two grid views share tune metadata and the latest submitted event.
+ * Practice joins the queue entry before calculating overrides. Repertoire
+ * always projects saved values, including when several entries have drafts.
  */
-const PRACTICE_LIST_STAGED = /* sql */ `
-CREATE VIEW IF NOT EXISTS practice_list_staged AS
+function practiceListView(queue: boolean) {
+  const override = (field: string, saved = "NULL") =>
+    queue ? `COALESCE(td.${field}, ${saved})` : saved;
+  return /* sql */ `
+CREATE VIEW IF NOT EXISTS ${queue ? "practice_queue_staged" : "practice_list_staged"} AS
 SELECT
+  ${queue ? "entry.id AS queue_entry_id," : ""}
   tune.id,
   COALESCE(tune_override.title, tune.title) AS title,
   COALESCE(tune_override.type, tune.type) AS type,
@@ -155,36 +154,36 @@ SELECT
   tune.private_for,
   tune.deleted,
   repertoire_tune.learned,
-  COALESCE(td.goal, repertoire_tune.goal) AS goal,
+  ${override("goal", "repertoire_tune.goal")} AS goal,
   repertoire_tune.scheduled,
   repertoire_tune.current,
   repertoire.user_ref,
   repertoire.repertoire_id,
   instrument.instrument,
   repertoire_tune.deleted AS repertoire_deleted,
-  COALESCE(td.state, pr.state) AS latest_state,
-  COALESCE(td.practiced, pr.practiced) AS latest_practiced,
-  COALESCE(td.quality, pr.quality) AS latest_quality,
-  COALESCE(td.easiness, pr.easiness) AS latest_easiness,
-  COALESCE(td.difficulty, pr.difficulty) AS latest_difficulty,
-  COALESCE(td.stability, pr.stability) AS latest_stability,
-  COALESCE(td.interval, pr.interval) AS latest_interval,
-  COALESCE(td.step, pr.step) AS latest_step,
-  COALESCE(td.repetitions, pr.repetitions) AS latest_repetitions,
-  COALESCE(td.due, pr.due) AS latest_due,
-  COALESCE(td.backup_practiced, pr.backup_practiced) AS latest_backup_practiced,
-  COALESCE(td.goal, pr.goal) AS latest_goal,
-  COALESCE(td.technique, pr.technique) AS latest_technique,
+  ${override("state", "pr.state")} AS latest_state,
+  ${override("practiced", "pr.practiced")} AS latest_practiced,
+  ${override("quality", "pr.quality")} AS latest_quality,
+  ${override("easiness", "pr.easiness")} AS latest_easiness,
+  ${override("difficulty", "pr.difficulty")} AS latest_difficulty,
+  ${override("stability", "pr.stability")} AS latest_stability,
+  ${override("interval", "pr.interval")} AS latest_interval,
+  ${override("step", "pr.step")} AS latest_step,
+  ${override("repetitions", "pr.repetitions")} AS latest_repetitions,
+  ${override("due", "pr.due")} AS latest_due,
+  ${override("backup_practiced", "pr.backup_practiced")} AS latest_backup_practiced,
+  ${override("goal", "pr.goal")} AS latest_goal,
+  ${override("technique", "pr.technique")} AS latest_technique,
   (
     SELECT GROUP_CONCAT(tag.tag_text, ' ')
     FROM tag
     WHERE tag.tune_ref = tune.id
       AND tag.user_ref = repertoire.user_ref
   ) AS tags,
-  td.purpose,
-  td.note_private,
-  td.note_public,
-  td.recall_eval,
+  ${override("purpose")} AS purpose,
+  ${override("note_private")} AS note_private,
+  ${override("note_public")} AS note_public,
+  ${override("recall_eval")} AS recall_eval,
   (
     SELECT GROUP_CONCAT(note.note_text, ' ')
     FROM note
@@ -203,7 +202,9 @@ SELECT
     WHEN tune_override.user_ref = repertoire.user_ref THEN 1
     ELSE 0
   END AS has_override,
-  CASE
+  ${
+    queue
+      ? `CASE
     WHEN td.practiced IS NOT NULL
       OR td.quality IS NOT NULL
       OR td.easiness IS NOT NULL
@@ -217,7 +218,9 @@ SELECT
       OR td.technique IS NOT NULL
       OR td.stability IS NOT NULL THEN 1
     ELSE 0
-  END AS has_staged
+  END`
+      : "0"
+  } AS has_staged
 FROM
   tune
   LEFT JOIN repertoire_tune ON repertoire_tune.tune_ref = tune.id
@@ -229,11 +232,16 @@ FROM
 ${latestPracticeRecordsSql}
   ) pr ON pr.tune_ref = tune.id
     AND pr.repertoire_ref = repertoire_tune.repertoire_ref
-  LEFT JOIN table_transient_data td ON td.tune_id = tune.id
-    AND td.repertoire_id = repertoire_tune.repertoire_ref
-    AND td.user_id = repertoire.user_ref
+  ${
+    queue
+      ? `JOIN daily_practice_queue entry ON entry.user_ref = repertoire.user_ref
+    AND entry.repertoire_ref = repertoire_tune.repertoire_ref AND entry.tune_ref = tune.id
+  LEFT JOIN table_transient_data td ON td.queue_entry_id = entry.id`
+      : ""
+  }
 WHERE tune_override.user_ref IS NULL OR tune_override.user_ref = repertoire.user_ref
 `;
+}
 
 /**
  * View 4: Daily Practice Queue with Human-Readable Names
@@ -455,44 +463,47 @@ ORDER BY
  * console.log('Views ready for querying');
  * ```
  */
-export async function initializeViews(db: SqliteDatabase): Promise<void> {
-  console.log("📊 Initializing SQLite database views...");
+export function initializeViews(db: SqliteDatabase): Promise<void> {
+  return sqliteResult(() => {
+    console.log("📊 Initializing SQLite database views...");
 
-  try {
-    // Create view_repertoire_joined
-    db.run("DROP VIEW IF EXISTS view_repertoire_joined");
-    db.run(VIEW_REPERTOIRE_JOINED);
-    console.log("✅ Created view: view_repertoire_joined");
+    try {
+      // Create view_repertoire_joined
+      db.run("DROP VIEW IF EXISTS view_repertoire_joined");
+      db.run(VIEW_REPERTOIRE_JOINED);
+      console.log("✅ Created view: view_repertoire_joined");
 
-    // Create practice_list_joined
-    db.run(PRACTICE_LIST_JOINED);
-    console.log("✅ Created view: practice_list_joined");
+      // Create practice_list_joined
+      db.run(PRACTICE_LIST_JOINED);
+      console.log("✅ Created view: practice_list_joined");
 
-    // Create practice_list_staged
-    db.run(PRACTICE_LIST_STAGED);
-    console.log("✅ Created view: practice_list_staged");
+      // Create practice_list_staged
+      db.run(practiceListView(false));
+      db.run(practiceListView(true));
+      console.log("✅ Created view: practice_list_staged");
 
-    // Create view_daily_practice_queue_readable
-    db.run(VIEW_DAILY_PRACTICE_QUEUE_READABLE);
-    console.log("✅ Created view: view_daily_practice_queue_readable");
+      // Create view_daily_practice_queue_readable
+      db.run(VIEW_DAILY_PRACTICE_QUEUE_READABLE);
+      console.log("✅ Created view: view_daily_practice_queue_readable");
 
-    // Create view_transient_data_readable
-    db.run(VIEW_TRANSIENT_DATA_READABLE);
-    console.log("✅ Created view: view_transient_data_readable");
+      // Create view_transient_data_readable
+      db.run(VIEW_TRANSIENT_DATA_READABLE);
+      console.log("✅ Created view: view_transient_data_readable");
 
-    // Create view_practice_record_readable
-    db.run(VIEW_PRACTICE_RECORD_READABLE);
-    console.log("✅ Created view: view_practice_record_readable");
+      // Create view_practice_record_readable
+      db.run(VIEW_PRACTICE_RECORD_READABLE);
+      console.log("✅ Created view: view_practice_record_readable");
 
-    // Create view_tune_override_readable
-    db.run(VIEW_TUNE_OVERRIDE_READABLE);
-    console.log("✅ Created view: view_tune_override_readable");
+      // Create view_tune_override_readable
+      db.run(VIEW_TUNE_OVERRIDE_READABLE);
+      console.log("✅ Created view: view_tune_override_readable");
 
-    console.log("✅ All database views initialized successfully");
-  } catch (error) {
-    console.error("❌ Error initializing database views:", error);
-    throw error;
-  }
+      console.log("✅ All database views initialized successfully");
+    } catch (error) {
+      console.error("❌ Error initializing database views:", error);
+      throw error;
+    }
+  });
 }
 
 /**
@@ -500,23 +511,26 @@ export async function initializeViews(db: SqliteDatabase): Promise<void> {
  *
  * @param db - SQLite database instance
  */
-export async function dropViews(db: SqliteDatabase): Promise<void> {
-  console.log("🗑️  Dropping SQLite database views...");
+export function dropViews(db: SqliteDatabase): Promise<void> {
+  return sqliteResult(() => {
+    console.log("🗑️  Dropping SQLite database views...");
 
-  try {
-    db.run("DROP VIEW IF EXISTS view_practice_record_readable");
-    db.run("DROP VIEW IF EXISTS view_tune_override_readable");
-    db.run("DROP VIEW IF EXISTS view_transient_data_readable");
-    db.run("DROP VIEW IF EXISTS view_daily_practice_queue_readable");
-    db.run("DROP VIEW IF EXISTS practice_list_staged");
-    db.run("DROP VIEW IF EXISTS practice_list_joined");
-    db.run("DROP VIEW IF EXISTS view_repertoire_joined");
+    try {
+      db.run("DROP VIEW IF EXISTS view_practice_record_readable");
+      db.run("DROP VIEW IF EXISTS view_tune_override_readable");
+      db.run("DROP VIEW IF EXISTS view_transient_data_readable");
+      db.run("DROP VIEW IF EXISTS view_daily_practice_queue_readable");
+      db.run("DROP VIEW IF EXISTS practice_queue_staged");
+      db.run("DROP VIEW IF EXISTS practice_list_staged");
+      db.run("DROP VIEW IF EXISTS practice_list_joined");
+      db.run("DROP VIEW IF EXISTS view_repertoire_joined");
 
-    console.log("✅ All views dropped");
-  } catch (error) {
-    console.error("❌ Error dropping views:", error);
-    throw error;
-  }
+      console.log("✅ All views dropped");
+    } catch (error) {
+      console.error("❌ Error dropping views:", error);
+      throw error;
+    }
+  });
 }
 
 /**

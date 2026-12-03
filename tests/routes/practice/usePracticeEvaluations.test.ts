@@ -21,6 +21,11 @@ vi.mock("@/lib/goals/staging", () => ({
   stageGoalPracticeEvaluation: stagePracticeEvaluationMock,
 }));
 
+vi.mock("@/lib/goals/practice-session", () => ({
+  readPracticeSession: () =>
+    new Map([["tune-1", { queue: { id: "entry-1" } }]]),
+}));
+
 function makeTune(overrides: Partial<ITuneOverview> = {}): ITuneOverview {
   return {
     id: "tune-1",
@@ -150,6 +155,7 @@ describe("usePracticeEvaluations", () => {
         userId: "user-1",
         repertoireId: "rep-1",
         tuneId: tune.id,
+        queueEntryId: "entry-1",
         evaluationId: "good",
         practiced: expect.any(Date),
       },

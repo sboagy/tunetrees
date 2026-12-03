@@ -31,6 +31,7 @@ import { createClient } from "@supabase/supabase-js";
 import { config, parse } from "dotenv";
 import postgres from "postgres";
 import { resolveExecutable } from "../../scripts/resolve-executable.mjs";
+import { runInOrder } from "../../src/lib/utils/run-in-order";
 import {
   AUTH_STATE_DB_VERSION_STORAGE_KEY,
   AUTH_STATE_SNAPSHOT_VERSION_STORAGE_KEY,
@@ -432,7 +433,7 @@ async function deleteAnonAuthUsers(
     `    🗑️  Deleting ${anonUserIds.length} anonymous/ephemeral auth user(s)…`
   );
 
-  for (const userId of anonUserIds) {
+  await runInOrder(anonUserIds, async (userId) => {
     const { error } = await adminClient.auth.admin.deleteUser(userId);
     if (error) {
       // Warn rather than throw: a partially cleaned state is better than
@@ -441,7 +442,7 @@ async function deleteAnonAuthUsers(
         `    ⚠️  Failed to delete auth user ${userId}: ${error.message}`
       );
     }
-  }
+  });
 
   console.log(
     `  ✅ Deleted ${anonUserIds.length} anonymous/ephemeral auth user(s)`
@@ -488,14 +489,14 @@ async function resetTunetreesUserData(): Promise<void> {
 
   // Step 2: delete repertoire child tables by repertoire_ref
   if (repertoireIds.length > 0) {
-    for (const table of TUNETREES_REPERTOIRE_CHILD_TABLES) {
+    await runInOrder(TUNETREES_REPERTOIRE_CHILD_TABLES, async (table) => {
       if (table === "practice_record") {
         await clearPracticeRecordsForRepertoires(repertoireIds);
 
         console.log(
           `  ✅ Cleared public.practice_record for ${repertoireIds.length} repertoires`
         );
-        continue;
+        return;
       }
 
       const { error } = await adminClient
@@ -512,27 +513,11 @@ async function resetTunetreesUserData(): Promise<void> {
       console.log(
         `  ✅ Cleared public.${table} for ${repertoireIds.length} repertoires`
       );
-    }
+    });
   }
 
-  // Step 3: delete tables with a direct user_ref column
-  for (const table of TUNETREES_USER_TABLES_BY_USER_REF) {
-    const { error } = await adminClient
-      .from(table)
-      .delete()
-      .in("user_ref", userIds);
-
-    if (error) {
-      throw new Error(
-        `[auth.setup] Failed to clear public.${table}: ${error.message}`
-      );
-    }
-
-    console.log(`  ✅ Cleared public.${table} for ${userIds.length} users`);
-  }
-
-  // Step 4: delete tables with a direct user_id column
-  for (const table of TUNETREES_USER_TABLES_BY_USER_ID) {
+  // Step 3: delete tables with a direct user_id column
+  await runInOrder(TUNETREES_USER_TABLES_BY_USER_ID, async (table) => {
     const { error } = await adminClient
       .from(table)
       .delete()
@@ -545,7 +530,23 @@ async function resetTunetreesUserData(): Promise<void> {
     }
 
     console.log(`  ✅ Cleared public.${table} for ${userIds.length} users`);
-  }
+  });
+
+  // Step 4: delete tables with a direct user_ref column
+  await runInOrder(TUNETREES_USER_TABLES_BY_USER_REF, async (table) => {
+    const { error } = await adminClient
+      .from(table)
+      .delete()
+      .in("user_ref", userIds);
+
+    if (error) {
+      throw new Error(
+        `[auth.setup] Failed to clear public.${table}: ${error.message}`
+      );
+    }
+
+    console.log(`  ✅ Cleared public.${table} for ${userIds.length} users`);
+  });
 
   // Step 5: delete repertoire rows (after children are gone)
   const { error: repertoireDeleteError } = await adminClient
@@ -636,12 +637,12 @@ async function ensureNamedTestAuthUsers(
 
   const password = getRequiredTestPassword();
 
-  for (const testUser of Object.values(TEST_USERS)) {
+  await runInOrder(Object.values(TEST_USERS), async (testUser) => {
     if (
       existingUserIds.has(testUser.userId) ||
       existingEmails.has(testUser.email.toLowerCase())
     ) {
-      continue;
+      return;
     }
 
     const { error } = await adminClient.auth.admin.createUser({
@@ -659,7 +660,7 @@ async function ensureNamedTestAuthUsers(
     }
 
     console.log(`  ✅ Recreated auth user ${testUser.email}`);
-  }
+  });
 }
 
 // -- main setup test ----------------------------------------------------------
@@ -705,7 +706,7 @@ setup("authenticate all test users", async ({ browser }) => {
   }
 
   // Per-user auth flow
-  for (const [userKey, testUser] of Object.entries(TEST_USERS)) {
+  await runInOrder(Object.entries(TEST_USERS), async ([userKey, testUser]) => {
     const authFile = `${AUTH_DIR}/${userKey}.json`;
 
     // Reuse only snapshots whose server session still exists. A future JWT
@@ -729,7 +730,7 @@ setup("authenticate all test users", async ({ browser }) => {
       console.log(
         `✅ [${testUser.name}] Using cached auth state (${remainingMinutes} min until expiry)`
       );
-      continue;
+      return;
     }
 
     console.log(`⏳ [${testUser.name}] Logging in as ${testUser.email}…`);
@@ -850,7 +851,7 @@ setup("authenticate all test users", async ({ browser }) => {
     } finally {
       await context.close();
     }
-  }
+  });
 
   console.log("🎉 All test users authenticated");
 });

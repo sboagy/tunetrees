@@ -25,6 +25,7 @@ import {
   captureSyncBaselineSnapshot,
   markSyncBaselineEvent,
 } from "../../diagnostics/sync-baseline";
+import { runInOrder } from "../../utils/run-in-order";
 import type { SqliteDatabase } from "../client-sqlite";
 import { persistDb } from "../client-sqlite";
 import {
@@ -77,7 +78,7 @@ async function resolveUserRef(
   // On first login, the UI can query before initial syncDown has applied user_profile.
   // Poll briefly to avoid treating this transient state as “no repertoires”.
   // After eliminating user_profile.id, we just verify the row exists and return userId.
-  while (true) {
+  async function pollProfile(): Promise<string | null> {
     attempts += 1;
     const match = await db
       .select({
@@ -110,7 +111,9 @@ async function resolveUserRef(
     await new Promise<void>((resolve) => {
       setTimeout(() => resolve(), pollEveryMs);
     });
+    return pollProfile();
   }
+  return pollProfile();
 }
 
 /**
@@ -306,7 +309,9 @@ export async function createRepertoire(
   // Sync is handled automatically by SQL triggers populating sync_outbox
 
   // Persist to IndexedDB (fire-and-forget; not awaited)
-  persistDb();
+  void persistDb().catch((error) =>
+    console.error("Failed to persist repertoire", error)
+  );
 
   return created;
 }
@@ -674,7 +679,7 @@ export async function getRepertoireTunes(
 /**
  * Get tunes from practice_list_staged view for a repertoire
  *
- * Returns comprehensive tune data including practice records and staging data.
+ * Returns saved tune and practice values without queue-specific overrides.
  * This is the proper data source for the Repertoire tab.
  *
  * @param db - SQLite database instance
@@ -752,7 +757,7 @@ export async function addTunesToRepertoire(
   let skipped = 0;
   const addedTuneIds: string[] = [];
 
-  for (const tuneId of tuneIds) {
+  await runInOrder(tuneIds, async (tuneId) => {
     try {
       // Check if already exists
       const existing = await db
@@ -769,7 +774,7 @@ export async function addTunesToRepertoire(
       if (existing && existing.length > 0 && existing[0].deleted === 0) {
         // Already in repertoire and not deleted
         skipped++;
-        continue;
+        return;
       }
 
       // Add the tune (or undelete if it was deleted)
@@ -780,7 +785,7 @@ export async function addTunesToRepertoire(
       console.error(`Error adding tune ${tuneId} to repertoire:`, error);
       skipped++;
     }
-  }
+  });
 
   return { added, skipped, tuneIds: addedTuneIds };
 }

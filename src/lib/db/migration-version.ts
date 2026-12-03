@@ -8,6 +8,8 @@
  * @module lib/db/migration-version
  */
 
+import { runInOrder } from "../utils/run-in-order";
+
 const CURRENT_SCHEMA_VERSION = "2.0.15-refresh-public-rhythm-patterns"; // Bump this when stale public rhythm catalog rows must be re-pulled without dropping user-owned data
 
 const TARGETED_PUBLIC_RHYTHM_PATTERN_REFRESH_VERSIONS = new Set([
@@ -211,6 +213,7 @@ export async function clearLocalDatabaseForMigration(
       } = await import("./schema");
 
       const tablesToClear = [
+        tableTransientData,
         dailyPracticeQueue,
         genreTuneType,
         groupMember,
@@ -231,12 +234,11 @@ export async function clearLocalDatabaseForMigration(
         userGenreSelection,
         tuneType,
         genre,
-        tableTransientData,
         tabGroupMainState,
         userGroup,
       ];
 
-      for (const table of tablesToClear) {
+      await runInOrder(tablesToClear, async (table) => {
         try {
           await drizzleDb.delete(table).run();
         } catch (error) {
@@ -245,7 +247,7 @@ export async function clearLocalDatabaseForMigration(
             error
           );
         }
-      }
+      });
     }
 
     console.log("✅ Local database cleared for schema migration");

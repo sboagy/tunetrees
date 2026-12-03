@@ -74,6 +74,7 @@ export function readGoalCommitItems(
     .innerJoin(
       tableTransientData,
       and(
+        eq(tableTransientData.queueEntryId, dailyPracticeQueue.id),
         eq(tableTransientData.userId, dailyPracticeQueue.userRef),
         eq(tableTransientData.repertoireId, dailyPracticeQueue.repertoireRef),
         eq(tableTransientData.tuneId, dailyPracticeQueue.tuneRef)
@@ -132,6 +133,8 @@ function assertCompleteDraft(draft: Draft): asserts draft is CompleteDraft {
 
 function readQueue(db: SqliteDatabase, item: GoalCommitItem): Queue {
   const draft = item.draft;
+  if (draft.queueEntryId !== item.queueRowId)
+    throw new Error("Reviewed draft belongs to another queue entry");
   const queue = db
     .select()
     .from(dailyPracticeQueue)

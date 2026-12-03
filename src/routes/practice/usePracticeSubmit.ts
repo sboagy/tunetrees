@@ -21,6 +21,7 @@ import {
   formatAsWindowStart,
   getPracticeDate,
 } from "../../lib/utils/practice-date";
+import { runInOrder } from "../../lib/utils/run-in-order";
 
 export interface PracticeSubmitProps {
   localDb: Accessor<SqliteDatabase | null>;
@@ -55,7 +56,7 @@ async function refreshStaleEvaluations(
   items: GoalCommitItem[],
   current: () => boolean
 ) {
-  for (const { draft } of items) {
+  await runInOrder(items, async ({ draft, queueRowId }) => {
     if (!current()) return;
     // A stale configuration may be recalculated, but a replaced or cleared
     // draft belongs to newer work and must never be resurrected here.
@@ -63,7 +64,7 @@ async function refreshStaleEvaluations(
       userId,
       repertoireId,
       windowStart,
-    }).find((item) => item.draft.tuneId === draft.tuneId);
+    }).find((item) => item.queueRowId === queueRowId);
     if (!latest || JSON.stringify(latest.draft) !== JSON.stringify(draft))
       throw new Error(
         "An evaluation changed during Submit. Review the current choices and submit again."
@@ -78,6 +79,7 @@ async function refreshStaleEvaluations(
         userId,
         repertoireId,
         tuneId: draft.tuneId,
+        queueEntryId: queueRowId,
         evaluationId: draft.evaluationId,
         practiced: new Date(draft.practiced),
       },
@@ -87,7 +89,7 @@ async function refreshStaleEvaluations(
       throw new Error(
         "Practice changed again. Choose the evaluations again before submitting."
       );
-  }
+  });
 }
 
 export function usePracticeSubmit(
@@ -116,6 +118,41 @@ export function usePracticeSubmit(
   onCleanup(() => {
     disposed = true;
   });
+  const captureItems = (
+    db: SqliteDatabase,
+    userId: string,
+    repertoireId: string,
+    windowStart: string
+  ) => {
+    const captured = readGoalCommitItems(db, {
+      userId,
+      repertoireId,
+      windowStart,
+    });
+    if (captured.length) return captured;
+    if (
+      retry?.db === db &&
+      retry.userId === userId &&
+      retry.repertoireId === repertoireId &&
+      retry.windowStart === windowStart
+    )
+      return retry.items;
+    return [];
+  };
+  const reportFailure = (error: unknown, current: () => boolean) => {
+    if (!current()) return;
+    if (error instanceof GoalPracticeRecoveryError)
+      setRecoveryState({ error, current });
+    // Refresh even when a later calculation/save fails: earlier drafts in
+    // the batch may already contain new previews that need user review.
+    props.incrementPracticeListStagedChanged();
+    setSubmitError(
+      error instanceof Error
+        ? error.message
+        : "Could not submit practice. Retry."
+    );
+  };
+
   const handleSubmitEvaluations = async () => {
     if (pending) return;
     if (props.isStaging() || props.hasEvaluationErrors()) {
@@ -146,19 +183,7 @@ export function usePracticeSubmit(
     const clearSubmitted = props.prepareClearEvaluations();
     let attemptedItems: GoalCommitItem[] = [];
     try {
-      const captured = readGoalCommitItems(db, {
-        userId,
-        repertoireId,
-        windowStart,
-      });
-      const previous =
-        retry?.db === db &&
-        retry.userId === userId &&
-        retry.repertoireId === repertoireId &&
-        retry.windowStart === windowStart
-          ? retry.items
-          : [];
-      const items = captured.length ? captured : previous;
+      const items = captureItems(db, userId, repertoireId, windowStart);
       if (!items.length) {
         setSubmitError("No evaluations to submit.");
         return;
@@ -210,18 +235,7 @@ export function usePracticeSubmit(
           windowStart,
           items: attemptedItems,
         };
-      if (current()) {
-        if (error instanceof GoalPracticeRecoveryError)
-          setRecoveryState({ error, current });
-        // Refresh even when a later calculation/save fails: earlier drafts in
-        // the batch may already contain new previews that need user review.
-        props.incrementPracticeListStagedChanged();
-        setSubmitError(
-          error instanceof Error
-            ? error.message
-            : "Could not submit practice. Retry."
-        );
-      }
+      reportFailure(error, current);
     } finally {
       pending = false;
       if (!disposed) props.onSubmittingChange(false);

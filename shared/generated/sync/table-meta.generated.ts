@@ -544,8 +544,8 @@ export const TABLE_REGISTRY_CORE: Record<SyncableTableName, TableMetaCore> = {
     },
   },
   table_transient_data: {
-    primaryKey: ["tune_id", "user_id", "repertoire_id"],
-    uniqueKeys: ["tune_id", "user_id", "repertoire_id"],
+    primaryKey: ["tune_id", "user_id", "repertoire_id", "queue_entry_id"],
+    uniqueKeys: ["tune_id", "user_id", "repertoire_id", "queue_entry_id"],
     timestamps: ["practiced", "due", "backup_practiced", "last_modified_at"],
     booleanColumns: [],
     supportsIncremental: true,

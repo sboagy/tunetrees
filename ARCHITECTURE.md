@@ -148,6 +148,8 @@ Defining characteristics:
 - Worker behavior is defined by generated schema plus declarative config, not by scattering table-specific assumptions across app code.
 - The browser sync runtime is generic; TuneTrees-specific behavior is supplied through generated artifacts, runtime wiring, and config.
 
+For incremental pulls, the Worker reads `sync_change_log` to find tables changed since the client’s watermark. The Postgres trigger records each write transaction’s UTC timestamp using `public.sync_now_iso()`. That function is `STABLE` so a cached trigger plan evaluates the time for each transaction on a reused connection.
+
 Tag uploads explicitly allow `tagText` changes through the Worker upsert configuration.
 The tag identity stays fixed; `userRef` and `tuneRef` remain protected natural-key
 components. Renames that collide with another tag are rejected rather than merging
@@ -580,6 +582,22 @@ validates all selected members and the target goal, writes its ID and key, and
 clears incompatible performance drafts in one synchronous transaction. Notes,
 submitted history, due dates and queue membership survive. An unchanged effective
 goal keeps its draft. SQLite persistence follows the transaction and can be retried.
+
+Each transient evaluation belongs to a daily practice queue entry. The composite
+foreign key also checks its user, repertoire and tune. The Practice grid joins the
+entry before applying scheduling and evaluation overrides. Repertoire shows the
+saved values and no Staged indicator. Submit, clear and note recovery address a
+single entry. A goal change can invalidate incompatible evaluations across entries,
+preserving their notes. Refresh protects its own entries and other queues can
+allocate the same tune.
+
+Queue entries keep UUIDv7 IDs and sync on the logical user/repertoire/window/tune
+key. Independent creation on two devices can therefore produce a rejected draft
+upload on the losing device. Retry and recovery are tracked in sboagy/oosync#93.
+
+Practice-list reads never clear transient evaluations or notes. Selecting a queue
+window, including an empty or future window, is read-only; draft timestamps are
+not an expiry rule. Explicit staging, clear and Submit own draft mutations.
 
 `goals/staging.ts` supplies the active practice staging boundary. It calculates asynchronously, then rechecks the caller lifetime,
 owner-scoped context and original draft in one synchronous SQLite transaction before

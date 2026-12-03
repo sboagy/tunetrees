@@ -303,6 +303,7 @@ describe("goal-aware daily queue", () => {
     queue("draft", { orderIndex: 1, allocationGoalId: recall.id });
     db.insert(tableTransientData)
       .values({
+        queueEntryId: "q-draft",
         userId: "owner",
         repertoireId: "rep",
         tuneId: "draft",
@@ -315,6 +316,35 @@ describe("goal-aware daily queue", () => {
       "Keep this"
     );
   });
+  it.each<GoalQueueAction>([
+    { kind: "load" },
+    { kind: "refresh" },
+    { kind: "add-more", count: 1 },
+    { kind: "manual", tuneIds: ["tune"] },
+  ])(
+    "allows $kind when the same tune has a draft in an older queue",
+    async (action) => {
+      add("tune");
+      queue("tune", {
+        windowStartUtc: "2026-11-12T00:00:00",
+        windowEndUtc: "2026-11-13T00:00:00",
+      });
+      db.insert(tableTransientData)
+        .values({
+          queueEntryId: "q-tune",
+          userId: "owner",
+          repertoireId: "rep",
+          tuneId: "tune",
+          recallEval: "good",
+        })
+        .run();
+      const original = db.select().from(tableTransientData).all();
+      const result = await run(action);
+      expect(ids(result)).toEqual(["tune"]);
+      expect(result.rows[0].id).not.toBe("q-tune");
+      expect(db.select().from(tableTransientData).all()).toEqual(original);
+    }
+  );
   it("a retained allocation counts against its original goal after a goal change", async () => {
     settings(recall, { minimum: 0, maximum: 1 });
     add("done", stamp, fluency);
