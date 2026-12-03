@@ -177,6 +177,43 @@ async function concurrentUpserts(
   }
 }
 
+async function verifyIncrementalQueuePull() {
+  const writer = postgres(databaseUrl, { max: 1, onnotice: () => {} });
+  const updateEntry = () => writer`
+    UPDATE public.daily_practice_queue
+    SET order_index = order_index + 1, last_modified_at = now() AT TIME ZONE 'UTC'
+    WHERE id = ${queueEntryId}
+    RETURNING order_index`;
+  try {
+    // Exercise the trigger plan normally cached on a long-lived connection.
+    await writer`SET plan_cache_mode = force_generic_plan`;
+    await updateEntry();
+    const pullTables = ["daily_practice_queue"];
+    const baseline = await sync([], { pullTables });
+    assert.equal(baseline.status, 200, await baseline.clone().text());
+    const { syncedAt } = await baseline.json();
+    assert.ok(syncedAt, "the first pull must establish a watermark");
+
+    // Both the change log and the Worker watermark have millisecond precision.
+    await delay(5);
+    const [updated] = await updateEntry();
+    const next = await sync([], { pullTables, lastSyncAt: syncedAt });
+    assert.equal(next.status, 200, await next.clone().text());
+    const { changes } = await next.json();
+    const entry = changes.find(
+      (row) =>
+        row.table === "daily_practice_queue" && row.data.id === queueEntryId
+    );
+    assert.equal(
+      entry?.data.orderIndex,
+      updated.order_index,
+      "incremental pull must return the second transaction's queue update"
+    );
+  } finally {
+    await writer.end();
+  }
+}
+
 try {
   await sql.begin(async (tx) => {
     await tx`INSERT INTO public.user_profile(id) VALUES (${userId}), (${otherUserId})`;
@@ -552,6 +589,7 @@ try {
   );
   await concurrentUpserts("2026-11-19T12:00:00Z", "same", "fluent", null);
   await concurrentUpserts("2026-11-20T12:00:00Z", "same", "changed", "23514");
+  await verifyIncrementalQueuePull();
   console.log(
     "PASS: SQLite persistence/outbox, Worker round trip, fractional intervals, JSON guards and concurrent identity enforcement"
   );

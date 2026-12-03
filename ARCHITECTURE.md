@@ -148,6 +148,8 @@ Defining characteristics:
 - Worker behavior is defined by generated schema plus declarative config, not by scattering table-specific assumptions across app code.
 - The browser sync runtime is generic; TuneTrees-specific behavior is supplied through generated artifacts, runtime wiring, and config.
 
+For incremental pulls, the Worker reads `sync_change_log` to find tables changed since the client’s watermark. The Postgres trigger records each write transaction’s UTC timestamp using `public.sync_now_iso()`. That function is `STABLE` so a cached trigger plan evaluates the time for each transaction on a reused connection.
+
 Tag uploads explicitly allow `tagText` changes through the Worker upsert configuration.
 The tag identity stays fixed; `userRef` and `tuneRef` remain protected natural-key
 components. Renames that collide with another tag are rejected rather than merging

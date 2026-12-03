@@ -1228,7 +1228,8 @@ export async function setupDeterministicTestParallel(
 export async function seedUserRepertoire(
   user: TestUser,
   tuneIds: string[],
-  preCheck: boolean = false
+  preCheck: boolean = false,
+  scheduled: string | null = null
 ) {
   const userKey = user.email.split(".")[0]; // alice.test@... → alice
   const { supabase } = await getTestUserClient(userKey);
@@ -1247,7 +1248,7 @@ export async function seedUserRepertoire(
           tune_ref: tuneId,
           current: null,
           learned: null,
-          scheduled: null,
+          scheduled,
           goal: "recall",
           deleted: false,
           sync_version: 1,
@@ -1622,32 +1623,15 @@ export async function setupForPracticeTestsParallel(
     await seedGoalDailySettings(user, opts?.goalDailySettings);
 
     if (repertoireTunes.length > 0) {
-      await seedUserRepertoire(user, repertoireTunes, true);
-    }
-
-    // 2b. Optionally schedule tunes so they're due today
-    if (scheduleDaysAgo !== undefined) {
-      const userKey = user.email.split(".")[0];
-      const { supabase } = await getTestUserClient(userKey);
-      // Use provided frozen test date base if available; otherwise default to host time.
-      const base = scheduleBaseDate ? new Date(scheduleBaseDate) : new Date();
-      // Subtract daysAgo to get original scheduled date (past due to force inclusion in queue)
-      base.setDate(base.getDate() - scheduleDaysAgo);
-      const scheduleDateStr = base.toISOString();
-
-      await runInOrder(repertoireTunes, async (tuneId) => {
-        const { error } = await supabase
-          .from("repertoire_tune")
-          .update({ scheduled: scheduleDateStr })
-          .eq("repertoire_ref", user.repertoireId)
-          .eq("tune_ref", tuneId);
-
-        if (error) {
-          console.warn(
-            `[${user.name}] Failed to schedule tune ${tuneId}: ${error.message}`
-          );
-        }
-      });
+      // Seed the due date in the same retried write as repertoire membership.
+      // A separate failed scheduling request used to leave some tunes undated.
+      let scheduled: string | null = null;
+      if (scheduleDaysAgo !== undefined) {
+        const base = scheduleBaseDate ? new Date(scheduleBaseDate) : new Date();
+        base.setDate(base.getDate() - scheduleDaysAgo);
+        scheduled = base.toISOString();
+      }
+      await seedUserRepertoire(user, repertoireTunes, true, scheduled);
     }
   } finally {
     if (shouldIsolateSync) {

@@ -10,7 +10,7 @@ Source baseline: `bbf020d3980f42a1de0d77f01362ee113c061fcb`
 
 Implementation and browser acceptance for #981 are complete. Practice reads preserve unsubmitted evaluations, each queue entry owns its draft, and Submit consumes only the reviewed entry. Repertoire shows saved values. Saved Notes-panel records are independent of staging and Submit.
 
-After both CodeRabbit fixes, the full five-command quality gate passed with 1,571 unit tests. The isolated Chromium rerun passed all five #981 cases plus authentication setup in 49.3 seconds. The user also reported a passing full E2E run on the earlier implementation. The final acceptance changes were verified with the focused spec.
+The user confirmed the full local E2E suite passed after the sync timestamp and practice-fixture fixes. The five-command TuneTrees quality gate passed with 1,571 unit tests. The two-client incremental-sync case also passed three times on both desktop Chromium and Mobile Chrome.
 
 Draft PR #992 remains open. Before release, update its description with the three upstream limitations, share the final workflow evidence with epic #961, and coordinate the single-user cutover. TuneTrees pins the merged oosync PR #94 commit on `main` (`758a25caea86b19c66a0692de468c1bdca9a9036`). Upstream follow-ups cover rejected-upload recovery, physical deletes, and delayed offline uploads. [TuneTrees PR #992](https://github.com/sboagy/tunetrees/pull/992) · [Epic #961](https://github.com/sboagy/tunetrees/issues/961) · [oosync #93](https://github.com/sboagy/oosync/issues/93) · [oosync #95](https://github.com/sboagy/oosync/issues/95) · [oosync #96](https://github.com/sboagy/oosync/issues/96)
 
@@ -30,7 +30,7 @@ Draft PR #992 remains open. Before release, update its description with the thre
 - [x] Implement and validate composite-FK generator support in `oosync.worktrees/981_pres_evals_oo_1`.
 - [x] Commit/push the oosync dependency: `2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`; open [oosync PR #94](https://github.com/sboagy/oosync/pull/94).
 - [x] Test the new schema against the oosync PR head (`2005f19cedb2ce63f8a6a24f70aaea39ad757a1d`) before the upstream merge.
-- [x] Update the TuneTrees package and lockfile to the merged oosync SHA. Its Git tree matches the tested PR head.
+- [x] Verify the TuneTrees manifest and lockfile both pin oosync `758a25caea86b19c66a0692de468c1bdca9a9036`. This is the upstream `main` commit and its Git tree matches the tested PR head.
 - [x] Accept the returning-device deletion limitation for #981. Keep physical deletes for `table_transient_data` and leave propagation to [sboagy/oosync#95](https://github.com/sboagy/oosync/issues/95).
 - [x] Implement source migration, generated contract and scoped readers/writers.
 - [x] Complete focused tests, browser/sync acceptance and repository checks.
@@ -275,3 +275,19 @@ The user reports that the full E2E suite passed for the queue-entry implementati
 - The first focused Chromium rerun after deferring #96 stopped before the application loaded. Port 5173 refused the connection and the local Worker was also stopped. After those services became available, the focused run overlapped the user’s full E2E suite on shared test accounts. The two-client case found an empty historical queue before offline staging. The rejected-upload case passed. The agent stopped the focused runner and left the combined browser verification open for an isolated result.
 - After the full E2E runner stopped, the isolated Chromium run passed all five #981 cases plus auth setup in 49.2 seconds against the existing dev server and Worker. This completes browser acceptance for the agreed scope. The delayed-upload assertion remains deferred to oosync#96.
 - Two CodeRabbit passes on the acceptance changes each found one minor timing issue. The rejected-upload test now waits for SQLite to persist its draft. The two-client test derives its dates from the queue created during setup, including when setup crosses UTC midnight. All five quality gates passed after both fixes. The isolated post-review Chromium rerun passed all five #981 cases plus auth setup in 49.3 seconds on the existing dev server and Worker.
+
+### Full-suite follow-up
+
+The local full run reported 902 passes, 61 skips, and two failures. Both traces show the server-seeded historical queue entry missing from the first client after an incremental pull returned zero changes. This happened before offline staging. A diagnostic full download supplied the parent on both projects. The final browser test retains its original incremental pull and exact parent-ID assertion.
+
+A separate Postgres probe reproduced stale table-change timestamps. On one connection, the real change-log trigger reused the sixth transaction’s timestamp for writes seven through twelve. The clock function `public.sync_now_iso()` calls `now()` and was declared `IMMUTABLE`. A session-local copy marked `STABLE` recorded the correct time for all twelve transactions. The browser traces omit the server-side change-log timestamps, so the link to these specific misses is unconfirmed. The user approved fixing the database clock in #981.
+
+- [x] Apply migration `20261202211000` locally. It marks the existing function `STABLE` and preserves its signature, UTC millisecond format and transaction-time semantics for deployed clients and Workers. The migration changes no table shape or user data.
+- [x] Verify the real Worker incremental pull against two writes on a single connection with a cached trigger plan. Before migration the second update was missing. After migration the same request returned the updated queue entry.
+- [x] Run schema codegen against migrated local Postgres. Generated files had no diff. The five TuneTrees quality gates passed, including codegen drift and 1,571 unit tests. The focused two-client test passed three times each on desktop and Mobile Chrome, plus auth setup (7 passes, 47.2 seconds).
+- [x] CodeRabbit reviewed all five changed files, including the new migration, and reported zero findings.
+
+The next full run passed the #981 two-client case on both projects (902 passed, 61 skipped, two Mobile Chrome setup timeouts). Both traces recorded `net::ERR_NETWORK_CHANGED` during initial sync. The subsequent run cleared both timeouts (903 passed, 61 skipped, one desktop Chromium failure). In SCHEDULING-004 an upstream error left Morrison’s Jig without a scheduled date during fixture setup. The practice fixture now includes the date in the retried repertoire write. The focused desktop Chromium rerun evaluated all ten tunes and passed through Day 5 with retries disabled.
+
+- [x] The user confirmed the full local E2E suite passed after the fixture fix.
+- [x] Final pre-commit verification passed all five quality gates (121 unit test files, 1,571 tests). CodeRabbit reviewed all six changed files and reported zero findings.

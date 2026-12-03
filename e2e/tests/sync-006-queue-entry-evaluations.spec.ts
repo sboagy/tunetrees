@@ -91,6 +91,8 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       window_end_utc: dateDaysAgo(2),
     });
     expect(oldQueue.error).toBeNull();
+    // The first client already has a sync watermark. Its next incremental pull
+    // must deliver this newly inserted parent before either client stages a draft.
     await runTestHook(page, "__forceSyncUpForTest");
     const earlierEntries = await page.evaluate(
       ({ repertoireId, earlier }) =>
