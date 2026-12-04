@@ -3,7 +3,7 @@ import { drizzle } from "drizzle-orm/sql-js";
 import type { SqliteRawDatabase } from "oosync/runtime/browser-sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import codegenConfig from "../../../oosync.codegen.config.json";
-import { initializeViews } from "../../../src/lib/db/init-views";
+import { initializeViews, recreateViews } from "../../../src/lib/db/init-views";
 import { installSyncTriggers } from "../../../src/lib/db/install-triggers";
 import { getPracticeList } from "../../../src/lib/db/queries/practice";
 import { clearPracticeEvaluationDraft } from "../../../src/lib/goals/staging";
@@ -109,6 +109,55 @@ describe("practice reads preserve unsubmitted data", () => {
       );
     }
   );
+
+  it("reopens a nine-tune queue with duplicate overrides and its original draft", async () => {
+    for (let index = 1; index < 9; index++) {
+      const tune = `tune-${index}`;
+      raw.run(
+        "INSERT INTO tune (id, title, last_modified_at) VALUES (?, ?, ?)",
+        [tune, tune, monday]
+      );
+      raw.run(
+        "INSERT INTO repertoire_tune (tune_ref, repertoire_ref, last_modified_at) VALUES (?, 'rep', ?)",
+        [tune, monday]
+      );
+      raw.run(
+        `INSERT INTO daily_practice_queue (id, user_ref, repertoire_ref, tune_ref,
+        window_start_utc, window_end_utc, bucket, order_index, snapshot_coalesced_ts, generated_at, last_modified_at)
+        VALUES (?, 'owner', 'rep', ?, ?, ?, 1, ?, ?, ?, ?)`,
+        [
+          `entry-${index}`,
+          tune,
+          monday,
+          thursday,
+          index,
+          monday,
+          monday,
+          monday,
+        ]
+      );
+    }
+    raw.run(`INSERT INTO tune_override (id, user_ref, tune_ref, title, deleted, last_modified_at) VALUES
+      ('older', 'owner', 'tune', 'Older title', 0, '2026-11-17T09:00:00Z'),
+      ('tie-a', 'owner', 'tune', 'Other title', 0, '2026-11-17 10:00:00'),
+      ('tie-b', 'owner', 'tune', 'Selected title', 0, '2026-11-17T10:00:00Z'),
+      ('deleted', 'owner', 'tune', 'Deleted title', 1, '2026-11-18T10:00:00Z'),
+      ('foreign', 'other', 'tune', 'Foreign title', 0, '2026-11-19T10:00:00Z')`);
+    const outbox = raw.exec("SELECT * FROM sync_push_queue ORDER BY id");
+    const drafts = snapshot();
+    await recreateViews(db);
+    const rows = await getPracticeList(db, "owner", "rep", 7, monday);
+    expect(rows).toHaveLength(9);
+    expect(rows[0]).toMatchObject({
+      queue_entry_id: "monday-entry",
+      title: "Selected title",
+      recall_eval: "good",
+    });
+    expect(snapshot()).toEqual(drafts);
+    expect(raw.exec("SELECT * FROM sync_push_queue ORDER BY id")).toEqual(
+      outbox
+    );
+  });
 
   it("isolates all queue overrides while Repertoire exposes the saved row", async () => {
     raw.run(

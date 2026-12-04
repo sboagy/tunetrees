@@ -322,7 +322,7 @@ export function usePracticeQueueDate(
         ? { db, userId: uid, repertoireId: rid, syncVersion }
         : null;
     },
-    async (params): Promise<true> => {
+    async (params, { refetching }): Promise<true> => {
       const ownsSelection = captureQueueSelection();
       const isCurrent = () =>
         ownsSelection() &&
@@ -330,6 +330,24 @@ export function usePracticeQueueDate(
         params.userId === props.userId() &&
         params.repertoireId === props.currentRepertoireId();
       if (!isCurrent()) return true;
+      if (refetching instanceof Date) {
+        // A fresh calendar selection may have no rows yet. Only a date restored
+        // from storage needs the stale-selection check below.
+        await ensureDailyQueue(
+          params.db,
+          params.userId,
+          params.repertoireId,
+          refetching,
+          isCurrent
+        );
+        if (isCurrent())
+          await syncQueueWindowState(
+            params.db,
+            params.userId,
+            params.repertoireId
+          );
+        return true;
+      }
       const storedDateValue = localStorage.getItem(QUEUE_DATE_STORAGE_KEY);
       const storedManualFlag =
         localStorage.getItem(QUEUE_DATE_MANUAL_FLAG_KEY) === "true";
@@ -448,6 +466,7 @@ export function usePracticeQueueDate(
   const setManualDate = async (date: Date): Promise<void> => {
     // Count intent, including selecting the same date again while a refresh waits.
     selectionVersion += 1;
+    const retryInitialization = !!queueReady.error;
     const dateAtNoon = new Date(date);
     dateAtNoon.setHours(12, 0, 0, 0);
 
@@ -456,12 +475,17 @@ export function usePracticeQueueDate(
     ) {
       // Rule: picking today clears the manual flag — there's no point locking to today.
       clearManualAndSetToday();
+      if (retryInitialization) await refetchQueue(dateAtNoon);
       return;
     }
 
     setQueueDate(dateAtNoon);
     setIsManual(true);
     persistToStorage(dateAtNoon, true);
+    if (retryInitialization) {
+      await refetchQueue(dateAtNoon);
+      return;
+    }
 
     const db = props.localDb();
     const uid = props.userId();
@@ -501,6 +525,13 @@ export function usePracticeQueueDate(
 
   const selectLatestQueueDate = async (): Promise<void> => {
     selectionVersion += 1;
+    if (queueReady.error) {
+      // Initialization may have failed before the latest date was discovered.
+      setIsManual(false);
+      persistToStorage(queueDate(), false);
+      await refetchQueue();
+      return;
+    }
     const targetDate = latestQueueDate() ?? getPracticeDate();
 
     setQueueDate(targetDate);
