@@ -14,7 +14,7 @@ type MockRegion = {
   start: number;
   end?: number | null;
   color?: string | null;
-  content?: string;
+  content?: string | HTMLElement;
   remove: () => void;
 };
 
@@ -23,6 +23,7 @@ const {
   audioLoadMock,
   audioRemoveAttributeMock,
   emitWaveEvent,
+  emitRegionEvent,
   getMediaVaultBlob,
   resetMocks,
   revokeObjectUrlMock,
@@ -78,7 +79,7 @@ const {
         start: number;
         end?: number;
         color?: string;
-        content?: string;
+        content?: string | HTMLElement;
       }) => {
         const region: MockRegion = {
           id: config.id,
@@ -114,9 +115,11 @@ const {
     ),
     setPlaybackRate: vi.fn(),
     setTime: vi.fn(),
+    getCurrentTime: vi.fn(() => 0),
     play: vi.fn(async () => undefined),
     pause: vi.fn(),
     zoom: vi.fn(),
+    toggleInteraction: vi.fn(),
     getDuration: vi.fn(() => 180),
     isPlaying: vi.fn(() => false),
     destroy: vi.fn(),
@@ -148,7 +151,8 @@ const {
     waveSurferInstance.pause.mockClear();
     waveSurferInstance.zoom.mockClear();
     waveSurferInstance.getDuration.mockClear();
-    waveSurferInstance.isPlaying.mockClear();
+    waveSurferInstance.isPlaying.mockReturnValue(false);
+    waveSurferInstance.getCurrentTime.mockReturnValue(0);
     waveSurferInstance.destroy.mockClear();
   };
 
@@ -156,6 +160,8 @@ const {
     audioPauseMock,
     audioLoadMock,
     audioRemoveAttributeMock,
+    emitRegionEvent: (event: string, ...args: unknown[]) =>
+      emit(regionHandlers, event, ...args),
     emitWaveEvent: (event: string, ...args: unknown[]) =>
       emit(waveHandlers, event, ...args),
     getMediaVaultBlob,
@@ -197,6 +203,9 @@ vi.mock("@/lib/media/media-vault", () => ({
 vi.mock("wavesurfer.js", () => ({
   default: {
     create: vi.fn(() => waveSurferInstance),
+    definePlugin: () => ({
+      create: () => ({ setPosition: vi.fn(), setActiveLoop: vi.fn() }),
+    }),
   },
 }));
 
@@ -211,6 +220,9 @@ class MockAudioElement {
   preload = "";
   crossOrigin: string | null = null;
   duration = 180;
+  get ended() {
+    return false;
+  }
   pause = audioPauseMock;
   load = audioLoadMock;
   removeAttribute = audioRemoveAttributeMock;
@@ -469,6 +481,7 @@ describe("WaveformAudioPlayer persistence", () => {
     fireEvent.input(screen.getByTestId("audio-player-zoom-slider"), {
       target: { value: "80" },
     });
+    fireEvent.click(screen.getByText("Loop 1"));
     fireEvent.click(screen.getByTestId("audio-player-loop-toggle"));
 
     view.unmount();
@@ -548,6 +561,8 @@ describe("WaveformAudioPlayer persistence", () => {
     expect(loopToggle.disabled).toBe(true);
 
     fireEvent.click(screen.getByTestId("audio-player-add-region-button"));
+    expect(loopToggle.disabled).toBe(true);
+    fireEvent.click(screen.getByText("Loop 1"));
     expect(loopToggle.disabled).toBe(false);
 
     fireEvent.click(loopToggle);
@@ -567,18 +582,20 @@ describe("WaveformAudioPlayer persistence", () => {
 
     await emitReadyAfterInit();
     fireEvent.click(screen.getByTestId("audio-player-add-region-button"));
+    fireEvent.click(screen.getByText("Loop 1"));
     fireEvent.click(screen.getByTestId("audio-player-loop-toggle"));
     fireEvent.click(screen.getByTestId("audio-player-play-toggle"));
 
     expect(waveSurferInstance.play).toHaveBeenCalledWith(0, 4);
 
     waveSurferInstance.isPlaying.mockReturnValue(true);
+    waveSurferInstance.getCurrentTime.mockReturnValue(2);
     fireEvent.click(screen.getByTestId("audio-player-play-toggle"));
     emitWaveEvent("pause");
 
     waveSurferInstance.isPlaying.mockReturnValue(false);
     fireEvent.click(screen.getByTestId("audio-player-play-toggle"));
-    expect(waveSurferInstance.play).toHaveBeenLastCalledWith();
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(2, 4);
     emitWaveEvent("play");
 
     fireEvent.click(screen.getByTestId("audio-player-stop-button"));
@@ -1002,6 +1019,167 @@ describe("WaveformAudioPlayer persistence", () => {
     ]);
   });
 
+  async function openPracticeRecording() {
+    render(() => (
+      <WaveformAudioPlayer
+        track={{
+          referenceId: "ref-practice",
+          referenceTitle: "Practice recording",
+          url: "/practice.wav",
+          regionsJson: JSON.stringify([
+            {
+              id: "loop-passage",
+              kind: "loop",
+              label: "Passage",
+              start: 30,
+              end: 50,
+            },
+            { id: "beat-pickup", kind: "beat", label: "Pickup", start: 70 },
+          ]),
+        }}
+      />
+    ));
+    await emitReadyAfterInit();
+  }
+
+  it("holds the chosen start after an off-target seek and consumes disabled slash", async () => {
+    await openPracticeRecording();
+    emitWaveEvent("interaction", 20);
+    emitWaveEvent("timeupdate", 20.035);
+    const stop = screen.getByRole("button", { name: "Stop (/)" });
+    expect((stop as HTMLButtonElement).disabled).toBe(true);
+    expect(fireEvent.keyDown(document.body, { key: "/" })).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+    waveSurferInstance.getCurrentTime.mockReturnValue(20.035);
+    fireEvent.click(screen.getByRole("button", { name: "Pause (,)" }));
+    expect(screen.getByRole("button", { name: "Resume (,)" })).toBeDefined();
+    expect((stop as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(stop);
+    emitWaveEvent("timeupdate", 20.035);
+    expect((stop as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("completes once when the media element pauses before ended", async () => {
+    const ended = vi
+      .spyOn(MockAudioElement.prototype, "ended", "get")
+      .mockReturnValue(true);
+    try {
+      await openPracticeRecording();
+      emitWaveEvent("interaction", 20);
+      fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+      emitWaveEvent("pause");
+      expect(screen.getByRole("status").textContent).toBe("Recording finished");
+      emitWaveEvent("finish");
+      expect(
+        waveSurferInstance.setTime.mock.calls.filter(([time]) => time === 180)
+      ).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+      expect(waveSurferInstance.play).toHaveBeenLastCalledWith(20, undefined);
+    } finally {
+      ended.mockRestore();
+    }
+  });
+
+  it("keeps a genuine pause at the tolerance boundary resumable", async () => {
+    await openPracticeRecording();
+    emitWaveEvent("interaction", 20);
+    fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+    waveSurferInstance.getCurrentTime.mockReturnValue(20.01);
+    emitWaveEvent("pause");
+    expect(
+      (screen.getByRole("button", { name: "Stop (/)" }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Resume (,)" }));
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(20.01, undefined);
+  });
+
+  it("releases a playing passage when a multi-select seek chooses a point outside it", async () => {
+    await openPracticeRecording();
+    fireEvent.click(screen.getByText("Passage"));
+    fireEvent.click(screen.getByTestId("audio-player-loop-toggle"));
+    fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+    fireEvent.click(screen.getByText("Pickup"), { shiftKey: true });
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(70, undefined);
+    expect(
+      screen
+        .getByTestId("audio-player-region-loop-passage")
+        .getAttribute("data-selected")
+    ).toBe("true");
+    expect(
+      (screen.getByTestId("audio-player-loop-toggle") as HTMLInputElement)
+        .disabled
+    ).toBe(true);
+  });
+
+  it("resumes from a headset pause with the active loop end restored", async () => {
+    await openPracticeRecording();
+    fireEvent.click(screen.getByText("Passage"));
+    fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+    waveSurferInstance.getCurrentTime.mockReturnValue(35);
+    emitWaveEvent("pause");
+    expect(screen.getByRole("button", { name: "Resume (,)" })).toBeDefined();
+    waveSurferInstance.isPlaying.mockReturnValue(true);
+    emitWaveEvent("play");
+    emitWaveEvent("play");
+    expect(waveSurferInstance.play).toHaveBeenCalledTimes(2);
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(35, 50);
+    expect(screen.getByRole("button", { name: "Pause (,)" })).toBeDefined();
+    waveSurferInstance.isPlaying.mockReturnValue(false);
+    waveSurferInstance.getCurrentTime.mockReturnValue(50);
+    emitWaveEvent("pause");
+    expect(screen.getByRole("button", { name: "Play (,)" })).toBeDefined();
+  });
+
+  it("plays, wraps and restarts at the edited active loop’s left edge", async () => {
+    await openPracticeRecording();
+    fireEvent.click(screen.getByText("Passage"));
+    fireEvent.click(screen.getByTestId("audio-player-loop-toggle"));
+    const region = regionsPluginInstance.getRegions()[0];
+    region.start = 20;
+    emitRegionEvent("region-updated", region);
+    fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(20, 50);
+    waveSurferInstance.getCurrentTime.mockReturnValue(50);
+    emitWaveEvent("pause");
+    expect(waveSurferInstance.play).toHaveBeenCalledTimes(2);
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(20, 50);
+    fireEvent.click(screen.getByRole("button", { name: "Restart (.)" }));
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(20, 50);
+  });
+
+  it("ignores the old ended time report after wrapping at file end", async () => {
+    await openPracticeRecording();
+    fireEvent.click(screen.getByText("Passage"));
+    fireEvent.click(screen.getByTestId("audio-player-loop-toggle"));
+    const region = regionsPluginInstance.getRegions()[0];
+    region.end = 180;
+    emitRegionEvent("region-updated", region);
+    fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+    waveSurferInstance.getCurrentTime.mockReturnValue(180);
+    emitWaveEvent("pause");
+    expect(waveSurferInstance.play).toHaveBeenCalledTimes(2);
+    waveSurferInstance.getCurrentTime.mockReturnValue(30);
+    emitWaveEvent("timeupdate", 180);
+    waveSurferInstance.getCurrentTime.mockReturnValue(35);
+    emitWaveEvent("pause");
+    fireEvent.click(screen.getByRole("button", { name: "Resume (,)" }));
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(35, 180);
+  });
+
+  it("keeps a playing head inside an expanded loop and moves Stop to the new left edge", async () => {
+    await openPracticeRecording();
+    fireEvent.click(screen.getByText("Passage"));
+    fireEvent.click(screen.getByRole("button", { name: "Play (,)" }));
+    waveSurferInstance.getCurrentTime.mockReturnValue(37);
+    const region = regionsPluginInstance.getRegions()[0];
+    region.start = 20;
+    emitRegionEvent("region-updated", region);
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(37, 50);
+    fireEvent.click(screen.getByRole("button", { name: "Stop (/)" }));
+    expect(waveSurferInstance.setTime).toHaveBeenLastCalledWith(20);
+  });
+
   it("supports pedal-compatible transport shortcuts", async () => {
     render(() => (
       <WaveformAudioPlayer
@@ -1026,13 +1204,12 @@ describe("WaveformAudioPlayer persistence", () => {
       code: "Period",
       key: ".",
     });
-    expect(waveSurferInstance.pause).toHaveBeenCalledTimes(1);
-    expect(waveSurferInstance.setTime).toHaveBeenCalledWith(0);
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(0, undefined);
     expect(waveSurferInstance.play).toHaveBeenCalledTimes(2);
     emitWaveEvent("play");
 
     fireEvent.keyDown(document.body, { key: "/", code: "Slash" });
-    expect(waveSurferInstance.pause).toHaveBeenCalledTimes(2);
+    expect(waveSurferInstance.pause).toHaveBeenCalledTimes(1);
     expect(waveSurferInstance.setTime).toHaveBeenLastCalledWith(0);
   });
 });
