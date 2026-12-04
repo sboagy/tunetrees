@@ -93,3 +93,31 @@ it.each([
     );
   }
 );
+
+it("keeps a failed queue read local and loads the next selection", async () => {
+  const error = new Error("Could not read historical queue");
+  const row = { id: "latest" } as ITuneOverview;
+  getPracticeList.mockRejectedValueOnce(error).mockResolvedValueOnce([row]);
+  const { list, setDate } = createRoot((cleanup) => {
+    dispose = cleanup;
+    const db = {} as SqliteDatabase;
+    const [queueReady] = createResource(async (): Promise<true> => true);
+    const [queueDate, setDate] = createSignal(new Date("2026-11-17T12:00:00"));
+    const list = usePracticeListData({
+      localDb: () => db,
+      userId: () => "owner",
+      currentRepertoireId: () => "rep",
+      queueReady,
+      queueDate,
+      practiceListStagedChanged: () => 0,
+      showSubmitted: () => false,
+      selectedTuneIds: () => undefined,
+    });
+    return { list, setDate };
+  });
+  await vi.waitFor(() => expect(list.practiceListError()).toBe(error));
+  expect(list.filteredPracticeList()).toEqual([]);
+  setDate(new Date("2026-12-03T12:00:00"));
+  await vi.waitFor(() => expect(list.filteredPracticeList()).toEqual([row]));
+  expect(list.practiceListError()).toBeUndefined();
+});

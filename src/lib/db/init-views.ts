@@ -21,6 +21,7 @@ import type { BrowserSqliteDatabase as SqliteDatabase } from "oosync/runtime/bro
 import {
   latestPracticeRecordsSql,
   practiceHistoryOrderSql,
+  practiceTimestampSql,
 } from "./practice-history-sql";
 import { sqliteResult } from "./sqlite-result";
 
@@ -48,6 +49,17 @@ FROM
   repertoire p
   JOIN instrument i ON p.instrument_ref = i.id
 `;
+
+// Older databases can contain several active overrides for a user and tune.
+// Pick one whole record so a metadata join cannot multiply a queue entry.
+const activeTuneOverrideJoin = `LEFT JOIN (
+    SELECT o.*, ROW_NUMBER() OVER (
+      PARTITION BY o.user_ref, o.tune_ref
+      ORDER BY ${practiceTimestampSql("o.last_modified_at")} DESC, o.id DESC
+    ) AS override_rank
+    FROM tune_override o WHERE o.deleted = 0
+  ) tune_override ON tune_override.tune_ref = tune.id
+    AND tune_override.user_ref = repertoire.user_ref AND tune_override.override_rank = 1`;
 
 /**
  * View 2: Practice List with Latest Practice Record
@@ -119,8 +131,7 @@ FROM
   tune
   LEFT JOIN repertoire_tune ON repertoire_tune.tune_ref = tune.id
   LEFT JOIN repertoire ON repertoire.repertoire_id = repertoire_tune.repertoire_ref
-  LEFT JOIN tune_override ON tune_override.tune_ref = tune.id
-    AND (tune_override.user_ref IS NULL OR tune_override.user_ref = repertoire.user_ref)
+  ${activeTuneOverrideJoin}
   LEFT JOIN (
 ${latestPracticeRecordsSql}
   ) practice_record ON practice_record.tune_ref = tune.id
@@ -225,8 +236,7 @@ FROM
   tune
   LEFT JOIN repertoire_tune ON repertoire_tune.tune_ref = tune.id
   LEFT JOIN repertoire ON repertoire.repertoire_id = repertoire_tune.repertoire_ref
-  LEFT JOIN tune_override ON tune_override.tune_ref = tune.id
-    AND (tune_override.user_ref IS NULL OR tune_override.user_ref = repertoire.user_ref)
+  ${activeTuneOverrideJoin}
   LEFT JOIN instrument ON instrument.id = repertoire.instrument_ref
   LEFT JOIN (
 ${latestPracticeRecordsSql}
@@ -239,7 +249,6 @@ ${latestPracticeRecordsSql}
   LEFT JOIN table_transient_data td ON td.queue_entry_id = entry.id`
       : ""
   }
-WHERE tune_override.user_ref IS NULL OR tune_override.user_ref = repertoire.user_ref
 `;
 }
 

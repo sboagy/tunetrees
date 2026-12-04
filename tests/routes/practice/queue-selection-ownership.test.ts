@@ -32,11 +32,11 @@ beforeEach(() => {
 });
 afterEach(() => dispose());
 
-function setup(initialSync = false) {
+function setup(initialSync = false, existingRows = [{ one: 1 }]) {
   return createRoot((cleanup) => {
     dispose = cleanup;
     const [localDb, setDb] = createSignal({
-      all: () => [{ one: 1 }],
+      all: () => existingRows,
     } as unknown as SqliteDatabase);
     const [userId, setUser] = createSignal("user");
     const [currentRepertoireId, setRepertoire] = createSignal("rep");
@@ -255,4 +255,43 @@ it("still exposes a failure from the current readiness load", async () => {
   await vi.waitFor(() =>
     expect(dates.queueReady.error?.message).toBe("Current load failed")
   );
+});
+
+it("recovers the most recent stored queue after initialization of a manual date fails", async () => {
+  localStorage.setItem("TT_PRACTICE_QUEUE_DATE", "2020-01-02");
+  localStorage.setItem("TT_PRACTICE_QUEUE_DATE_MANUAL", "true");
+  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
+    windowStartUtc: "2020-01-03T00:00:00",
+    hasIncompleteRows: true,
+    rowCount: 1,
+  });
+  vi.mocked(runGoalQueueCommand).mockRejectedValueOnce(
+    new Error("Manual queue unavailable")
+  );
+  const { dates } = setup(true);
+  await vi.waitFor(() => expect(dates.queueReady.state).toBe("errored"));
+  await dates.selectLatestQueueDate();
+  expect(dates.queueReady()).toBe(true);
+  expect(dates.queueDate()).toEqual(new Date("2020-01-03T12:00:00"));
+  expect(dates.isManual()).toBe(false);
+});
+
+it("keeps an explicitly selected empty date when retrying a failed initialization", async () => {
+  const chosen = new Date("2020-01-04T12:00:00");
+  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
+    windowStartUtc: "2020-01-03T00:00:00",
+    hasIncompleteRows: true,
+    rowCount: 1,
+  });
+  vi.mocked(runGoalQueueCommand).mockRejectedValueOnce(
+    new Error("Queue unavailable")
+  );
+  const { dates } = setup(true, []);
+  await vi.waitFor(() => expect(dates.queueReady.state).toBe("errored"));
+  await dates.setManualDate(chosen);
+  expect(dates.queueReady()).toBe(true);
+  expect(dates.queueDate()).toEqual(chosen);
+  expect(
+    vi.mocked(runGoalQueueCommand).mock.lastCall?.[1].practiceDate
+  ).toEqual(chosen);
 });
