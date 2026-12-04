@@ -1025,6 +1025,20 @@ const TTInner: ParentComponent = (props) => {
       );
     let completionPullMode: SyncPullMode = null;
     let completionPullGeneration: string | null = null;
+    const assertRequestOwner = () => {
+      // destroy() drains admitted requests while SQLite and the original
+      // credentials are still valid. Their UI callbacks expire earlier.
+      const active =
+        syncServiceInstance === userSyncService && localDb() === db;
+      if (
+        disposed ||
+        rhizome.user()?.id !== authUserId ||
+        !userSyncService ||
+        !(active || retiringSyncServices.has(userSyncService))
+      ) {
+        throw new Error("Sync owner changed.");
+      }
+    };
     const requestOverridesProvider = async () => {
       // One service operation can upload/download and then download again.
       // Retain the first full pull and its generation until onSyncComplete;
@@ -1039,8 +1053,7 @@ const TTInner: ParentComponent = (props) => {
         const { buildGenreFilterOverrides } = await import(
           "@/lib/sync/genre-filter"
         );
-        const isInitialSync =
-          !syncServiceInstance?.getLastSyncDownTimestamp?.();
+        const isInitialSync = !userSyncService?.getLastSyncDownTimestamp();
         const localInternalId = await getUserInternalIdFromLocalDb(
           db,
           authUserId
@@ -1258,14 +1271,11 @@ const TTInner: ParentComponent = (props) => {
       },
       pullOnly: isAnonymousUser,
       // The engine gets its session immediately before requesting overrides.
-      // Reject a retiring worker before it can send that account's outbox.
+      // Never send this worker's outbox under a replacement account.
       requestOverridesProvider: async () => {
-        const assertCurrent = () => {
-          if (!isCurrentStartup()) throw new Error("Sync owner changed.");
-        };
-        assertCurrent();
+        assertRequestOwner();
         const overrides = await requestOverridesProvider();
-        assertCurrent();
+        assertRequestOwner();
         return overrides;
       },
       onSyncComplete: async (result: {

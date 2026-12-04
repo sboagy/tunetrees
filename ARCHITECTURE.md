@@ -248,7 +248,10 @@ before invoking the callback is outside this consumer-side guard.
 
 On sign-out or account switch, the auth provider invalidates sync callback ownership,
 hides the retiring DB from the UI and closes admission to new **player** saves.
-A retiring worker rejects new sync requests before its outbox can be sent under another session.
+During explicit sign-out, a request the service already admitted can finish under
+the same account while SQLite remains open. Request ownership is checked before
+and after resolving sync filters. An account change or a finished service drain
+rejects further requests from that worker.
 Each owned recording registers its final save with the provider. The player freezes
 and captures its last playhead before its layout disappears. Its registration
 retains the recording, listener, DB and pending save across unmount. The provider

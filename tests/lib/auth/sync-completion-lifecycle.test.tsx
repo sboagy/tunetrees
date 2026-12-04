@@ -436,15 +436,47 @@ describe("provider sync completion lifetime", () => {
     expect(mocks.auth.signOut).toHaveBeenCalledOnce();
   });
 
-  it("waits for sign-out cleanup before initializing a replacement account", async () => {
+  it("finishes an admitted request for the same account while sign-out drains its service", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
     mount();
     await started();
+    const filters = deferred<Record<string, never>>();
+    const retiringWorker = workerConfig;
+    mocks.genreOverrides.mockReturnValueOnce(filters.promise);
+    const request = retiringWorker.requestOverridesProvider();
+    await waitFor(() => expect(mocks.genreOverrides).toHaveBeenCalledOnce());
+    mocks.destroy.mockImplementationOnce(async () => {
+      await request;
+    });
+    const logout = state.signOut();
+    await waitFor(() => expect(mocks.destroy).toHaveBeenCalledOnce());
+    expect(state.localDb()).toBeNull();
+    expect(mocks.auth.signOut).not.toHaveBeenCalled();
+    filters.resolve({});
+    await expect(request).resolves.toEqual({});
+    await logout;
+    await expect(retiringWorker.requestOverridesProvider()).rejects.toThrow(
+      "Sync owner changed"
+    );
+  });
+
+  it("waits for sign-out cleanup before initializing a replacement account", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
+    mount();
+    await started();
+    const filters = deferred<Record<string, never>>();
+    mocks.genreOverrides.mockReturnValueOnce(filters.promise);
+    const request = workerConfig.requestOverridesProvider();
+    await waitFor(() => expect(mocks.genreOverrides).toHaveBeenCalledOnce());
     const gate = deferred<void>();
     mocks.destroy.mockReturnValueOnce(gate.promise);
     setUser(null);
     await waitFor(() => expect(mocks.destroy).toHaveBeenCalledOnce());
     setUser({ ...user, id: "replacement" });
-    await Promise.resolve();
+    filters.resolve({});
+    await expect(request).rejects.toThrow("Sync owner changed");
     expect(mocks.initialize).toHaveBeenCalledOnce();
     expect(mocks.close).not.toHaveBeenCalled();
     gate.resolve();
