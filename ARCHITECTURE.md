@@ -245,11 +245,23 @@ are rechecked after persistence before recovery is cleared. This guards completi
 side effects; it does not cancel an in-flight oosync request or an export already
 started while its owner was active. Persistence performed internally by oosync
 before invoking the callback is outside this consumer-side guard.
-Sign-out additionally invalidates the service, hides its local DB from the UI,
-and awaits `SyncService.destroy()` before closing SQLite and revoking credentials.
-Replacement sign-in waits for that cleanup; failed teardown blocks closing and
-replacement initialization. Reset and sign-out share pending service teardown so
-neither can close or clear SQLite while the other is still draining.
+
+On sign-out or account switch, the auth provider invalidates sync callback ownership,
+hides the retiring DB from the UI and closes admission to new **player** saves.
+A retiring worker rejects new sync requests before its outbox can be sent under another session.
+Each owned recording registers its final save with the provider. The player freezes
+and captures its last playhead before its layout disappears. Its registration
+retains the recording, listener, DB and pending save across unmount. The provider
+awaits those writes before stopping sync, awaiting `SyncService.destroy()` and
+closing SQLite. Explicit sign-out still attempts credential revocation after a cleanup failure. Reset shares
+the player and service drains with sign-out. The incoming account waits for cleanup.
+
+If only the final audio position was lost because the asset disappeared or its
+update rolled back cleanly, sign-out first persists the remaining DB, then reports
+the loss through the app-level toast and continues. Mixed annotation or settings
+failures, uncertain transaction outcomes and failed durability checks block teardown
+for retry. Background and page-exit checkpoints are best effort. An ordinary player
+close waits for local persistence.
 
 A service operation may perform an upload/download followed by another download.
 Full-pull completion metadata retains the first full pull's generation across both

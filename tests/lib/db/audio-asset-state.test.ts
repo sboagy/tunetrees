@@ -3,6 +3,7 @@ import { drizzle } from "drizzle-orm/better-sqlite3";
 import { expect, it } from "vitest";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
 import { updateAudioAssetState } from "@/lib/db/queries/media-assets";
+import { UnsavedAudioPosition } from "@/lib/media/audio-save-lifetime";
 import { applyMigrations } from "@/lib/services/test-schema-loader";
 
 it("updates only the listener's live recording and skips an identical save", () => {
@@ -40,6 +41,36 @@ it("updates only the listener's live recording and skips an identical save", () 
       { id: "a", regions_json: merge(), sync_version: 2 },
       { id: "b", regions_json: null, sync_version: 1 },
     ]);
+    // A trigger can fail after SQLite has changed the row and its outbox.
+    // Both changes must roll back before sign-out may discard the position.
+    sqlite.exec(`
+      CREATE TRIGGER fail_after_audio_edit AFTER UPDATE ON media_asset BEGIN
+        INSERT INTO sync_push_queue (id,table_name,row_id,operation,changed_at)
+        VALUES ('failed-edit','media_asset',NEW.id,'update','now');
+        SELECT RAISE(ABORT,'injected audio failure');
+      END;
+    `);
+    const rejected = () => '{"positions":{"chosenStart":3,"playhead":6}}';
+    expect(() =>
+      updateAudioAssetState(db, target, rejected, null, true)
+    ).toThrow(UnsavedAudioPosition);
+    expect(() => updateAudioAssetState(db, target, rejected, null)).toThrow(
+      "injected audio failure"
+    );
+    expect(
+      sqlite
+        .prepare(
+          "SELECT sync_version, regions_json FROM media_asset WHERE id='a'"
+        )
+        .get()
+    ).toEqual({ sync_version: 2, regions_json: merge() });
+    expect(
+      sqlite
+        .prepare("SELECT count(*) FROM sync_push_queue WHERE id='failed-edit'")
+        .pluck()
+        .get()
+    ).toBe(0);
+    sqlite.exec("DROP TRIGGER fail_after_audio_edit");
     sqlite.exec("UPDATE media_asset SET deleted=1 WHERE id='a'");
     expect(updateAudioAssetState(db, target, merge, null)).toBe("missing");
   } finally {

@@ -6,6 +6,7 @@
 
 import { and, asc, desc, eq, sql } from "drizzle-orm";
 import type { ByosProviderId } from "@/lib/byos/types";
+import { UnsavedAudioPosition } from "@/lib/media/audio-save-lifetime";
 import { generateId } from "@/lib/utils/uuid";
 import type { SqliteDatabase } from "../client-sqlite";
 import * as schema from "../schema";
@@ -154,7 +155,8 @@ export function updateAudioAssetState(
   db: SqliteDatabase,
   target: AudioAssetTarget,
   merge: (stored: string | null) => string | null,
-  duration: number | null
+  duration: number | null,
+  positionOnly = false
 ): "missing" | "unchanged" | "updated" {
   const asset = schema.mediaAsset;
   const scope = and(
@@ -163,26 +165,49 @@ export function updateAudioAssetState(
     eq(asset.referenceRef, target.referenceId),
     eq(asset.deleted, 0)
   );
-  return db.transaction((tx) => {
-    const row = tx
-      .select({ json: asset.regionsJson })
-      .from(asset)
-      .where(scope)
-      .get();
-    if (!row) return "missing";
-    const regionsJson = merge(row.json);
-    if (regionsJson === row.json) return "unchanged";
-    const updated = tx
-      .update(asset)
-      .set({
-        regionsJson,
-        ...(duration !== null ? { durationSeconds: duration } : {}),
-        lastModifiedAt: new Date().toISOString(),
-        syncVersion: sql`${asset.syncVersion} + 1`,
-      })
-      .where(scope)
-      .returning({ id: asset.id })
-      .get();
-    return updated ? "updated" : "missing";
-  });
+  let rejectedEdit: UnsavedAudioPosition | undefined;
+  try {
+    return db.transaction((tx) => {
+      try {
+        const row = tx
+          .select({ json: asset.regionsJson })
+          .from(asset)
+          .where(scope)
+          .get();
+        if (!row) return "missing";
+        const regionsJson = merge(row.json);
+        if (regionsJson === row.json) return "unchanged";
+        const updated = tx
+          .update(asset)
+          .set({
+            regionsJson,
+            ...(duration !== null ? { durationSeconds: duration } : {}),
+            lastModifiedAt: new Date().toISOString(),
+            syncVersion: sql`${asset.syncVersion} + 1`,
+          })
+          .where(scope)
+          .returning({ id: asset.id })
+          .get();
+        return updated ? "updated" : "missing";
+      } catch (error) {
+        if (!positionOnly) throw error;
+        rejectedEdit = new UnsavedAudioPosition(
+          "Couldn’t save your audio position.",
+          { cause: error }
+        );
+        throw rejectedEdit;
+      }
+    });
+  } catch (error) {
+    // Drizzle rethrows the callback error after ROLLBACK. A begin, commit or
+    // rollback failure, or a failed SQLite integrity check, is never optional.
+    if (rejectedEdit && error === rejectedEdit) {
+      const check = db.get<{ quick_check: string }>(sql`PRAGMA quick_check(1)`);
+      if (check?.quick_check !== "ok")
+        throw new Error("Audio database integrity check failed", {
+          cause: error,
+        });
+    }
+    throw error;
+  }
 }

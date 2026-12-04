@@ -62,6 +62,10 @@ import {
   markSyncBaselineEvent,
 } from "../diagnostics/sync-baseline";
 import { log } from "../logger";
+import {
+  createAudioSaveLifetime,
+  type RegisterAudioSave,
+} from "../media/audio-save-lifetime";
 import { supabase } from "../supabase/client";
 import {
   clearOldOutboxItems,
@@ -98,6 +102,11 @@ export interface AuthState {
   loading: Accessor<boolean>;
   /** Local SQLite database instance (null if not initialized) */
   localDb: Accessor<SqliteDatabase | null>;
+  registerAudioSave: RegisterAudioSave;
+  retryDetachedAudioSave: (
+    db: SqliteDatabase,
+    referenceId: string
+  ) => Promise<void>;
   /** Remote sync down completion version - increments when syncDown completes (triggers UI updates) */
   remoteSyncDownCompletionVersion: Accessor<number>;
   /** Initial sync completed (true after first successful sync down) */
@@ -505,6 +514,35 @@ const TTInner: ParentComponent = (props) => {
   let syncShutdown: Promise<void> | null = null;
   const retiringSyncServices = new Set<SyncService>();
   let needsSignOutCleanup = false;
+  const [handoffRetry, setHandoffRetry] = createSignal(0);
+  let signedOutDbClosed = false;
+  let audioLifetime: ReturnType<typeof createAudioSaveLifetime> | undefined;
+  const [handoff, setHandoff] = createSignal(false);
+  let publishedOwner: string | null = null;
+  let publishedForInjection = false;
+  let resetClearing: Promise<void> | null = null;
+  function publishDb(db: SqliteDatabase, owner: string, injected = false) {
+    audioLifetime?.invalidate();
+    audioLifetime = createAudioSaveLifetime(db, owner);
+    publishedOwner = owner;
+    publishedForInjection = injected;
+    setLocalDb(db);
+    setHandoff(false);
+  }
+  function exposedDb() {
+    const db = localDb();
+    const viewer = rhizome.user()?.id;
+    if (
+      handoff() ||
+      (viewer !== publishedOwner && !(publishedForInjection && !viewer))
+    )
+      return null;
+    return db;
+  }
+  const invalidateOwnership = () => {
+    lifecycleVersion += 1;
+    isInitializing = false;
+  };
   const captureLifetime = (userId: string) => {
     const version = lifecycleVersion;
     return () =>
@@ -512,16 +550,14 @@ const TTInner: ParentComponent = (props) => {
       version === lifecycleVersion &&
       rhizome.user()?.id === userId;
   };
-  const invalidateSync = () => {
-    lifecycleVersion += 1;
-    isInitializing = false;
+  const stopSync = () => {
     stopSyncWorker?.();
     stopSyncWorker = null;
     syncServiceInstance = null;
   };
   const drainSync = () => {
     const service = syncServiceInstance;
-    invalidateSync();
+    stopSync();
     if (service) retiringSyncServices.add(service);
     // Keep detached services until teardown succeeds, including across an
     // overlapping reset/sign-out or a retry after subscription cleanup fails.
@@ -537,7 +573,9 @@ const TTInner: ParentComponent = (props) => {
   };
   onCleanup(() => {
     disposed = true;
-    invalidateSync();
+    audioLifetime?.invalidate();
+    invalidateOwnership();
+    stopSync();
     autoPersistCleanup?.();
     autoPersistCleanup = null;
   });
@@ -564,7 +602,7 @@ const TTInner: ParentComponent = (props) => {
     isCurrent: () => boolean = () => true
   ) => {
     if (!isCurrent()) return;
-    const db = localDb();
+    const db = exposedDb();
     const currentUser = rhizome.user();
     const accessToken = rhizome.session()?.access_token;
 
@@ -1219,7 +1257,17 @@ const TTInner: ParentComponent = (props) => {
         });
       },
       pullOnly: isAnonymousUser,
-      requestOverridesProvider,
+      // The engine gets its session immediately before requesting overrides.
+      // Reject a retiring worker before it can send that account's outbox.
+      requestOverridesProvider: async () => {
+        const assertCurrent = () => {
+          if (!isCurrentStartup()) throw new Error("Sync owner changed.");
+        };
+        assertCurrent();
+        const overrides = await requestOverridesProvider();
+        assertCurrent();
+        return overrides;
+      },
       onSyncComplete: async (result: {
         success?: boolean;
         errors?: unknown[];
@@ -1504,6 +1552,7 @@ const TTInner: ParentComponent = (props) => {
       setUserIdInt(null);
     }
 
+    signedOutDbClosed = false;
     isInitializing = true;
     try {
       log.info(
@@ -1517,7 +1566,7 @@ const TTInner: ParentComponent = (props) => {
       );
       if (!db || !isCurrent()) return;
 
-      setLocalDb(db);
+      publishDb(db, anonymousUserId, !!testLifetime);
       if (autoPersistCleanup) {
         autoPersistCleanup();
         autoPersistCleanup = null;
@@ -1620,6 +1669,7 @@ const TTInner: ParentComponent = (props) => {
     if (isInitializing) return;
     if (localDb() && currentUserId && currentUserId === userId) return;
 
+    signedOutDbClosed = false;
     isInitializing = true;
     try {
       markSyncBaselineEvent("local-db:init:start", { userId });
@@ -1654,7 +1704,7 @@ const TTInner: ParentComponent = (props) => {
       if (!isCurrent()) return;
       markSyncBaselineEvent("local-db:old-outbox-cleared", { userId });
 
-      setLocalDb(db);
+      publishDb(db, userId);
       markSyncBaselineEvent("local-db:signal-set", { userId });
 
       ensureSyncRuntimeConfigured();
@@ -1691,28 +1741,41 @@ const TTInner: ParentComponent = (props) => {
 
   function cleanupOnSignOut(): Promise<void> {
     if (signOutCleanup) return signOutCleanup;
+    if (signedOutDbClosed && !isInitializing && !upgradeBlocked())
+      return Promise.resolve();
     needsSignOutCleanup = true;
     setUpgradeBlocked(null);
     catalogSelectionReconciledKey = null;
     reconcileRunCount = 0;
 
-    const drained = drainSync();
-    autoPersistCleanup?.();
-    autoPersistCleanup = null;
-    // Stop exposing this database while shutdown drains its outstanding work.
-    setLocalDb(null);
-    setUserIdInt(null);
-    setInitialSyncComplete(false);
-
-    signOutCleanup = (async () => {
-      // A timer stop alone cannot protect SQLite: a request may already be
-      // applying remote rows or persisting. Do not close if draining fails.
-      await drained;
-      await closeSqliteDb();
-      needsSignOutCleanup = false;
-    })().finally(() => {
-      signOutCleanup = null;
+    invalidateOwnership();
+    // Publish the shared operation before freezing the player or hiding the DB:
+    // either step can synchronously unmount the layout.
+    signOutCleanup = Promise.resolve()
+      .then(async () => {
+        await playerDrain;
+        await resetClearing;
+        const drained = drainSync();
+        autoPersistCleanup?.();
+        autoPersistCleanup = null;
+        setLocalDb(null);
+        setUserIdInt(null);
+        setInitialSyncComplete(false);
+        await drained;
+        await closeSqliteDb();
+        needsSignOutCleanup = false;
+        signedOutDbClosed = true;
+      })
+      .finally(() => {
+        signOutCleanup = null;
+      });
+    const playerDrain = audioLifetime?.drain(async () => {
+      // Prove the remaining DB (including other writes) is durable before
+      // releasing an isolated, rolled-back player position.
+      await persistDb();
+      toast.error("Couldn’t save your audio position.");
     });
+    setHandoff(true);
     return signOutCleanup;
   }
 
@@ -1720,12 +1783,19 @@ const TTInner: ParentComponent = (props) => {
   // React to auth state changes via rhizome's reactive user signal.
   // This replaces the TT-owned supabase.auth.onAuthStateChange listener.
   // ---------------------------------------------------------------------------
+  const userForHandoff = () => {
+    handoffRetry();
+    return rhizome.user();
+  };
   createEffect(
-    on(rhizome.user, async (currentUser, prevUser) => {
+    on(userForHandoff, async (currentUser, prevUser) => {
       // User signed in (null → User)
-      if (currentUser && !prevUser) {
-        if (needsSignOutCleanup) {
-          const isCurrent = captureLifetime(currentUser.id);
+      if (
+        currentUser &&
+        (currentUser.id !== prevUser?.id ||
+          (needsSignOutCleanup && !signOutCleanup))
+      ) {
+        if (needsSignOutCleanup || prevUser) {
           try {
             await cleanupOnSignOut();
           } catch (error) {
@@ -1735,11 +1805,12 @@ const TTInner: ParentComponent = (props) => {
             );
             return;
           }
-          if (!isCurrent()) return;
+          if (disposed || rhizome.user()?.id !== currentUser.id) return;
         }
         const pendingInjection = injectedTestInitialization;
         if (pendingInjection) {
-          invalidateSync();
+          invalidateOwnership();
+          stopSync();
           const isCurrent = captureLifetime(currentUser.id);
           // The runtime shares its pending initialization across users. Let it
           // settle before asking it to persist/close and switch databases.
@@ -1806,6 +1877,15 @@ const TTInner: ParentComponent = (props) => {
       emailDomain: email.includes("@") ? email.split("@").at(-1) : null,
     });
     const result = await supabase.auth.signInWithPassword({ email, password });
+    // Auth may retain the same user object when the musician retries signing in.
+    if (
+      !result.error &&
+      needsSignOutCleanup &&
+      !signOutCleanup &&
+      result.data.user?.id === rhizome.user()?.id
+    ) {
+      setHandoffRetry((retry) => retry + 1);
+    }
     markSyncBaselineEvent("auth:password-sign-in:done", {
       success: !result.error,
       error: result.error?.message ?? null,
@@ -1992,10 +2072,6 @@ const TTInner: ParentComponent = (props) => {
       throw error;
     }
     if (cleanupFailed) throw cleanupError;
-
-    setLocalDb(null);
-    setUserIdInt(null);
-    setInitialSyncComplete(false);
   };
 
   // ---------------------------------------------------------------------------
@@ -2106,7 +2182,8 @@ const TTInner: ParentComponent = (props) => {
     }
   };
 
-  const forceCleanLocalReset = async () => {
+  let resetOperation: Promise<void> | null = null;
+  const runCleanLocalReset = async () => {
     const currentUser = rhizome.user();
     if (!currentUser) {
       throw new Error("Cannot reset local database without an active session");
@@ -2117,9 +2194,13 @@ const TTInner: ParentComponent = (props) => {
       reconcileRunCount = 0;
 
       // Invalidate completion ownership before asynchronous teardown starts.
-      const drained = drainSync();
+      if (needsSignOutCleanup) throw new Error("Cannot reset during sign-out");
+      invalidateOwnership();
       const ownsReset = captureLifetime(currentUser.id);
-      await drained;
+      const playerDrain = audioLifetime?.drain();
+      setHandoff(true);
+      await playerDrain;
+      if (ownsReset()) await drainSync();
 
       if (!ownsReset()) {
         throw new Error(
@@ -2142,14 +2223,20 @@ const TTInner: ParentComponent = (props) => {
 
       // A blocked switch may leave the runtime pointing at the previous account.
       // Delete only the explicitly confirmed account, then reload the runtime.
-      if (upgradeBlocked()) {
-        await discardBlockedDatabase(currentUser.id);
-        if (ownsReset()) globalThis.location.reload();
+      const needsReload = !!upgradeBlocked();
+      resetClearing = needsReload
+        ? discardBlockedDatabase(currentUser.id)
+        : clearSqliteDb();
+      try {
+        await resetClearing;
+      } finally {
+        resetClearing = null;
+      }
+      if (!ownsReset()) return;
+      if (needsReload) {
+        globalThis.location.reload();
         return;
       }
-
-      await clearSqliteDb();
-      if (!ownsReset()) return;
 
       if (isUserAnonymous(currentUser)) {
         await initializeAnonymousDatabase(currentUser.id);
@@ -2164,6 +2251,13 @@ const TTInner: ParentComponent = (props) => {
       console.error("❌ [ForceCleanLocalReset] Local reset failed:", error);
       throw error;
     }
+  };
+
+  const forceCleanLocalReset = () => {
+    resetOperation ??= runCleanLocalReset().finally(() => {
+      resetOperation = null;
+    });
+    return resetOperation;
   };
 
   const syncPracticeScope = async () => {
@@ -2223,7 +2317,15 @@ const TTInner: ParentComponent = (props) => {
     isAnonymous: rhizome.isAnonymous,
     // TT-specific signals
     userIdInt,
-    localDb,
+    localDb: exposedDb,
+    retryDetachedAudioSave: async (db, referenceId) => {
+      if (db === exposedDb()) await audioLifetime?.retryDetached(referenceId);
+    },
+    registerAudioSave: (db, owner, referenceId, freeze) => {
+      if (disposed || exposedDb() !== db || rhizome.user()?.id !== owner)
+        return null;
+      return audioLifetime?.register(db, owner, referenceId, freeze) ?? null;
+    },
     remoteSyncDownCompletionVersion,
     initialSyncComplete,
     catalogSyncPending,

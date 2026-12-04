@@ -2,12 +2,13 @@ import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
 import { BrowserSqliteMigrationBlockedError } from "oosync/runtime/browser-sqlite";
 import { createSignal, type ParentProps, useContext } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { UnsavedAudioPosition } from "@/lib/media/audio-save-lifetime";
 import {
   type AuthState,
   TTAuthContext,
   TTAuthProvider,
 } from "../../../src/lib/auth/TTAuthProvider";
-import { expectConsole } from "../../helpers/expected-console";
+import { diagnostics, expectConsole } from "../../helpers/expected-console";
 
 type TestUser = {
   id: string;
@@ -26,6 +27,7 @@ type WorkerConfig = {
   requestOverridesProvider: () => Promise<unknown>;
 };
 const mocks = vi.hoisted(() => ({
+  toastError: vi.fn(),
   auth: {
     user: (): TestUser | null => null,
     session: () => null,
@@ -54,6 +56,7 @@ const mocks = vi.hoisted(() => ({
   down: vi.fn(),
   up: vi.fn(),
 }));
+vi.mock("solid-sonner", () => ({ toast: { error: mocks.toastError } }));
 vi.mock("../../../src/lib/db/discard-blocked-database", () => ({
   discardBlockedDatabase: mocks.discardBlocked,
 }));
@@ -104,10 +107,12 @@ vi.mock("../../../src/lib/db/queries/genres", () => ({
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 const user: TestUser = {
   id: "owner-a",
@@ -195,6 +200,226 @@ afterEach(() => {
 });
 
 describe("provider sync completion lifetime", () => {
+  it("drains a player already unmounted when the session changes and refuses stale writes", async () => {
+    mount();
+    await started();
+    const oldDb = state.localDb()!;
+    const disk = deferred<void>();
+    const freeze = vi.fn(() => () => disk.promise);
+    const registration = state.registerAudioSave(
+      oldDb,
+      user.id,
+      "track",
+      freeze
+    )!;
+    const retiringWorker = workerConfig;
+    const saved = registration.finish(); // MainLayout disposes before the auth effect.
+    setUser(null);
+    setUser({ ...user, id: "second" });
+    expect(state.localDb()).toBeNull();
+    expect(
+      state.registerAudioSave(oldDb, "second", "track", freeze)
+    ).toBeNull();
+    expect(registration.canWrite()).toBe(true);
+    await expect(retiringWorker.requestOverridesProvider()).rejects.toThrow(
+      "Sync owner changed"
+    );
+    expect(mocks.destroy).not.toHaveBeenCalled();
+    expect(mocks.initialize).toHaveBeenCalledOnce();
+    disk.resolve();
+    await saved;
+    await waitFor(() => expect(mocks.initialize).toHaveBeenCalledTimes(2));
+    expect(freeze).toHaveBeenCalledOnce();
+    expect(registration.canWrite()).toBe(false);
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("captures once before overlapping explicit and reactive logout and shares the save", async () => {
+    mount();
+    await started();
+    const disk = deferred<void>();
+    const freeze = vi.fn(() => () => disk.promise);
+    const registration = state.registerAudioSave(
+      state.localDb()!,
+      user.id,
+      "track",
+      freeze
+    )!;
+    const logout = state.signOut();
+    expect(freeze).toHaveBeenCalledOnce();
+    setUser(null);
+    const unmount = registration.finish();
+    expect(mocks.stop).not.toHaveBeenCalled();
+    disk.resolve();
+    await Promise.all([logout, unmount]);
+    expect(mocks.close).toHaveBeenCalledOnce();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
+    expect(freeze).toHaveBeenCalledOnce();
+  });
+
+  it("reports a rolled-back position once and permits a direct account switch", async () => {
+    mount();
+    await started();
+    const oldDb = state.localDb()!;
+    const checkpoint = vi.fn(async () => {
+      throw new UnsavedAudioPosition("position lost");
+    });
+    state.registerAudioSave(oldDb, user.id, "track", () => checkpoint);
+    setUser({ ...user, id: "second" });
+    await waitFor(() => expect(mocks.initialize).toHaveBeenCalledTimes(2));
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+      "Couldn’t save your audio position."
+    );
+    expect(mocks.close).toHaveBeenCalledOnce();
+    expect(mocks.persist).toHaveBeenCalled();
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(
+      state.registerAudioSave(oldDb, user.id, "track", () => checkpoint)
+    ).toBeNull();
+  });
+
+  it("keeps a failed durability check for retry before opening the next account", async () => {
+    mount();
+    await started();
+    const checkpoint = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("snapshot unavailable"))
+      .mockResolvedValue(undefined);
+    const freeze = vi.fn(() => checkpoint);
+    state.registerAudioSave(state.localDb()!, user.id, "track", freeze);
+    await expect(state.signOut()).rejects.toThrow("snapshot unavailable");
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    setUser({ ...user, id: "second" });
+    await waitFor(() => expect(mocks.initialize).toHaveBeenCalledTimes(2));
+    expect(checkpoint).toHaveBeenCalledTimes(2);
+    expect(freeze).toHaveBeenCalledOnce();
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("retries a failed direct handoff on a renewed sign-in for the same account", async () => {
+    mount();
+    await started();
+    const save = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("disk unavailable"))
+      .mockResolvedValue(undefined);
+    state.registerAudioSave(state.localDb()!, user.id, "track", () => save);
+    expectConsole(
+      "error",
+      "[TTAuthProvider] Previous database shutdown failed:",
+      expect.objectContaining({ message: "disk unavailable" })
+    );
+    const second = { ...user, id: "second" };
+    setUser(second);
+    await waitFor(() =>
+      expect(diagnostics.actual).toContainEqual(
+        expect.objectContaining({
+          args: [
+            "[TTAuthProvider] Previous database shutdown failed:",
+            expect.objectContaining({ message: "disk unavailable" }),
+          ],
+        })
+      )
+    );
+    expect(state.localDb()).toBeNull();
+    setUser({ ...second });
+    await waitFor(() => expect(mocks.initialize).toHaveBeenCalledTimes(2));
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries the detached recording before a fresh read of the same reference", async () => {
+    mount();
+    await started();
+    const db = state.localDb()!;
+    const save = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("disk unavailable"))
+      .mockResolvedValue(undefined);
+    const freeze = vi.fn(() => save);
+    const registration = state.registerAudioSave(db, user.id, "track", freeze)!;
+    await expect(registration.finish()).rejects.toThrow("disk unavailable");
+    await state.retryDetachedAudioSave(db, "other");
+    expect(save).toHaveBeenCalledOnce();
+    await state.retryDetachedAudioSave(db, "track");
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(freeze).toHaveBeenCalledOnce();
+    expect(registration.canWrite()).toBe(false);
+  });
+
+  it("keeps SQLite open for retry if the remaining database cannot be persisted after a position loss", async () => {
+    mount();
+    await started();
+    state.registerAudioSave(
+      state.localDb()!,
+      user.id,
+      "track",
+      () => async () => {
+        throw new UnsavedAudioPosition("position lost");
+      }
+    );
+    mocks.persist.mockRejectedValueOnce(new Error("disk unavailable"));
+    await expect(state.signOut()).rejects.toThrow("disk unavailable");
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(mocks.close).not.toHaveBeenCalled();
+    expect(mocks.auth.signOut).toHaveBeenCalledOnce();
+    await state.signOut();
+    expect(mocks.toastError).toHaveBeenCalledOnce();
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("allows a clean position loss during account switch while reset is waiting for the same save", async () => {
+    mount();
+    await started();
+    const disk = deferred<void>();
+    const save = vi.fn(() => disk.promise);
+    state.registerAudioSave(state.localDb()!, user.id, "track", () => save);
+    const failure = new UnsavedAudioPosition("position lost");
+    expectConsole(
+      "error",
+      "❌ [ForceCleanLocalReset] Local reset failed:",
+      failure
+    );
+    const reset = expect(state.forceCleanLocalReset()).rejects.toBe(failure);
+    setUser({ ...user, id: "second" });
+    disk.reject(failure);
+    await reset;
+    await waitFor(() => expect(mocks.initialize).toHaveBeenCalledTimes(2));
+    expect(save).toHaveBeenCalledOnce();
+    expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(
+      "Couldn’t save your audio position."
+    );
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
+  it("shares the frozen snapshot between reset and a superseding logout", async () => {
+    mount();
+    await started();
+    const disk = deferred<void>();
+    const save = vi.fn(() => disk.promise);
+    state.registerAudioSave(state.localDb()!, user.id, "track", () => save);
+    expectConsole(
+      "error",
+      "❌ [ForceCleanLocalReset] Local reset failed:",
+      expect.objectContaining({
+        message: "Local reset did not run because the active session changed",
+      })
+    );
+    const reset = expect(state.forceCleanLocalReset()).rejects.toThrow(
+      "active session changed"
+    );
+    const logout = state.signOut();
+    expect(save).toHaveBeenCalledOnce();
+    expect(mocks.destroy).not.toHaveBeenCalled();
+    expect(mocks.clear).not.toHaveBeenCalled();
+    disk.resolve();
+    await Promise.all([reset, logout]);
+    expect(mocks.clear).not.toHaveBeenCalled();
+    expect(mocks.close).toHaveBeenCalledOnce();
+  });
+
   it("drains sync before closing SQLite and revoking credentials", async () => {
     mount();
     await started();

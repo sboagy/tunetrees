@@ -10,6 +10,7 @@
 import type { AuthError, Session, User } from "@supabase/supabase-js";
 import { type Accessor, useContext } from "solid-js";
 import type { SqliteDatabase } from "../db/client-sqlite";
+import type { RegisterAudioSave } from "../media/audio-save-lifetime";
 import { TTAuthContext } from "./TTAuthProvider";
 
 export { TTAuthProvider as AuthProvider } from "./TTAuthProvider";
@@ -31,6 +32,11 @@ interface AuthState {
 
   /** Local SQLite database instance (null if not initialized) */
   localDb: Accessor<SqliteDatabase | null>;
+  registerAudioSave: RegisterAudioSave;
+  retryDetachedAudioSave: (
+    db: SqliteDatabase,
+    referenceId: string
+  ) => Promise<void>;
 
   /** Remote sync down completion version - increments when syncDown completes (triggers UI updates) */
   remoteSyncDownCompletionVersion: Accessor<number>;

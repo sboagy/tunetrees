@@ -207,6 +207,18 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     const startFlag = ttPage.audioPlayerStartSlider;
     await expect(startFlag).toBeVisible({ timeout: 10000 });
     await expect(stop).toBeDisabled();
+    expect(
+      await page.evaluate(
+        () =>
+          !document.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "/",
+              cancelable: true,
+              bubbles: true,
+            })
+          )
+      )
+    ).toBe(true);
     await ttPage.audioPlayerPlayToggle.click();
     await expect(cursor).not.toHaveText(chosenTime);
     await stop.click();
@@ -287,6 +299,18 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     await expect(ttPage.audioPlayerTempoSlider).toHaveValue("1.25");
 
     await ttPage.closeAudioPlayer();
+    await expect(audioReference).toBeFocused();
+    expect(
+      await page.evaluate(() =>
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", {
+            key: "/",
+            cancelable: true,
+            bubbles: true,
+          })
+        )
+      )
+    ).toBe(true);
     await page.waitForTimeout(500);
 
     const persistedRegionsJson = await readPersistedAudioState(
@@ -467,6 +491,19 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       await expect(ui.audioPlayerCurrentTime).toHaveText("0:04");
       await ui.audioPlayerPlayToggle.click();
       await expect(ui.audioPlayerCurrentTime).toHaveText("0:05");
+      // Exercise the pagehide checkpoint without terminating the test page.
+      // The SQLite write is asynchronous and playback continues while it settles.
+      await peer.evaluate(() =>
+        window.dispatchEvent(new PageTransitionEvent("pagehide"))
+      );
+      await expect
+        .poll(async () => {
+          const json = await readPersistedAudioState(peer, referenceId!);
+          return JSON.parse(json ?? "{}").positions?.playhead;
+        })
+        .toBeGreaterThanOrEqual(5);
+      await expect(ui.audioPlayerPlayToggle).toHaveText("Pause (,)");
+
       await peer.getByTestId("audio-player-restart-button").click();
       await expect(ui.audioPlayerCurrentTime).toHaveText("0:02");
       await ui.audioPlayerStop.click();

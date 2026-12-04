@@ -35,6 +35,12 @@ import {
   readAudioPositions,
   type StoredAudioRegion,
 } from "@/lib/media/audio-player-state";
+import {
+  isRemovedAudioRecording,
+  type RegisterAudioSave,
+  RemovedAudioRecording,
+  UnsavedAudioPosition,
+} from "@/lib/media/audio-save-lifetime";
 import { getMediaVaultBlob } from "@/lib/media/media-vault";
 import type { AudioPlayerTrack } from "./AudioPlayerContext";
 import { createAudioTransport } from "./audio-transport";
@@ -367,7 +373,9 @@ function parseStoredAudioState(
 
 const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   const initialStoredState = parseStoredAudioState(props.track.regionsJson);
-  const { session, localDb, user } = useAuth();
+  const { session, localDb, registerAudioSave } = useAuth();
+  let registration: ReturnType<RegisterAudioSave> = null;
+  const [frozen, setFrozen] = createSignal(false);
   const db = localDb();
   const { listenerId, assetId, referenceId } = props.track;
   const target =
@@ -666,9 +674,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   }
 
   const schedulePersist = () => {
-    if (!db || !target || targetRemoved) return;
+    if (!registration || frozen()) return;
     ++editRevision;
     hasPendingStateChanges = true;
+    if (targetRemoved) return;
 
     if (persistTimer) {
       globalThis.clearTimeout(persistTimer);
@@ -677,7 +686,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     persistTimer = globalThis.setTimeout(async () => {
       persistTimer = undefined;
       try {
-        await persistCurrentState();
+        await captureSave()();
       } catch (error) {
         console.error("Failed to persist audio player state:", error);
         toast.error("Could not save audio player state.");
@@ -685,57 +694,99 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     }, 300);
   };
 
-  const persistCurrentState = async () => {
-    if (!db || !target || targetRemoved) return;
+  const captureSave = (): (() => Promise<void>) => {
+    if (!db || !target || !hasPendingStateChanges) return async () => {};
     const next = buildStoredAudioPlayerState(regions());
     const revision = editRevision;
     const seconds = audioElement?.duration;
     const length =
       typeof seconds === "number" && Number.isFinite(seconds) ? seconds : null;
-    await queueAudioSave(db, referenceId, async () => {
-      if (targetRemoved) return;
-      if (localDb() !== db || user()?.id !== listenerId)
-        throw new Error("Audio recording owner changed.");
-      if (revision > appliedRevision) {
-        const result = updateAudioAssetState(
-          db,
-          target,
-          (json) => mergeAudioState(json, accepted, next),
-          length
-        );
-        if (result === "missing") {
-          targetRemoved = true;
-          hasPendingStateChanges = false;
-          throw new Error("The saved audio recording has been removed.");
+    return () =>
+      queueAudioSave(db, referenceId, async () => {
+        if (!registration?.canWrite())
+          throw new Error("Audio recording owner changed.");
+        if (revision > appliedRevision) {
+          const positionOnly =
+            JSON.stringify(accepted.regions) === JSON.stringify(next.regions) &&
+            JSON.stringify(accepted.settings) === JSON.stringify(next.settings);
+          const result = updateAudioAssetState(
+            db,
+            target,
+            (json) => mergeAudioState(json, accepted, next),
+            length,
+            positionOnly && !needsDurability
+          );
+          if (result === "missing") {
+            targetRemoved = true;
+            if (needsDurability) {
+              await persistDb();
+              needsDurability = false;
+            }
+            const missing = new RemovedAudioRecording(
+              "The saved audio recording has been removed."
+            );
+            throw positionOnly
+              ? new UnsavedAudioPosition(missing.message, { cause: missing })
+              : missing;
+          }
+          accepted = next;
+          if (result === "updated") needsDurability = true;
+          appliedRevision = revision;
         }
-        accepted = next;
-        if (result === "updated") needsDurability = true;
-        appliedRevision = revision;
-      }
-      if (needsDurability) {
-        await persistDb();
-        needsDurability = false;
-      }
-      if (editRevision === revision) hasPendingStateChanges = false;
-    });
+        if (needsDurability) {
+          await persistDb();
+          needsDurability = false;
+        }
+        if (editRevision === revision) hasPendingStateChanges = false;
+      });
   };
 
+  const cancelPersistTimer = () => {
+    globalThis.clearTimeout(persistTimer);
+    persistTimer = undefined;
+  };
+
+  function freezePlayer() {
+    if (isPlaying()) transport.pause();
+    cancelPersistTimer();
+    setFrozen(true);
+    transport.dispose();
+    return captureSave();
+  }
+
+  function backgroundCheckpoint() {
+    if (frozen() || !registration || !isReady()) return;
+    if (isPlaying() && waveSurfer) recordPosition(waveSurfer.getCurrentTime());
+    cancelPersistTimer();
+    void captureSave()().catch((error) => {
+      if (!frozen())
+        console.error("Failed to checkpoint audio player state:", error);
+    });
+  }
+
+  function visibilityChanged() {
+    if (document.visibilityState === "hidden") backgroundCheckpoint();
+  }
+
   const flushPendingPersist = async (showToastOnError: boolean) => {
-    if (persistTimer) {
-      globalThis.clearTimeout(persistTimer);
-      persistTimer = undefined;
-    }
+    cancelPersistTimer();
 
     if (!hasPendingStateChanges) {
       return;
     }
 
     try {
-      await persistCurrentState();
+      await captureSave()();
     } catch (error) {
       console.error("Failed to persist audio player state on close:", error);
       if (showToastOnError) {
-        toast.error("Could not save audio player state.");
+        if (isRemovedAudioRecording(error)) {
+          // The recording is gone. Allow another Close after reporting the loss.
+          hasPendingStateChanges = false;
+          toast.error("The saved audio recording has been removed.");
+        } else {
+          toast.error("Could not save audio player state.");
+        }
       }
       throw error;
     }
@@ -1001,6 +1052,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const handleAnnotationHotkeys = (event: KeyboardEvent) => {
+    if (frozen()) return;
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -1067,6 +1119,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const handleTransportHotkeys = (event: KeyboardEvent) => {
+    if (frozen()) return;
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -1096,10 +1149,23 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const shouldAbortMediaInitialization = () =>
-    isDisposing || !waveformContainerRef;
+    isDisposing || frozen() || !waveformContainerRef;
 
   onMount(() => {
+    if (db && target)
+      registration = registerAudioSave(
+        db,
+        target.listenerId,
+        referenceId,
+        freezePlayer
+      );
+    document.addEventListener("visibilitychange", visibilityChanged);
+    window.addEventListener("pagehide", backgroundCheckpoint);
     props.onPersistRequestChange?.(async () => {
+      if (frozen()) {
+        await registration?.finish();
+        return;
+      }
       do {
         if (isPlaying()) transport.pause();
         await flushPendingPersist(true);
@@ -1189,6 +1255,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       waveSurfer.setPlaybackRate(playbackRate(), true);
 
       waveSurfer.on("ready", () => {
+        if (shouldAbortMediaInitialization()) return;
         setIsReady(true);
         installMediaControls();
         setDuration(
@@ -1355,16 +1422,21 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       for (const action of mediaActions)
         navigator.mediaSession.setActionHandler(action, null);
     }
-    if (isPlaying()) transport.pause();
-    transport.dispose();
+    document.removeEventListener("visibilitychange", visibilityChanged);
+    window.removeEventListener("pagehide", backgroundCheckpoint);
+    if (registration) {
+      // Capture before destroy. Auth retains this snapshot and any failed save
+      // for a teardown retry even if the layout unmounts first.
+      void registration.finish().catch(() => {});
+    } else {
+      transport.dispose();
+    }
     audioElement?.pause();
     props.onPersistRequestChange?.(null);
 
     document.removeEventListener("keydown", handleAnnotationHotkeys);
     document.removeEventListener("keydown", handleTransportHotkeys);
     document.removeEventListener("pointerup", handlePointerUp);
-
-    void flushPendingPersist(false).catch(() => undefined);
 
     waveSurfer?.destroy();
     waveSurfer = null;
@@ -1382,7 +1454,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
   return (
     <div
-      class="flex h-full min-h-0 flex-col gap-4"
+      class="flex min-w-0 flex-col gap-4"
+      inert={frozen()}
       data-testid="audio-player-panel"
     >
       <div class="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/50">
@@ -1473,9 +1546,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
             </span>
           </Show>
 
-          <label class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+          <label class="flex min-w-0 max-w-full items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
             Tempo{" "}
             <input
+              class="min-w-0"
               type="range"
               min="0.5"
               max="1.5"
@@ -1495,9 +1569,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
             </span>
           </label>
 
-          <label class="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+          <label class="flex min-w-0 max-w-full items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
             Zoom{" "}
             <input
+              class="min-w-0"
               type="range"
               min="0"
               max={String(MAX_ZOOM_LEVEL)}

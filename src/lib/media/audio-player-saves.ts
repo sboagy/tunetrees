@@ -3,10 +3,6 @@ import type { SqliteDatabase } from "@/lib/db/client-sqlite";
 // Multiple mounts of the same reference share ordering until local durability.
 const pending = new WeakMap<SqliteDatabase, Map<string, Promise<void>>>();
 
-export function drainAudioSave(db: SqliteDatabase, referenceId: string) {
-  return pending.get(db)?.get(referenceId);
-}
-
 export function queueAudioSave(
   db: SqliteDatabase,
   referenceId: string,

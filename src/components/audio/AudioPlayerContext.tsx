@@ -19,7 +19,7 @@ export interface AudioPlayerTrack {
 
 interface AudioPlayerContextValue {
   currentTrack: () => AudioPlayerTrack | null;
-  openTrack: (track: AudioPlayerTrack) => void;
+  openTrack: (track: AudioPlayerTrack, invoker?: HTMLElement) => void;
   closeTrack: () => void;
   prepareTrackChange: () => Promise<void>;
   setPlayerSave: (
@@ -35,10 +35,12 @@ export const AudioPlayerProvider: ParentComponent = (props) => {
     null
   );
 
+  let returnFocus: HTMLElement | null = null;
   let saveBeforeChange: (() => Promise<void>) | null = null;
   const value: AudioPlayerContextValue = {
     currentTrack,
-    openTrack: (track) => {
+    openTrack: (track, invoker) => {
+      returnFocus = invoker ?? null;
       saveBeforeChange = null;
       setCurrentTrack(track);
     },
@@ -51,6 +53,13 @@ export const AudioPlayerProvider: ParentComponent = (props) => {
     closeTrack: () => {
       saveBeforeChange = null;
       setCurrentTrack(null);
+      const origin = returnFocus;
+      returnFocus = null;
+      if (origin)
+        (origin.isConnected
+          ? origin
+          : document.getElementById(origin.id)
+        )?.focus({ preventScroll: true });
     },
   };
 
