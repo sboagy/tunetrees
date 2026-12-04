@@ -12,8 +12,8 @@ import { useAudioPlayer } from "./AudioPlayerContext";
 const WaveformAudioPlayer = lazy(() => import("./WaveformAudioPlayer"));
 
 export const AudioPlayerOverlay: Component = () => {
-  const { currentTrack, closeTrack } = useAudioPlayer();
-  let persistBeforeClose: (() => Promise<void>) | null = null;
+  const { currentTrack, closeTrack, prepareTrackChange, setPlayerSave } =
+    useAudioPlayer();
   let isClosing = false;
 
   const handleClose = async () => {
@@ -22,10 +22,11 @@ export const AudioPlayerOverlay: Component = () => {
     }
 
     isClosing = true;
+    const closingTrack = currentTrack();
 
     try {
-      await persistBeforeClose?.();
-      closeTrack();
+      await prepareTrackChange();
+      if (currentTrack() === closingTrack) closeTrack();
     } catch {
       return;
     } finally {
@@ -116,7 +117,7 @@ export const AudioPlayerOverlay: Component = () => {
                 <WaveformAudioPlayer
                   track={track}
                   onPersistRequestChange={(handler) => {
-                    persistBeforeClose = handler;
+                    setPlayerSave(track, handler);
                   }}
                 />
               </Suspense>

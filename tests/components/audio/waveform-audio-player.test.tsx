@@ -6,6 +6,8 @@ import {
   waitFor,
 } from "@solidjs/testing-library";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { persistDb } from "@/lib/db/client-sqlite";
+import type { AudioPlayerTrack } from "../../../src/components/audio/AudioPlayerContext";
 import WaveformAudioPlayer from "../../../src/components/audio/WaveformAudioPlayer";
 import { expectConsole } from "../../helpers/expected-console";
 
@@ -30,7 +32,7 @@ const {
   createObjectUrlMock,
   waveSurferInstance,
   regionsPluginInstance,
-  updateMediaAssetByReferenceId,
+  updateAudioAssetState,
   toastError,
 } = vi.hoisted(() => {
   const waveHandlers = new Map<string, Array<(...args: unknown[]) => void>>();
@@ -66,7 +68,19 @@ const {
   const audioPauseMock = vi.fn();
   const audioLoadMock = vi.fn();
   const audioRemoveAttributeMock = vi.fn();
-  const updateMediaAssetByReferenceId = vi.fn(async () => undefined);
+  const updateAudioAssetState = vi.fn(
+    (
+      _db: unknown,
+      target: { referenceId: string },
+      merge: (json: string | null) => string | null
+    ) => {
+      const previous = savedRows.get(target.referenceId) ?? null;
+      const result = merge(previous);
+      if (result === previous) return "unchanged";
+      savedRows.set(target.referenceId, result);
+      return "updated";
+    }
+  );
   const toastError = vi.fn();
   const getMediaVaultBlob = vi.fn<() => Promise<Blob | null>>(async () => null);
   const createObjectUrlMock = vi.fn(() => "blob:pinned-audio");
@@ -137,7 +151,7 @@ const {
     getMediaVaultBlob.mockResolvedValue(null);
     createObjectUrlMock.mockClear();
     revokeObjectUrlMock.mockClear();
-    updateMediaAssetByReferenceId.mockClear();
+    updateAudioAssetState.mockClear();
     toastError.mockClear();
     regionsPluginInstance.addRegion.mockClear();
     regionsPluginInstance.getRegions.mockClear();
@@ -170,7 +184,7 @@ const {
     createObjectUrlMock,
     waveSurferInstance,
     regionsPluginInstance,
-    updateMediaAssetByReferenceId,
+    updateAudioAssetState,
     toastError,
   };
 });
@@ -181,19 +195,23 @@ vi.mock("solid-sonner", () => ({
   },
 }));
 
+const savedRows = new Map<string, string | null>();
+const testDb = {};
+
 vi.mock("@/lib/auth/AuthContext", () => ({
   useAuth: () => ({
     session: () => ({ access_token: "test-token" }),
-    localDb: () => ({ kind: "mock-db" }),
+    localDb: () => testDb,
+    user: () => ({ id: "listener" }),
   }),
 }));
 
 vi.mock("@/lib/db/client-sqlite", () => ({
-  getDb: () => ({ kind: "fallback-db" }),
+  persistDb: vi.fn(async () => {}),
 }));
 
 vi.mock("@/lib/db/queries/media-assets", () => ({
-  updateMediaAssetByReferenceId,
+  updateAudioAssetState,
 }));
 
 vi.mock("@/lib/media/media-vault", () => ({
@@ -242,35 +260,26 @@ const originalRevokeObjectURL = URL.revokeObjectURL;
 const promptMock =
   vi.fn<(message?: string, defaultValue?: string) => string | null>();
 
-function getLastPersistCall(): {
-  referenceId: string;
-  payload: { regionsJson: string; durationSeconds?: number | null };
-} {
-  const call = updateMediaAssetByReferenceId.mock.calls.at(-1);
-  expect(call).toBeDefined();
+function UploadedAudioPlayer(props: { track: AudioPlayerTrack }) {
+  const track = props.track;
+  savedRows.set(track.referenceId, track.regionsJson ?? null);
+  return (
+    <WaveformAudioPlayer
+      track={{
+        ...track,
+        listenerId: "listener",
+        assetId: `asset-${track.referenceId}`,
+      }}
+    />
+  );
+}
 
-  if (!call || call.length < 3) {
-    throw new Error("Expected a persisted media asset update");
-  }
-
-  const referenceId = call.at(1);
-  const payload = call.at(2);
-  if (typeof referenceId !== "string") {
-    throw new TypeError(
-      "Expected persisted media asset call to include a reference id"
-    );
-  }
-
-  if (!payload || typeof payload !== "object" || !("regionsJson" in payload)) {
-    throw new Error(
-      "Expected persisted media asset call to include regionsJson"
-    );
-  }
-
-  return {
-    referenceId,
-    payload: payload,
-  };
+function getLastPersistCall() {
+  const target = updateAudioAssetState.mock.lastCall?.[1];
+  if (!target) throw new Error("Expected a saved recording");
+  const regionsJson = savedRows.get(target.referenceId);
+  if (!regionsJson) throw new Error("Expected saved recording state");
+  return { referenceId: target.referenceId, payload: { regionsJson } };
 }
 
 async function emitReadyAfterInit() {
@@ -288,6 +297,7 @@ async function emitReadyAfterInit() {
 describe("WaveformAudioPlayer persistence", () => {
   beforeEach(() => {
     resetMocks();
+    savedRows.clear();
     Object.defineProperty(globalThis, "Audio", {
       configurable: true,
       writable: true,
@@ -336,13 +346,100 @@ describe("WaveformAudioPlayer persistence", () => {
     });
   });
 
+  it("restores a silent earlier Resume with an unplayable chosen start", async () => {
+    const view = render(() => (
+      <UploadedAudioPlayer
+        track={{
+          referenceId: "ref-end",
+          referenceTitle: "At end",
+          url: "/test.wav",
+          regionsJson: JSON.stringify({
+            version: 2,
+            positions: { chosenStart: 240, playhead: 35 },
+          }),
+        }}
+      />
+    ));
+    await emitReadyAfterInit();
+    expect(
+      screen.getByTestId("audio-player-play-toggle").textContent
+    ).toContain("Resume");
+    expect(
+      screen.getByTestId("audio-player-restart-button").hasAttribute("disabled")
+    ).toBe(true);
+    expect(
+      screen.getByTestId("audio-player-stop-button").hasAttribute("disabled")
+    ).toBe(false);
+    expect(waveSurferInstance.setTime).toHaveBeenLastCalledWith(35);
+    expect(waveSurferInstance.play).not.toHaveBeenCalled();
+    view.unmount();
+    expect(updateAudioAssetState).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed disk save without replaying its SQLite edit after a sync pull", async () => {
+    let flush: (() => Promise<void>) | null = null;
+    const view = render(() => (
+      <WaveformAudioPlayer
+        track={{
+          referenceId: "ref-retry",
+          referenceTitle: "Retry",
+          url: "/retry.wav",
+          assetId: "asset",
+          listenerId: "listener",
+        }}
+        onPersistRequestChange={(handler) => {
+          flush = handler;
+        }}
+      />
+    ));
+    await emitReadyAfterInit();
+    emitWaveEvent("interaction", 17);
+    const save = () => {
+      if (!flush) throw new Error("Missing save");
+      return flush();
+    };
+    const error = new Error("disk full");
+    expectConsole(
+      "error",
+      "Failed to persist audio player state on close:",
+      error
+    );
+    vi.mocked(persistDb).mockRejectedValueOnce(error);
+    await expect(save()).rejects.toThrow("disk full");
+    const synced = JSON.stringify({
+      version: 2,
+      positions: { chosenStart: 20, playhead: 23 },
+    });
+    savedRows.set("ref-retry", synced);
+    await save();
+    expect(updateAudioAssetState).toHaveBeenCalledTimes(1);
+    expect(savedRows.get("ref-retry")).toBe(synced);
+    view.unmount();
+  });
+
+  it("keeps a URL-only reference session-only after choosing a start", async () => {
+    const view = render(() => (
+      <WaveformAudioPlayer
+        track={{
+          referenceId: "link",
+          referenceTitle: "Link",
+          url: "/test.wav",
+        }}
+      />
+    ));
+    await emitReadyAfterInit();
+    emitWaveEvent("interaction", 35);
+    view.unmount();
+    expect(updateAudioAssetState).not.toHaveBeenCalled();
+  });
+
   it("loads pinned audio from the media vault before falling back to the network URL", async () => {
     getMediaVaultBlob.mockResolvedValue(
       new Blob(["audio-bytes"], { type: "audio/mpeg" })
     );
 
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-1",
           referenceTitle: "Chief O'Neill's Favorite",
@@ -377,7 +474,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("releases network media when closed before decoding completes", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-loading",
           referenceTitle: "Loading Audio",
@@ -407,7 +504,7 @@ describe("WaveformAudioPlayer persistence", () => {
     );
 
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-late-vault",
           referenceTitle: "Late Vault Lookup",
@@ -441,7 +538,7 @@ describe("WaveformAudioPlayer persistence", () => {
     getMediaVaultBlob.mockRejectedValue(new Error("vault blocked"));
 
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-network-fallback",
           referenceTitle: "Network Fallback",
@@ -461,9 +558,34 @@ describe("WaveformAudioPlayer persistence", () => {
     });
   });
 
+  it("saves tempo and zoom edited before waveform readiness", async () => {
+    const view = render(() => (
+      <UploadedAudioPlayer
+        track={{
+          referenceId: "loading",
+          referenceTitle: "Loading",
+          url: "/test.wav",
+        }}
+      />
+    ));
+    fireEvent.input(screen.getByTestId("audio-player-tempo-slider"), {
+      target: { value: "0.75" },
+    });
+    fireEvent.input(screen.getByTestId("audio-player-zoom-slider"), {
+      target: { value: "80" },
+    });
+    await emitReadyAfterInit();
+    view.unmount();
+    await waitFor(() => {
+      expect(
+        JSON.parse(savedRows.get("loading") ?? "{}").settings
+      ).toMatchObject({ playbackRate: 0.75, zoomLevel: 80 });
+    });
+  });
+
   it("flushes pending annotation and setting changes when the player closes", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-1",
           referenceTitle: "Chief O'Neill's Favorite",
@@ -487,7 +609,7 @@ describe("WaveformAudioPlayer persistence", () => {
     view.unmount();
 
     await waitFor(() => {
-      expect(updateMediaAssetByReferenceId).toHaveBeenCalled();
+      expect(updateAudioAssetState).toHaveBeenCalled();
     });
 
     const { referenceId, payload } = getLastPersistCall();
@@ -519,7 +641,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("stops audio playback when the player closes", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-stop",
           referenceTitle: "Stop Audio",
@@ -541,7 +663,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("disables looping until a loop region is selected", async () => {
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-loop",
           referenceTitle: "Loop Toggle",
@@ -571,7 +693,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("resumes a paused loop and stops it without restarting", async () => {
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-loop-transport",
           referenceTitle: "Loop Transport",
@@ -605,7 +727,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("restores saved settings and annotations from persisted state", async () => {
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-2",
           referenceTitle: "Saved Audio",
@@ -655,7 +777,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("renders saved marks and regions sorted by time occurrence", async () => {
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-sorted",
           referenceTitle: "Sorted Regions",
@@ -702,7 +824,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("updates point annotation kinds from the list control and persists them", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-type",
           referenceTitle: "Type Change",
@@ -727,7 +849,7 @@ describe("WaveformAudioPlayer persistence", () => {
     view.unmount();
 
     await waitFor(() => {
-      expect(updateMediaAssetByReferenceId).toHaveBeenCalled();
+      expect(updateAudioAssetState).toHaveBeenCalled();
     });
 
     const { payload } = getLastPersistCall();
@@ -742,7 +864,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("renames saved marks from the list action and persists the new label", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-rename",
           referenceTitle: "Rename Mark",
@@ -773,7 +895,7 @@ describe("WaveformAudioPlayer persistence", () => {
     view.unmount();
 
     await waitFor(() => {
-      expect(updateMediaAssetByReferenceId).toHaveBeenCalled();
+      expect(updateAudioAssetState).toHaveBeenCalled();
     });
 
     const { payload } = getLastPersistCall();
@@ -788,7 +910,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("persists the region list from signal state even if the plugin stops returning regions at save time", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-plugin-mismatch",
           referenceTitle: "Plugin Mismatch",
@@ -811,7 +933,7 @@ describe("WaveformAudioPlayer persistence", () => {
     view.unmount();
 
     await waitFor(() => {
-      expect(updateMediaAssetByReferenceId).toHaveBeenCalled();
+      expect(updateAudioAssetState).toHaveBeenCalled();
     });
 
     const { payload } = getLastPersistCall();
@@ -829,7 +951,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("does not let destroy-time region removals overwrite the final saved regions", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-destroy-overwrite",
           referenceTitle: "Destroy Overwrite",
@@ -855,7 +977,7 @@ describe("WaveformAudioPlayer persistence", () => {
     view.unmount();
 
     await waitFor(() => {
-      expect(updateMediaAssetByReferenceId).toHaveBeenCalled();
+      expect(updateAudioAssetState).toHaveBeenCalled();
     });
 
     const { payload } = getLastPersistCall();
@@ -873,7 +995,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("keeps range multi-selection when clicking label text in the list", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-multi",
           referenceTitle: "Multi Select",
@@ -923,7 +1045,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("shows a clear-selection control and clears the current selection", async () => {
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-clear-selection",
           referenceTitle: "Clear Selection",
@@ -971,7 +1093,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("adds beat and measure marks from keyboard shortcuts", async () => {
     const view = render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-3",
           referenceTitle: "Shortcut Audio",
@@ -1000,7 +1122,7 @@ describe("WaveformAudioPlayer persistence", () => {
     view.unmount();
 
     await waitFor(() => {
-      expect(updateMediaAssetByReferenceId).toHaveBeenCalled();
+      expect(updateAudioAssetState).toHaveBeenCalled();
     });
 
     const { payload } = getLastPersistCall();
@@ -1021,7 +1143,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   async function openPracticeRecording() {
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-practice",
           referenceTitle: "Practice recording",
@@ -1182,7 +1304,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
   it("supports pedal-compatible transport shortcuts", async () => {
     render(() => (
-      <WaveformAudioPlayer
+      <UploadedAudioPlayer
         track={{
           referenceId: "ref-transport",
           referenceTitle: "Transport Audio",

@@ -7,6 +7,8 @@ import {
 
 export interface AudioPlayerTrack {
   referenceId: string;
+  listenerId?: string;
+  assetId?: string;
   referenceTitle: string;
   url: string;
   regionsJson?: string | null;
@@ -19,6 +21,11 @@ interface AudioPlayerContextValue {
   currentTrack: () => AudioPlayerTrack | null;
   openTrack: (track: AudioPlayerTrack) => void;
   closeTrack: () => void;
+  prepareTrackChange: () => Promise<void>;
+  setPlayerSave: (
+    track: AudioPlayerTrack,
+    save: (() => Promise<void>) | null
+  ) => void;
 }
 
 const AudioPlayerContext = createContext<AudioPlayerContextValue>();
@@ -28,10 +35,23 @@ export const AudioPlayerProvider: ParentComponent = (props) => {
     null
   );
 
+  let saveBeforeChange: (() => Promise<void>) | null = null;
   const value: AudioPlayerContextValue = {
     currentTrack,
-    openTrack: (track) => setCurrentTrack(track),
-    closeTrack: () => setCurrentTrack(null),
+    openTrack: (track) => {
+      saveBeforeChange = null;
+      setCurrentTrack(track);
+    },
+    prepareTrackChange: async () => {
+      await saveBeforeChange?.();
+    },
+    setPlayerSave(track, save) {
+      if (currentTrack() === track) saveBeforeChange = save;
+    },
+    closeTrack: () => {
+      saveBeforeChange = null;
+      setCurrentTrack(null);
+    },
   };
 
   return (

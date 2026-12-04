@@ -1,10 +1,20 @@
-import { expect, type Locator, type Page } from "@playwright/test";
+import {
+  type Locator,
+  type Page,
+  expect as playwrightExpect,
+} from "@playwright/test";
 import {
   configureMockGoogleDriveByos,
   createSilentWavBuffer,
   saveMockGoogleStorageSettings,
 } from "../helpers/byos-provider";
-import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
+import { resetLocalDbAndResync } from "../helpers/local-db-lifecycle";
+import {
+  getTestUserClient,
+  setupDeterministicTestParallel,
+} from "../helpers/practice-scenarios";
+import { runTestHook } from "../helpers/practice-view";
+import { setOfflineForTest } from "../helpers/sync-error-guard";
 import { test } from "../helpers/test-fixture";
 import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
@@ -15,12 +25,96 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
  * Guards the browser save/reopen path for waveform marks, regions, and settings.
  */
 
+const expect = playwrightExpect.configure({ timeout: 10000 });
 let ttPage: TuneTreesPage;
 
 async function readPersistedAudioState(page: Page, referenceId: string) {
   return page.evaluate((id) => {
     return (globalThis as any).__ttTestApi?.readMediaAssetRegions(id) ?? null;
   }, referenceId);
+}
+
+async function showReferenceList(page: Page, ui: TuneTreesPage) {
+  await ui.navigateToTab("catalog");
+  await expect(ui.catalogGrid).toBeVisible({ timeout: 10000 });
+
+  await ui.searchForTune("Banish Misfortune", ui.catalogGrid);
+  const tuneRow = ui
+    .getRows("catalog")
+    .filter({ hasText: "Banish Misfortune" })
+    .first();
+  await expect(tuneRow).toBeVisible();
+  await tuneRow.click();
+
+  await ui.ensureSidebarExpanded();
+  await ui.ensureTuneInfoExpanded();
+
+  await expect(
+    page.getByRole("heading", { name: "Banish Misfortune" })
+  ).toBeVisible({ timeout: 10000 });
+}
+
+async function mockRecording(page: Page, userId: string) {
+  await configureMockGoogleDriveByos(page, userId);
+  // Use a long enough clip to observe transport transitions before it ends.
+  const audioBytes = createSilentWavBuffer(12);
+  await page.route(
+    (url) =>
+      url.hostname === "www.googleapis.com" &&
+      url.searchParams.get("alt") === "media",
+    (route) => route.fulfill({ contentType: "audio/wav", body: audioBytes })
+  );
+  return audioBytes;
+}
+
+async function uploadAndOpenAudio(page: Page, userId: string) {
+  const audioBytes = await mockRecording(page, userId);
+  await ttPage.referencesAddButton.click();
+  await expect(ttPage.referenceForm).toBeVisible({ timeout: 10000 });
+
+  await saveMockGoogleStorageSettings(page);
+
+  await ttPage.selectReferenceType("audio");
+  await ttPage.referenceAudioSourceUploadButton.click();
+  await ttPage.referenceAudioFileInput.setInputFiles({
+    name: "tt-e2e-audio-persist.wav",
+    mimeType: "audio/wav",
+    buffer: audioBytes,
+  });
+
+  await expect(ttPage.referenceAudioSelectedFile).toHaveText(
+    "tt-e2e-audio-persist.wav",
+    {
+      timeout: 5000,
+    }
+  );
+  await expect(ttPage.referenceSubmitButton).toBeEnabled({ timeout: 5000 });
+
+  await ttPage.referenceSubmitButton.click();
+  await page.waitForLoadState("networkidle", { timeout: 15000 });
+  await expect(ttPage.referencesCount).toHaveText(/^2 references$/i, {
+    timeout: 20000,
+  });
+
+  const audioReference = ttPage.referencesList
+    .locator('[data-testid^="reference-link-"]')
+    .filter({ hasText: "tt-e2e-audio-persist" })
+    .first();
+  const referenceTestId = await audioReference.getAttribute("data-testid");
+  const referenceId = referenceTestId?.replace("reference-link-", "");
+
+  expect(referenceId).toBeTruthy();
+
+  await audioReference.click();
+
+  await expect(ttPage.audioPlayerOverlay).toBeVisible({ timeout: 10000 });
+  await expect(ttPage.audioPlayerTitle).toContainText("tt-e2e-audio-persist");
+
+  // Ensure WaveSurfer and regions plugin are fully ready before annotation clicks.
+  await expect(ttPage.audioPlayerPlayToggle).toBeEnabled({ timeout: 10000 });
+
+  await expect(page.getByTestId("audio-player-duration")).toHaveText("0:12");
+  return { audioReference, referenceId };
 }
 
 async function activateWaveformButton(button: Locator) {
@@ -73,81 +167,17 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       clearNotesAndReferences: true,
     });
 
-    await ttPage.navigateToTab("catalog");
-    await expect(ttPage.catalogGrid).toBeVisible({ timeout: 10000 });
-
-    await ttPage.searchForTune("Banish Misfortune", ttPage.catalogGrid);
-    await page.waitForTimeout(500);
-
-    const tuneRow = ttPage.getRows("catalog").first();
-    await expect(tuneRow).toBeVisible({ timeout: 5000 });
-    await tuneRow.click();
-
-    await ttPage.ensureSidebarExpanded();
-    await ttPage.ensureTuneInfoExpanded();
-
-    await expect(
-      page.getByRole("heading", { name: "Banish Misfortune" })
-    ).toBeVisible({ timeout: 10000 });
+    await showReferenceList(page, ttPage);
   });
 
   test("should persist waveform marks, regions, tempo, and zoom after closing and reopening", async ({
     page,
     testUser,
   }) => {
-    await configureMockGoogleDriveByos(page, testUser.userId);
-    // Use a long enough clip to observe transport transitions before it ends.
-    const audioBytes = createSilentWavBuffer(12);
-    await page.route(
-      (url) =>
-        url.hostname === "www.googleapis.com" &&
-        url.searchParams.get("alt") === "media",
-      (route) => route.fulfill({ contentType: "audio/wav", body: audioBytes })
+    const { audioReference, referenceId } = await uploadAndOpenAudio(
+      page,
+      testUser.userId
     );
-    await ttPage.referencesAddButton.click();
-    await expect(ttPage.referenceForm).toBeVisible({ timeout: 10000 });
-
-    await saveMockGoogleStorageSettings(page);
-
-    await ttPage.selectReferenceType("audio");
-    await ttPage.referenceAudioSourceUploadButton.click();
-    await ttPage.referenceAudioFileInput.setInputFiles({
-      name: "tt-e2e-audio-persist.wav",
-      mimeType: "audio/wav",
-      buffer: audioBytes,
-    });
-
-    await expect(ttPage.referenceAudioSelectedFile).toHaveText(
-      "tt-e2e-audio-persist.wav",
-      {
-        timeout: 5000,
-      }
-    );
-    await expect(ttPage.referenceSubmitButton).toBeEnabled({ timeout: 5000 });
-
-    await ttPage.referenceSubmitButton.click();
-    await expect(ttPage.referencesCount).toHaveText(/^2 references$/i, {
-      timeout: 20000,
-    });
-
-    const audioReference = ttPage.referencesList
-      .locator('[data-testid^="reference-link-"]')
-      .filter({ hasText: "tt-e2e-audio-persist" })
-      .first();
-    const referenceTestId = await audioReference.getAttribute("data-testid");
-    const referenceId = referenceTestId?.replace("reference-link-", "");
-
-    expect(referenceId).toBeTruthy();
-
-    await audioReference.click();
-
-    await expect(ttPage.audioPlayerOverlay).toBeVisible({ timeout: 10000 });
-    await expect(ttPage.audioPlayerTitle).toContainText("tt-e2e-audio-persist");
-
-    // Ensure WaveSurfer and regions plugin are fully ready before annotation clicks.
-    await expect(ttPage.audioPlayerPlayToggle).toBeEnabled({ timeout: 10000 });
-
-    await expect(page.getByTestId("audio-player-duration")).toHaveText("0:12");
     // Canvas lives in WaveSurfer's open shadow root; readiness alone does not
     // prove the waveform renderer survived the library upgrade.
     await expect(
@@ -362,5 +392,88 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     await expect(ttPage.audioPlayerLoopToggle).toBeDisabled();
     await expect(ttPage.audioPlayerLoopToggle).not.toBeChecked();
     await expect(ttPage.audioPlayerPlayToggle).toHaveText("Play (,)");
+  });
+
+  test("restores offline practice positions on a second device after sync", async ({
+    page,
+    browser,
+    baseURL,
+    storageState,
+    testUser,
+    testUserKey,
+  }) => {
+    const { audioReference, referenceId } = await uploadAndOpenAudio(
+      page,
+      testUser.userId
+    );
+    const flag = ttPage.audioPlayerStartSlider;
+    await setOfflineForTest(page.context(), true);
+    try {
+      await flag.press("ArrowRight");
+      await flag.press("ArrowRight");
+      await ttPage.audioPlayerTempoSlider.fill("0.75");
+      await ttPage.audioPlayerPlayToggle.click();
+      await expect(ttPage.audioPlayerCurrentTime).toHaveText("0:04");
+      await ttPage.audioPlayerPlayToggle.click();
+      await ttPage.closeAudioPlayer();
+    } finally {
+      await setOfflineForTest(page.context(), false);
+    }
+    const expected = JSON.parse(
+      (await readPersistedAudioState(page, referenceId!))!
+    );
+    expect(expected.positions.chosenStart).toBe(2);
+    expect(expected.positions.playhead).toBeGreaterThanOrEqual(4);
+    await audioReference.click();
+    await expect(ttPage.audioPlayerPlayToggle).toHaveText("Resume (,)");
+    await ttPage.closeAudioPlayer();
+    await runTestHook(page, "__forceSyncUpForTest");
+    const { supabase } = await getTestUserClient(testUserKey);
+    await expect
+      .poll(async () => {
+        const { data } = await supabase
+          .from("media_asset")
+          .select("regions_json")
+          .eq("reference_ref", referenceId!)
+          .single();
+        return JSON.parse(data?.regions_json ?? "{}").positions;
+      })
+      .toEqual(expected.positions);
+    const { viewport, isMobile, hasTouch, deviceScaleFactor, userAgent } =
+      test.info().project.use;
+    const context = await browser.newContext({
+      baseURL,
+      storageState,
+      viewport,
+      isMobile,
+      hasTouch,
+      deviceScaleFactor,
+      userAgent,
+    });
+    try {
+      const peer = await context.newPage();
+      await resetLocalDbAndResync(peer);
+      await runTestHook(peer, "__forceSyncDownForTest");
+      await expect
+        .poll(() => readPersistedAudioState(peer, referenceId!))
+        .toEqual(JSON.stringify(expected));
+      await mockRecording(peer, testUser.userId);
+      const ui = new TuneTreesPage(peer);
+      await showReferenceList(peer, ui);
+      await peer.getByTestId(`reference-link-${referenceId}`).click();
+      await expect(ui.audioPlayerPlayToggle).toHaveText("Resume (,)");
+      await expect(ui.audioPlayerTempoSlider).toHaveValue("0.75");
+      await expect(ui.audioPlayerChosenStart).toHaveText("Chosen start 0:02");
+      await expect(ui.audioPlayerCurrentTime).toHaveText("0:04");
+      await ui.audioPlayerPlayToggle.click();
+      await expect(ui.audioPlayerCurrentTime).toHaveText("0:05");
+      await peer.getByTestId("audio-player-restart-button").click();
+      await expect(ui.audioPlayerCurrentTime).toHaveText("0:02");
+      await ui.audioPlayerStop.click();
+      await expect(ui.audioPlayerPlayToggle).toHaveText("Play (,)");
+      await ui.closeAudioPlayer();
+    } finally {
+      await context.close();
+    }
   });
 });

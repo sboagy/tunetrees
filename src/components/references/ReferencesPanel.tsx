@@ -56,6 +56,7 @@ import {
   updateReference,
   updateReferenceOrder,
 } from "@/lib/db/queries/references";
+import { drainAudioSave } from "@/lib/media/audio-player-saves";
 import { generateId } from "@/lib/utils/uuid";
 import { ReferenceForm, type ReferenceFormData } from "./ReferenceForm";
 import { ReferenceList } from "./ReferenceList";
@@ -63,7 +64,7 @@ import { ReferenceList } from "./ReferenceList";
 export const ReferencesPanel: Component = () => {
   const { currentTuneId, setCurrentTuneId } = useCurrentTune();
   const { openUserSettings } = useUserSettingsDialog();
-  const { openTrack } = useAudioPlayer();
+  const { openTrack, prepareTrackChange } = useAudioPlayer();
   const { session, user, localDb, remoteSyncDownCompletionVersion } = useAuth();
   const { sidebarFontSize } = useUIPreferences();
   const currentUserId = () => user()?.id ?? null;
@@ -394,14 +395,30 @@ export const ReferencesPanel: Component = () => {
     }
   };
 
+  let openRequest = 0;
+  onCleanup(() => ++openRequest);
   const handleOpenReference = async (reference: Reference) => {
     if (reference.refType === "audio") {
-      const db = getDb();
-      const freshMediaAsset = await getMediaAssetByReferenceId(
-        db,
-        reference.id,
-        user()?.id
-      );
+      const db = localDb();
+      const listenerId = user()?.id;
+      const request = ++openRequest;
+      try {
+        await prepareTrackChange();
+        if (db) await drainAudioSave(db, reference.id);
+      } catch {
+        // The outgoing player owns the save error and keeps its pending edits.
+        return;
+      }
+      const freshMediaAsset =
+        db && listenerId
+          ? await getMediaAssetByReferenceId(db, reference.id, listenerId)
+          : undefined;
+      if (
+        openRequest !== request ||
+        user()?.id !== listenerId ||
+        localDb() !== db
+      )
+        return;
       const mediaAsset =
         freshMediaAsset || mediaAssetsByReferenceId().get(reference.id);
 
@@ -423,7 +440,15 @@ export const ReferencesPanel: Component = () => {
         }
       }
 
+      if (
+        openRequest !== request ||
+        user()?.id !== listenerId ||
+        localDb() !== db
+      )
+        return;
       openTrack({
+        listenerId,
+        assetId: freshMediaAsset?.id,
         referenceId: reference.id,
         referenceTitle:
           reference.title ||
@@ -431,7 +456,7 @@ export const ReferencesPanel: Component = () => {
             mediaAsset?.originalFilename || `audio-${reference.id}.mp3`
           ),
         url: playbackUrl,
-        regionsJson: mediaAsset?.regionsJson,
+        regionsJson: freshMediaAsset?.regionsJson,
         durationSeconds: mediaAsset?.durationSeconds,
         contentType: mediaAsset?.contentType,
         originalFilename: mediaAsset?.originalFilename,

@@ -24,8 +24,17 @@ import WaveSurfer from "wavesurfer.js";
 import RegionsPlugin from "wavesurfer.js/dist/plugins/regions.esm.js";
 import { attachMediaAuthTokenToUrl } from "@/components/notes/media-auth";
 import { useAuth } from "@/lib/auth/AuthContext";
-import { getDb } from "@/lib/db/client-sqlite";
-import { updateMediaAssetByReferenceId } from "@/lib/db/queries/media-assets";
+import { persistDb } from "@/lib/db/client-sqlite";
+import { updateAudioAssetState } from "@/lib/db/queries/media-assets";
+import { queueAudioSave } from "@/lib/media/audio-player-saves";
+import {
+  type AudioAnnotationKind,
+  type AudioPositions,
+  type AudioSnapshot,
+  mergeAudioState,
+  readAudioPositions,
+  type StoredAudioRegion,
+} from "@/lib/media/audio-player-state";
 import { getMediaVaultBlob } from "@/lib/media/media-vault";
 import type { AudioPlayerTrack } from "./AudioPlayerContext";
 import { createAudioTransport } from "./audio-transport";
@@ -41,8 +50,6 @@ const DEFAULT_SECTION_COLOR = "rgba(168, 85, 247, 0.2)";
 const DEFAULT_REGION_SECONDS = 4;
 const MAX_ZOOM_LEVEL = 200;
 
-type AudioAnnotationKind = "loop" | "marker" | "beat" | "measure" | "section";
-
 type RegionsPluginInstance = ReturnType<typeof RegionsPlugin.create>;
 type AudioRegion = ReturnType<RegionsPluginInstance["addRegion"]>;
 type AudioRegionInstance = AudioRegion & {
@@ -50,27 +57,6 @@ type AudioRegionInstance = AudioRegion & {
   content?: string | HTMLElement | null;
   color?: string | null;
 };
-
-interface StoredAudioRegion {
-  id: string;
-  start: number;
-  end?: number | null;
-  label?: string | null;
-  color?: string | null;
-  kind?: AudioAnnotationKind | null;
-}
-
-interface StoredAudioPlayerSettings {
-  playbackRate: number;
-  zoomLevel: number;
-  loopEnabled: boolean;
-}
-
-interface StoredAudioPlayerState {
-  version: 2;
-  regions: StoredAudioRegion[];
-  settings: StoredAudioPlayerSettings;
-}
 
 interface WaveformAudioPlayerProps {
   track: AudioPlayerTrack;
@@ -317,8 +303,8 @@ function parseStoredAudioRegions(entries: unknown): StoredAudioRegion[] {
 
 function parseStoredAudioState(
   regionsJson: string | null | undefined
-): StoredAudioPlayerState {
-  const fallbackSettings: StoredAudioPlayerSettings = {
+): AudioSnapshot {
+  const fallbackSettings: AudioSnapshot["settings"] = {
     playbackRate: 1,
     zoomLevel: 0,
     loopEnabled: false,
@@ -326,7 +312,7 @@ function parseStoredAudioState(
 
   if (!regionsJson) {
     return {
-      version: 2,
+      positions: readAudioPositions(null),
       regions: [],
       settings: fallbackSettings,
     };
@@ -337,7 +323,7 @@ function parseStoredAudioState(
 
     if (Array.isArray(parsed)) {
       return {
-        version: 2,
+        positions: readAudioPositions(null),
         regions: parseStoredAudioRegions(parsed),
         settings: fallbackSettings,
       };
@@ -345,7 +331,7 @@ function parseStoredAudioState(
 
     if (!parsed || typeof parsed !== "object") {
       return {
-        version: 2,
+        positions: readAudioPositions(null),
         regions: [],
         settings: fallbackSettings,
       };
@@ -353,6 +339,7 @@ function parseStoredAudioState(
 
     const candidate = parsed as {
       regions?: unknown;
+      positions?: unknown;
       settings?: {
         playbackRate?: unknown;
         zoomLevel?: unknown;
@@ -361,7 +348,7 @@ function parseStoredAudioState(
     };
 
     return {
-      version: 2,
+      positions: readAudioPositions(candidate.positions),
       regions: parseStoredAudioRegions(candidate.regions),
       settings: {
         playbackRate: normalizePlaybackRate(candidate.settings?.playbackRate),
@@ -371,7 +358,7 @@ function parseStoredAudioState(
     };
   } catch {
     return {
-      version: 2,
+      positions: readAudioPositions(null),
       regions: [],
       settings: fallbackSettings,
     };
@@ -380,7 +367,17 @@ function parseStoredAudioState(
 
 const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   const initialStoredState = parseStoredAudioState(props.track.regionsJson);
-  const { session, localDb } = useAuth();
+  const { session, localDb, user } = useAuth();
+  const db = localDb();
+  const { listenerId, assetId, referenceId } = props.track;
+  const target =
+    listenerId && assetId ? { listenerId, assetId, referenceId } : null;
+  let accepted = initialStoredState;
+  let positions = accepted.positions;
+  let needsDurability = false;
+  let targetRemoved = false;
+  let editRevision = 0;
+  let appliedRevision = 0;
   const [isReady, setIsReady] = createSignal(false);
   const [duration, setDuration] = createSignal(
     props.track.durationSeconds ?? 0
@@ -439,7 +436,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     duration,
     activeLoop,
     loopEnabled,
-    setErrorMessage
+    setErrorMessage,
+    () => recordPosition(transport.head())
   );
   const selectedRegionIsLoop = () =>
     regions().some(
@@ -626,8 +624,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
   const buildStoredAudioPlayerState = (
     nextRegions: StoredAudioRegion[]
-  ): StoredAudioPlayerState => ({
-    version: 2,
+  ): AudioSnapshot => ({
+    positions,
     regions: nextRegions,
     settings: {
       playbackRate: playbackRate(),
@@ -652,7 +650,24 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     return `${getAnnotationKindLabel(kind)} ${existingCount}`;
   };
 
+  function recordPosition(head: number) {
+    if (!isReady() || !Number.isFinite(head)) return;
+    const next: AudioPositions = {
+      chosenStart: transport.start(),
+      playhead: head,
+    };
+    if (
+      positions.chosenStart === next.chosenStart &&
+      positions.playhead === next.playhead
+    )
+      return;
+    positions = next;
+    schedulePersist();
+  }
+
   const schedulePersist = () => {
+    if (!db || !target || targetRemoved) return;
+    ++editRevision;
     hasPendingStateChanges = true;
 
     if (persistTimer) {
@@ -671,24 +686,38 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const persistCurrentState = async () => {
-    const db = localDb() ?? getDb();
-    if (!db) {
-      throw new Error(
-        "Local database not available for audio player persistence"
-      );
-    }
-
-    const nextRegions = [...regions()];
-    const nextDuration = audioElement?.duration;
-
-    await updateMediaAssetByReferenceId(db, props.track.referenceId, {
-      regionsJson: JSON.stringify(buildStoredAudioPlayerState(nextRegions)),
-      durationSeconds:
-        typeof nextDuration === "number" && Number.isFinite(nextDuration)
-          ? nextDuration
-          : (props.track.durationSeconds ?? null),
+    if (!db || !target || targetRemoved) return;
+    const next = buildStoredAudioPlayerState(regions());
+    const revision = editRevision;
+    const seconds = audioElement?.duration;
+    const length =
+      typeof seconds === "number" && Number.isFinite(seconds) ? seconds : null;
+    await queueAudioSave(db, referenceId, async () => {
+      if (targetRemoved) return;
+      if (localDb() !== db || user()?.id !== listenerId)
+        throw new Error("Audio recording owner changed.");
+      if (revision > appliedRevision) {
+        const result = updateAudioAssetState(
+          db,
+          target,
+          (json) => mergeAudioState(json, accepted, next),
+          length
+        );
+        if (result === "missing") {
+          targetRemoved = true;
+          hasPendingStateChanges = false;
+          throw new Error("The saved audio recording has been removed.");
+        }
+        accepted = next;
+        if (result === "updated") needsDurability = true;
+        appliedRevision = revision;
+      }
+      if (needsDurability) {
+        await persistDb();
+        needsDurability = false;
+      }
+      if (editRevision === revision) hasPendingStateChanges = false;
     });
-    hasPendingStateChanges = false;
   };
 
   const flushPendingPersist = async (showToastOnError: boolean) => {
@@ -1057,7 +1086,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     if (!isReady()) return;
     if (key === "/") transport.stop();
     else if (key === ".") {
-      if (transport.canRestart()) transport.playFrom(transport.start());
+      if (transport.canRestart()) transport.restart();
     } else handlePlayPause();
   };
 
@@ -1070,7 +1099,12 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     isDisposing || !waveformContainerRef;
 
   onMount(() => {
-    props.onPersistRequestChange?.(() => flushPendingPersist(true));
+    props.onPersistRequestChange?.(async () => {
+      do {
+        if (isPlaying()) transport.pause();
+        await flushPendingPersist(true);
+      } while (hasPendingStateChanges || isPlaying());
+    });
 
     void (async () => {
       const accessToken = session()?.access_token;
@@ -1164,9 +1198,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           waveSurfer?.zoom(zoomLevel());
         }
 
-        const persistedRegions = parseStoredAudioState(
-          props.track.regionsJson
-        ).regions;
+        const persistedRegions = initialStoredState.regions;
         isRestoringRegions = true;
         regionsPlugin?.clearRegions();
         for (const region of persistedRegions) {
@@ -1198,7 +1230,22 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         // Region selection is session-only. A persisted loop setting without a
         // selected loop would misleadingly appear enabled but play from zero.
         setLoopEnabled(false);
-        syncSerializedRegions();
+        const restoredRegions = syncSerializedRegions();
+        transport.restore(
+          initialStoredState.positions.chosenStart,
+          initialStoredState.positions.playhead
+        );
+        positions = {
+          chosenStart: transport.start(),
+          playhead: transport.head(),
+        };
+        // Restoring defaults, clamping to duration and rendering legacy marks are not local edits.
+        accepted = {
+          regions: restoredRegions,
+          positions,
+          // Tempo and zoom can already have pending edits while the media loads.
+          settings: { ...accepted.settings, loopEnabled: false },
+        };
       });
 
       waveSurfer.on("play", transport.mediaPlay);
@@ -1308,6 +1355,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       for (const action of mediaActions)
         navigator.mediaSession.setActionHandler(action, null);
     }
+    if (isPlaying()) transport.pause();
     transport.dispose();
     audioElement?.pause();
     props.onPersistRequestChange?.(null);
@@ -1355,7 +1403,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           </button>
           <button
             type="button"
-            onClick={() => transport.playFrom(transport.start())}
+            onClick={() => transport.restart()}
             disabled={!isReady() || !transport.canRestart()}
             class="inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
             data-testid="audio-player-restart-button"

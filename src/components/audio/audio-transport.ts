@@ -10,7 +10,8 @@ export function createAudioTransport(
   duration: () => number,
   loop: () => Loop | null,
   repeat: () => boolean,
-  onError: (message: string) => void
+  onError: (message: string) => void,
+  checkpoint: () => void
 ) {
   const [mode, setMode] = createSignal<Mode>("stopped");
   const [start, setStart] = createSignal(0);
@@ -64,6 +65,7 @@ export function createAudioTransport(
       (error: unknown) => {
         if (disposed || request !== id) return;
         hold(previousHead, previous === "playing" ? "paused" : previous);
+        checkpoint();
         onError(error instanceof Error ? error.message : String(error));
       }
     );
@@ -72,6 +74,7 @@ export function createAudioTransport(
   function play() {
     if (canPlay() && mode() !== "playing") {
       playFrom(mode() === "paused" ? head() : start());
+      checkpoint();
     }
   }
 
@@ -84,12 +87,14 @@ export function createAudioTransport(
     setMode("paused");
     wave.pause();
     announce("Paused");
+    checkpoint();
   }
 
   function stop() {
     if (!canStop()) return;
-    player()?.pause();
     hold(start(), "stopped");
+    player()?.pause();
+    checkpoint();
     announce("Stopped");
   }
 
@@ -103,6 +108,7 @@ export function createAudioTransport(
       if (mode() === "playing") player()?.pause();
       hold(position, "stopped");
     }
+    checkpoint();
   }
 
   function followEditedLoop(region: Loop) {
@@ -112,6 +118,7 @@ export function createAudioTransport(
     setStart(region.start);
     if (playing) playFrom(inside ? time : region.start);
     else if (mode() !== "paused" || !inside) hold(region.start, "stopped");
+    checkpoint();
   }
 
   function complete(time: number) {
@@ -120,8 +127,9 @@ export function createAudioTransport(
       playFrom(region.start);
       return;
     }
-    player()?.pause();
     hold(time, "completed");
+    player()?.pause();
+    checkpoint();
     announce(region ? "Passage finished" : "Recording finished");
   }
 
@@ -154,6 +162,7 @@ export function createAudioTransport(
     setMode("paused");
     setHead(time);
     announce("Paused");
+    checkpoint();
   }
 
   function mediaPlay() {
@@ -185,7 +194,23 @@ export function createAudioTransport(
     stop,
     choose,
     followEditedLoop,
-    playFrom,
+    restart() {
+      if (!canRestart()) return;
+      playFrom(start());
+      checkpoint();
+    },
+    restore(chosenStart: number, playhead: number) {
+      const clamp = (time: number) => Math.min(duration(), Math.max(0, time));
+      const restoredStart = clamp(chosenStart);
+      const restoredHead = clamp(playhead);
+      setStart(restoredStart);
+      const next = atFileEnd(restoredHead)
+        ? "completed"
+        : samePosition(restoredHead, restoredStart)
+          ? "stopped"
+          : "paused";
+      hold(restoredHead, next);
+    },
     mediaPlay,
     mediaPause,
     finish,
