@@ -47,7 +47,7 @@ export function usePracticeListData(
       const resolvedUserId = props.userId();
       const repertoireId = props.currentRepertoireId();
       const version = props.practiceListStagedChanged();
-      const initialized = props.queueReady();
+      const initialized = props.queueReady.state === "ready";
       const isQueueLoading = props.queueReady.loading;
       const windowStartUtc = formatAsWindowStart(props.queueDate());
 
@@ -89,6 +89,8 @@ export function usePracticeListData(
   );
 
   const currentData = createMemo(() => {
+    // Reading .latest on a rejected Solid resource throws into the tab boundary.
+    if (practiceListData.error || props.queueReady.error) return undefined;
     const data = practiceListData.latest;
     return data?.generation === generation() ? data : undefined;
   });

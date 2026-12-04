@@ -149,7 +149,6 @@ export const TunesGridScheduled: Component<
   };
 
   const isLoading = createMemo(() => props.isLoading ?? false);
-  const loadError = createMemo(() => props.loadError);
   const hasTunes = createMemo(() => tunes().length > 0);
 
   const [columnDescriptions] = createResource(
@@ -168,28 +167,19 @@ export const TunesGridScheduled: Component<
 
   // Extract grid status values to avoid nested ternaries (S3358)
   const gridStatusVariant = () => {
-    if (loadError()) return "error" as const;
     if (isLoading()) return "loading" as const;
     return "success" as const;
   };
   const gridStatusTitle = () => {
-    if (loadError()) return "Unable to load practice queue";
     if (isLoading()) return "Loading practice queue...";
     return "All Caught Up!";
   };
   const gridStatusDescription = () => {
-    if (loadError()) return "There was a problem syncing your scheduled tunes.";
     if (isLoading()) return "Syncing your scheduled tunes.";
     return "No tunes are due for practice right now.";
   };
-  const gridStatusHint = () => {
-    if (loadError())
-      return "Refresh the page. If this keeps happening, open the Sync menu and run Force Full Sync Down.";
-    return undefined;
-  };
-
   // Positive-named computed to avoid negated condition in Show's when prop
-  const gridReady = () => !isLoading() && !loadError() && hasTunes();
+  const gridReady = () => !isLoading() && hasTunes();
 
   return (
     <div class="h-full flex flex-col">
@@ -201,8 +191,6 @@ export const TunesGridScheduled: Component<
             variant={gridStatusVariant()}
             title={gridStatusTitle()}
             description={gridStatusDescription()}
-            hint={gridStatusHint()}
-            error={loadError()}
           />
         }
       >
