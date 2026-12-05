@@ -53,17 +53,15 @@ export function classifyGoalCandidate(
   const due = raw === null ? null : normalizePracticeTimestamp(raw);
   const start = normalizePracticeTimestamp(windows.startTs);
   const end = normalizePracticeTimestamp(windows.endTs);
-  const floor = normalizePracticeTimestamp(
-    new Date(
-      windows.startOfDayUtc.getTime() -
-        candidate.daily.delinquencyDays * 86400000
-    ).toISOString()
-  );
   let reason: ClassifiedGoalCandidate["reason"] = "unscheduled_topup";
   if (due !== null) {
     if (due >= end) reason = "future_topup";
     else if (due >= start) reason = "due_today";
-    else reason = due >= floor ? "recent_overdue" : "old_overdue";
+    else
+      reason =
+        due >= windows.overdueFloor(candidate.daily.delinquencyDays)
+          ? "recent_overdue"
+          : "old_overdue";
   }
   return { ...candidate, due, reason };
 }

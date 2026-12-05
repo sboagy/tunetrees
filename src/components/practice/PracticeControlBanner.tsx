@@ -31,6 +31,8 @@ import type { Component } from "solid-js";
 import { createEffect, createSignal, Show } from "solid-js";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { createIsMobile } from "@/lib/hooks/useIsMobile";
+import type { ActiveQueueWindowSummary } from "../../lib/services/practice-queue";
+import { getPracticeDate } from "../../lib/utils/practice-date";
 import { ColumnVisibilityMenu } from "../catalog/ColumnVisibilityMenu";
 import {
   TOOLBAR_BADGE,
@@ -83,14 +85,15 @@ export interface PracticeControlBannerProps {
   onAddTunes?: (count: number) => void;
   /** Current queue date */
   queueDate?: Date;
-  /** Latest non-preview queue date available in the database */
-  latestQueueDate?: Date | null;
   /** Recent non-preview queue dates for selector history */
-  recentQueueDates?: Date[];
+  recentWindows?: ActiveQueueWindowSummary[];
+  selectedWindow?: ActiveQueueWindowSummary | null;
+  destination?: ActiveQueueWindowSummary;
+  deviceZone?: string;
   /** True when more recent queue history can be loaded */
   hasMoreRecentQueues?: boolean;
   /** Handler for queue date selection */
-  onQueueDateChange?: (date: Date, isPreview: boolean) => void;
+  onQueueDateChange?: (date: Date, exact?: string) => void;
   /** Return to the most recent queue rather than a manual date selection */
   onSelectLatestQueue?: () => void | Promise<void>;
   /** Load the next page of recent queue history */
@@ -176,15 +179,9 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
     setShowAddTunesDialog(false);
   };
 
-  const handleQueueDateSelect = (date: Date, isPreview: boolean = false) => {
+  const handleQueueDateSelect = (date: Date, exact?: string) => {
     if (props.onQueueDateChange) {
-      props.onQueueDateChange(date, isPreview);
-    }
-  };
-
-  const handleSelectLatestQueue = async () => {
-    if (props.onSelectLatestQueue) {
-      await props.onSelectLatestQueue();
+      props.onQueueDateChange(date, exact);
     }
   };
 
@@ -323,6 +320,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
               <button
                 type="button"
                 class={mobileMenuItemClasses}
+                disabled={!props.destination}
                 onClick={() => {
                   setShowOverflowMenu(false);
                   handleAddTunes();
@@ -399,7 +397,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
               >
                 <span>Select Practice Queue</span>
                 <span class={mobileMenuMetaClasses}>
-                  {formatQueueDate(props.queueDate || new Date())}
+                  {formatQueueDate(props.queueDate ?? getPracticeDate())}
                 </span>
               </button>
 
@@ -420,8 +418,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
   });
 
   const formatQueueDate = (date: Date): string => {
-    const today = new Date();
-    today.setHours(12, 0, 0, 0);
+    const today = props.rolloverDate ?? getPracticeDate();
 
     const yesterday = new Date(today);
     yesterday.setDate(yesterday.getDate() - 1);
@@ -445,7 +442,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
     if (isSameDay(compareDate, tomorrow)) return "Tomorrow";
 
     // Format as "Mon, Jan 20" or similar
-    return compareDate.toLocaleDateString("en-US", {
+    return compareDate.toLocaleDateString(undefined, {
       weekday: "short",
       month: "short",
       day: "numeric",
@@ -519,6 +516,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
               {/* Add More button */}
               <button
                 type="button"
+                disabled={!props.destination}
                 onClick={handleAddTunes}
                 title="Add more tunes from repertoire to practice queue"
                 class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL}`}
@@ -573,7 +571,9 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
                 class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL}`}
               >
                 <Calendar class={TOOLBAR_ICON_SIZE} aria-hidden="true" />
-                <span>{formatQueueDate(props.queueDate || new Date())}</span>
+                <span>
+                  {formatQueueDate(props.queueDate ?? getPracticeDate())}
+                </span>
                 <ChevronDown class="w-3 h-3" aria-hidden="true" />
               </button>
 
@@ -660,6 +660,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
       {/* Add Tunes Dialog */}
       <AddTunesDialog
         isOpen={showAddTunesDialog()}
+        destination={props.destination}
         onConfirm={handleAddTunesConfirm}
         onClose={handleAddTunesCancel}
       />
@@ -667,12 +668,16 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
       {/* Queue Date Selector Dialog */}
       <QueueDateSelector
         isOpen={showQueueSelector()}
-        currentDate={props.queueDate || new Date()}
-        latestQueueDate={props.latestQueueDate ?? null}
-        recentQueueDates={props.recentQueueDates ?? []}
+        recentWindows={props.recentWindows ?? []}
+        selectedWindow={props.selectedWindow}
+        destination={props.destination}
+        deviceZone={props.deviceZone}
+        today={props.rolloverDate}
+        onStart={handlePracticeDateRefresh}
+        starting={isRefreshingQueue()}
         hasMoreRecentQueues={props.hasMoreRecentQueues ?? false}
         onSelectDate={handleQueueDateSelect}
-        onSelectLatestQueue={handleSelectLatestQueue}
+        onSelectLatestQueue={props.onSelectLatestQueue}
         onLoadMoreRecentQueues={handleLoadMoreRecentQueues}
         onReset={handleQueueReset}
         onClose={() => setShowQueueSelector(false)}

@@ -1,29 +1,29 @@
 import {
   type Accessor,
-  createEffect,
   createMemo,
   createSignal,
   onCleanup,
   type Resource,
 } from "solid-js";
 import { getPracticeDate } from "../../lib/utils/practice-date";
+import { dayLabel, deviceTimeZone } from "../../lib/utils/practice-day";
 
 interface RolloverStatus {
   ready: boolean;
   showBanner: boolean;
-  shouldClearManual: boolean;
   dateChanged: boolean;
   wallClockDate: Date;
 }
 
 export interface RolloverStateMachineProps {
-  queueDate: Accessor<Date>;
+  dateLabel: Accessor<string>;
   isManual: Accessor<boolean>;
   queueReady: Resource<true>;
-  onClearManual: () => void;
+  hasWindow: Accessor<boolean>;
 }
 
 export interface RolloverStateMachineState {
+  deviceZone: Accessor<string>;
   rolloverStatus: Accessor<RolloverStatus>;
   wallClockDate: Accessor<Date>;
 }
@@ -44,40 +44,36 @@ function getRolloverIntervalMs(): number {
   return 60000;
 }
 
-function isSameDay(left: Date, right: Date): boolean {
-  return (
-    left.getFullYear() === right.getFullYear() &&
-    left.getMonth() === right.getMonth() &&
-    left.getDate() === right.getDate()
-  );
-}
-
 export function useRolloverStateMachine(
   props: RolloverStateMachineProps
 ): RolloverStateMachineState {
-  const [wallClockDate, setWallClockDate] = createSignal(getPracticeDate(), {
-    equals: (left, right) => isSameDay(left, right),
+  const [deviceZone, setZone] = createSignal(deviceTimeZone());
+  const [wallClockDate, setWallClockDate] = createSignal(getPracticeDate());
+  function checkClock() {
+    setZone(deviceTimeZone());
+    setWallClockDate(getPracticeDate());
+  }
+  const timer = setInterval(checkClock, getRolloverIntervalMs());
+  document.addEventListener("visibilitychange", checkClock);
+  window.addEventListener("pageshow", checkClock);
+  onCleanup(() => {
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", checkClock);
+    window.removeEventListener("pageshow", checkClock);
   });
-
-  const intervalMs = getRolloverIntervalMs();
-  const timer = setInterval(
-    () => setWallClockDate(getPracticeDate()),
-    intervalMs
-  );
-  onCleanup(() => clearInterval(timer));
 
   const rolloverStatus = createMemo<RolloverStatus>(() => {
     const ready = props.queueReady.state === "ready";
     const manual = props.isManual();
-    const queueDay = props.queueDate();
+    const queueDay = props.dateLabel();
     const today = wallClockDate();
-    const dateChanged = !isSameDay(queueDay, today);
+    const todayLabel = dayLabel(today, deviceZone());
+    const dateChanged = queueDay !== todayLabel;
 
     if (!ready) {
       return {
         ready: false,
         showBanner: false,
-        shouldClearManual: false,
         dateChanged: false,
         wallClockDate: today,
       };
@@ -85,26 +81,12 @@ export function useRolloverStateMachine(
 
     return {
       ready,
-      // Show the banner whenever the date has changed, including when the queue
-      // is already complete. Completing all tunes should NOT auto-create a new
-      // queue — the user must deliberately click "Refresh Now" to advance.
-      showBanner: !manual && dateChanged,
-      shouldClearManual: manual && isSameDay(queueDay, today),
+      // A retained queue from a later local date stays usable during travel.
+      showBanner: props.hasWindow() && !manual && queueDay < todayLabel,
       dateChanged,
       wallClockDate: today,
     };
   });
 
-  createEffect<boolean>((didClearManual) => {
-    const shouldClearManual = rolloverStatus().shouldClearManual;
-    if (shouldClearManual && !didClearManual) {
-      props.onClearManual();
-    }
-    return shouldClearManual;
-  }, false);
-
-  return {
-    rolloverStatus,
-    wallClockDate,
-  };
+  return { deviceZone, rolloverStatus, wallClockDate };
 }

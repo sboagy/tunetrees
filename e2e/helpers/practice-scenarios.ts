@@ -1668,6 +1668,14 @@ export async function setupForPracticeTestsParallel(
       // For practice-driven scenarios we expect at least one scheduled tune row (and thus at least
       // one recall-eval control) to exist.
       const practiceGrid = page.getByTestId("tunes-grid-scheduled");
+      const start = page.getByTestId("practice-start-queue");
+      await expect(start.or(practiceGrid).first()).toBeVisible({
+        timeout: 25000,
+      });
+      if (await start.isVisible()) {
+        await start.click();
+        await page.waitForLoadState("networkidle", { timeout: 15000 });
+      }
       const waitForPracticeQueueReady = async (timeoutMs: number) => {
         await expect(practiceGrid).toBeVisible({ timeout: timeoutMs });
 

@@ -91,7 +91,15 @@ async function clearBrowserLocalStorage(
       const keysToRemove: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
-        if (key?.startsWith("TT_LAST_SYNC_TIMESTAMP")) {
+        if (
+          key &&
+          [
+            "TT_LAST_SYNC_TIMESTAMP",
+            "TT_QUEUE_SELECTION:",
+            "TT_EMPTY_WINDOWS:",
+            "TT_EMPTY_QUEUE_WINDOW:",
+          ].some((prefix) => key.startsWith(prefix))
+        ) {
           keysToRemove.push(key);
         }
       }
@@ -304,7 +312,7 @@ export async function waitForSyncComplete(
           // session restoration does not get mistaken for a missing session.
           authenticationMissing:
             el?.dataset.authInitialized === "true" &&
-            window.location.pathname.replace(/\/+$/, "") === "/login",
+            /^\/login\/*$/.test(globalThis.location.pathname),
           version,
           successStr,
           success,

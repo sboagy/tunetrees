@@ -443,18 +443,21 @@ test.describe
         scheduleBaseDate: currentDate,
       });
 
-      // Verify no practice grid rows
-      const gridRows = page.locator('[data-testid="practice-grid-row"]');
-      await expect(gridRows).toHaveCount(0);
+      const startQueue = page.getByTestId("practice-start-queue");
+      await expect(startQueue).toBeVisible({ timeout: 10000 });
+      await expect(ttPage.getRows("scheduled")).toHaveCount(0);
+      expect(await ttPage.isFlashcardModeDisabled()).toBe(false);
 
-      // Verify flashcard mode switch should be enabled regardless of if there are practice tunes or not.
-      const app = new TuneTreesPage(page);
-      expect(await app.isFlashcardModeDisabled()).toBe(false);
-
-      // Verify empty state message shown (pick the first matching text to avoid strict mode conflict)
+      // Flashcards show their empty state once the musician starts a queue.
+      await startQueue.click();
+      await page.waitForLoadState("networkidle", { timeout: 15000 });
+      await expect(startQueue).toBeHidden({ timeout: 10000 });
+      await ttPage.enableFlashcardModeAllowingEmptyState(0);
       await expect(
-        page.getByText(/no tunes|empty|add tunes/i).first()
-      ).toBeVisible();
+        page
+          .getByTestId("flashcard-empty-state")
+          .getByText("No tunes available", { exact: true })
+      ).toBeVisible({ timeout: 10000 });
     });
 
     test("10. Flashcard handles tune with missing fields gracefully", async ({

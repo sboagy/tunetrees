@@ -20,14 +20,21 @@ import {
   onCleanup,
   Show,
 } from "solid-js";
+import type { ActiveQueueWindowSummary } from "../../lib/services/practice-queue";
+import { getPracticeDate } from "../../lib/utils/practice-date";
+import { normalizePracticeTimestamp } from "../../lib/utils/practice-history";
 
 export interface QueueDateSelectorProps {
   isOpen: boolean;
-  currentDate: Date;
-  latestQueueDate: Date | null;
-  recentQueueDates: Date[];
+  recentWindows: ActiveQueueWindowSummary[];
+  selectedWindow?: ActiveQueueWindowSummary | null;
+  destination?: ActiveQueueWindowSummary;
+  today?: Date;
+  deviceZone?: string;
+  onStart: () => Promise<void>;
+  starting?: boolean;
   hasMoreRecentQueues: boolean;
-  onSelectDate: (date: Date, isPreview?: boolean) => void;
+  onSelectDate: (date: Date, exact?: string) => void;
   onSelectLatestQueue?: () => void | Promise<void>;
   onLoadMoreRecentQueues?: () => void | Promise<void>;
   onReset: () => void | Promise<void>;
@@ -60,16 +67,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   let opener: HTMLElement | undefined;
   let resizeHandleRef: HTMLButtonElement | undefined;
 
-  const today = new Date();
-  today.setHours(12, 0, 0, 0);
-
-  const formatDateForInput = (date: Date): string => {
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${year}-${month}-${day}`;
-  };
-
+  const today = () => props.today ?? getPracticeDate();
   const parseInputDate = (dateStr: string): Date | null => {
     if (!dateStr) return null;
     const [year, month, day] = dateStr.split("-").map(Number);
@@ -87,29 +85,17 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   };
 
   const formatQueueHeading = (date: Date): string => {
-    if (isSameDay(date, today)) return "Today";
+    if (isSameDay(date, today())) return "Today";
 
-    const yesterday = new Date(today);
+    const yesterday = new Date(today());
     yesterday.setDate(yesterday.getDate() - 1);
     if (isSameDay(date, yesterday)) return "Yesterday";
 
-    return date.toLocaleDateString("en-US", {
+    return date.toLocaleDateString(undefined, {
       weekday: "long",
       month: "short",
       day: "numeric",
     });
-  };
-
-  const handleRecentQueue = async (date: Date) => {
-    if (
-      props.latestQueueDate &&
-      isSameDay(date, props.latestQueueDate) &&
-      props.onSelectLatestQueue
-    ) {
-      await props.onSelectLatestQueue();
-    } else {
-      props.onSelectDate(date, false);
-    }
   };
 
   const handleLoadMoreRecentQueues = async () => {
@@ -126,27 +112,15 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   const handleCustomDate = async () => {
     const date = parseInputDate(customDate());
     if (date) {
-      if (
-        props.latestQueueDate &&
-        isSameDay(date, props.latestQueueDate) &&
-        props.onSelectLatestQueue
-      ) {
-        await props.onSelectLatestQueue();
-      } else {
-        const isPreview = date > today;
-        props.onSelectDate(date, isPreview);
-      }
+      props.onSelectDate(date);
       props.onClose();
     }
   };
 
-  const canResetTodayQueue = () =>
-    !!props.latestQueueDate && isSameDay(props.latestQueueDate, today);
-
   const handleReset = async () => {
     if (
       confirm(
-        "Refresh today's queue using your current goal settings? Completed practice and drafts will be preserved."
+        `Refresh the ${props.destination?.queueDate} queue (${props.destination?.queueTimeZone ?? "timezone unknown"})? Completed practice and drafts will be preserved.`
       )
     ) {
       await props.onReset();
@@ -369,8 +343,8 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 dialogSize().height === null
                   ? undefined
                   : `${dialogSize().height}px`,
-              "max-width": "calc(100vw - 2rem)",
-              "max-height": "calc(100vh - 2rem)",
+              "max-width": "calc(100% - 2rem)",
+              "max-height": "calc(100% - 2rem)",
               transform: `translate(${dragOffset().x}px, ${dragOffset().y}px)`,
             }}
           >
@@ -397,12 +371,12 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
             {/* Content */}
             <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               <Dialog.Description class="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                Choose a recent queue or jump to a specific date. Future dates
-                are preview only.
+                Open a saved queue by its practice date. New Practice Queue
+                starts or reopens today’s queue in your device’s timezone.
               </Dialog.Description>
 
               <Show
-                when={props.recentQueueDates.length > 0}
+                when={props.recentWindows.length > 0}
                 fallback={
                   <div class="rounded-md border border-dashed border-gray-300 px-4 py-3 text-sm text-gray-500 dark:border-gray-600 dark:text-gray-400">
                     No recent queues available yet.
@@ -414,41 +388,71 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                     Recent Queues
                   </div>
                   <div class="max-h-[22rem] space-y-2 overflow-y-auto pr-1">
-                    <For each={props.recentQueueDates}>
-                      {(date) => {
-                        const isLatestQueue =
-                          !!props.latestQueueDate &&
-                          isSameDay(date, props.latestQueueDate);
-                        const isSelected = isSameDay(props.currentDate, date);
-
+                    <For each={props.recentWindows}>
+                      {(window, index) => {
+                        const date = new Date(`${window.queueDate}T12:00:00`);
+                        const isLatestQueue = () => index() === 0;
+                        const isSelected = () =>
+                          props.selectedWindow?.windowStartUtc ===
+                          window.windowStartUtc;
+                        const duplicates = () =>
+                          props.recentWindows.filter(
+                            (w) => w.queueDate === window.queueDate
+                          );
                         return (
                           <button
                             type="button"
                             data-testid={
-                              isLatestQueue ? "queue-latest-option" : undefined
+                              isLatestQueue()
+                                ? "queue-latest-option"
+                                : undefined
                             }
-                            onClick={() => void handleRecentQueue(date)}
+                            onClick={() => {
+                              if (isLatestQueue() && props.onSelectLatestQueue)
+                                void props.onSelectLatestQueue();
+                              else
+                                props.onSelectDate(date, window.windowStartUtc);
+                              props.onClose();
+                            }}
                             class="w-full text-left px-4 py-3 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-sm"
                             classList={{
                               "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-700":
-                                isSelected,
+                                isSelected(),
                             }}
                           >
                             <div class="flex items-center justify-between gap-3">
                               <div class="font-medium text-gray-900 dark:text-gray-100">
-                                {isLatestQueue
+                                {isLatestQueue()
                                   ? "Most Recent Queue"
                                   : formatQueueHeading(date)}
                               </div>
-                              <Show when={isSelected}>
+                              <Show when={isSelected()}>
                                 <span class="text-[11px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">
                                   Selected
                                 </span>
                               </Show>
                             </div>
                             <div class="text-xs text-gray-500 dark:text-gray-400">
-                              {formatDateForInput(date)}
-                              {isLatestQueue ? " (Current active queue)" : ""}
+                              {date.toLocaleDateString(undefined, {
+                                dateStyle: "long",
+                              })}
+                              <Show
+                                when={
+                                  duplicates().length > 1 ||
+                                  window.queueTimeZone !== props.deviceZone
+                                }
+                              >
+                                {" "}
+                                · {window.queueTimeZone ?? "timezone unknown"}
+                              </Show>
+                              <Show when={duplicates().length > 1}>
+                                {" "}
+                                ·{" "}
+                                {duplicates()[0] === window ? "Default · " : ""}
+                                {new Date(
+                                  normalizePracticeTimestamp(window.createdAt)
+                                ).toLocaleString()}
+                              </Show>
                             </div>
                           </button>
                         );
@@ -501,24 +505,48 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 </div>
               </div>
 
-              {/* Reset button */}
+              <Show when={props.selectedWindow}>
+                {(w) => (
+                  <p class="text-sm">
+                    This queue was created in{" "}
+                    {w().queueTimeZone ?? "an unknown timezone"}.
+                  </p>
+                )}
+              </Show>
+              <button
+                type="button"
+                disabled={props.starting}
+                aria-busy={props.starting}
+                class="rounded-md border px-4 py-2 text-sm"
+                onClick={async () => {
+                  if (props.starting) return;
+                  await props.onStart();
+                  props.onClose();
+                }}
+              >
+                New Practice Queue
+              </button>
               <div class="pt-2 border-t border-gray-200 dark:border-gray-700">
                 <button
                   type="button"
                   onClick={() => void handleReset()}
-                  disabled={!canResetTodayQueue()}
+                  disabled={!props.destination}
                   data-testid="queue-refresh-today"
                   class="w-full text-left px-4 py-2 rounded-md text-sm text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 disabled:text-gray-400 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                  title={
-                    canResetTodayQueue()
-                      ? "Refresh today's active queue"
-                      : "Refresh is available when today's queue exists"
-                  }
                 >
-                  <div class="font-medium">Refresh Today's Queue</div>
+                  <div class="font-medium">Refresh Queue</div>
                   <div class="text-xs opacity-75">
-                    Apply goal limits while preserving completed practice and
-                    drafts
+                    <Show
+                      when={
+                        props.destination &&
+                        props.destination.windowStartUtc !==
+                          props.selectedWindow?.windowStartUtc
+                      }
+                    >
+                      Refresh the default queue (
+                      {props.destination?.queueTimeZone ?? "timezone unknown"}).{" "}
+                    </Show>
+                    Keep completed practice and drafts.
                   </div>
                 </button>
               </div>

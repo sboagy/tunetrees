@@ -35,8 +35,8 @@ export const browserSqliteClient = createBrowserSqliteClient({
     outboxBackupKeyPrefix: "tunetrees-outbox-backup",
     lastSyncTimestampKeyPrefix: "TT_LAST_SYNC_TIMESTAMP",
   },
-  databaseVersion: 30,
-  schemaVersion: "2.7.0-queue-entry-evaluations",
+  databaseVersion: 31,
+  schemaVersion: "2.8.0-practice-day-boundaries",
   migrationFiles: [
     "/drizzle/migrations/sqlite/0000_lowly_obadiah_stane.sql",
     "/drizzle/migrations/sqlite/0001_thin_chronomancer.sql",
@@ -69,6 +69,7 @@ export const browserSqliteClient = createBrowserSqliteClient({
     "/drizzle/migrations/sqlite/0028_add_goal_configuration.sql",
     "/drizzle/migrations/sqlite/0029_add_goal_practice_events.sql",
     "/drizzle/migrations/sqlite/0030_queue_entry_evaluations.sql",
+    "/drizzle/migrations/sqlite/0031_queue_time_zone.sql",
   ],
   forceResetQueryParams: [
     { key: "reset", value: "true" },

@@ -1,5 +1,12 @@
 import type { SqliteDatabase } from "../db/client-sqlite";
-import { rememberEmptyQueueDate } from "../utils/queue-date-storage";
+import { readQueueWindows } from "../services/practice-queue";
+import {
+  createQueueWindow,
+  dayLabel,
+  deviceTimeZone,
+} from "../utils/practice-day";
+import { normalizePracticeTimestamp as utc } from "../utils/practice-history";
+import { recordQueueResult } from "../utils/queue-date-storage";
 import { canonicalJson } from "./config";
 import {
   type GoalQueueAction,
@@ -13,7 +20,7 @@ import {
 interface PendingSave {
   userId: string;
   repertoireId: string;
-  refreshDate?: Date;
+  kind: GoalQueueAction["kind"];
   key: string;
   result: GoalQueueResult;
 }
@@ -37,14 +44,38 @@ export async function runGoalQueueCommand(
   action: GoalQueueAction,
   isCurrent: () => boolean
 ): Promise<GoalQueueResult> {
-  const captured = { ...request, practiceDate: new Date(request.practiceDate) };
+  const timeZone = request.timeZone ?? deviceTimeZone();
+  const label = dayLabel(request.practiceDate, timeZone);
+  const requestedStart =
+    "windowStart" in action ? action.windowStart : undefined;
+  const existing =
+    request.window ??
+    readQueueWindows(db, request.userId, request.repertoireId).find((w) =>
+      requestedStart
+        ? utc(w.windowStartUtc) === utc(requestedStart)
+        : w.queueDate === label
+    );
+  const target =
+    existing ?? createQueueWindow(label, timeZone, request.now ?? new Date());
+  if (requestedStart && utc(target.windowStartUtc) !== utc(requestedStart))
+    throw new Error(
+      "Selected practice window is unavailable; reload the queue"
+    );
+  const captured = {
+    ...request,
+    timeZone,
+    window: target,
+    practiceDate: new Date(request.practiceDate),
+  };
   const command = structuredClone(action);
   const key = canonicalJson(
     {
       userId: captured.userId,
       repertoireId: captured.repertoireId,
-      practiceDate: captured.practiceDate.toISOString(),
-      localTzOffsetMinutes: captured.localTzOffsetMinutes ?? null,
+      queueDate: target.queueDate,
+      zone: target.queueTimeZone,
+      start: utc(target.windowStartUtc),
+      end: utc(target.windowEndUtc),
       action: command,
     },
     Number.MAX_SAFE_INTEGER
@@ -75,12 +106,12 @@ export async function runGoalQueueCommand(
             "Queue changes are not saved. Retry the previous queue action before continuing."
           );
         await persistGoalQueueResult(pending.result);
-        if (pending.refreshDate)
-          rememberEmptyQueueDate(
-            pending.userId,
-            pending.repertoireId,
-            pending.result.rows.length === 0 ? pending.refreshDate : null
-          );
+        recordQueueResult(
+          pending.userId,
+          pending.repertoireId,
+          pending.result.window,
+          !pending.result.rows.length
+        );
         state.pending = undefined;
         if (!ownsCommand()) throw new Error("Practice queue selection changed");
         // Repeating the failed command saves its receipt; it never adds twice.
@@ -88,20 +119,19 @@ export async function runGoalQueueCommand(
       }
       try {
         const result = await updateGoalPracticeQueue(db, captured, command);
-        if (command.kind === "refresh")
-          rememberEmptyQueueDate(
-            captured.userId,
-            captured.repertoireId,
-            result.rows.length === 0 ? captured.practiceDate : null
-          );
+        recordQueueResult(
+          captured.userId,
+          captured.repertoireId,
+          result.window,
+          !result.rows.length
+        );
         return result;
       } catch (error) {
         if (error instanceof GoalQueuePersistenceError) {
           state.pending = {
             userId: captured.userId,
             repertoireId: captured.repertoireId,
-            refreshDate:
-              command.kind === "refresh" ? captured.practiceDate : undefined,
+            kind: command.kind,
             key,
             result: error.result,
           };
@@ -136,12 +166,12 @@ export async function retryGoalQueueSave(
         throw new Error("Unsaved queue belongs to a different user session");
       const pending = state.pending;
       await persistGoalQueueResult(pending.result);
-      if (pending.refreshDate)
-        rememberEmptyQueueDate(
-          pending.userId,
-          pending.repertoireId,
-          pending.result.rows.length === 0 ? pending.refreshDate : null
-        );
+      recordQueueResult(
+        pending.userId,
+        pending.repertoireId,
+        pending.result.window,
+        !pending.result.rows.length
+      );
       state.pending = undefined;
       return pending;
     });

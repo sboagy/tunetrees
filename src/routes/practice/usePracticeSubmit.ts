@@ -17,10 +17,8 @@ import {
   clearReviewedDraftNotes,
   stageGoalPracticeEvaluation,
 } from "../../lib/goals/staging";
-import {
-  formatAsWindowStart,
-  getPracticeDate,
-} from "../../lib/utils/practice-date";
+import { getPracticeDate } from "../../lib/utils/practice-date";
+import type { QueueWindow } from "../../lib/utils/practice-day";
 import { runInOrder } from "../../lib/utils/run-in-order";
 
 export interface PracticeSubmitProps {
@@ -28,7 +26,8 @@ export interface PracticeSubmitProps {
   getUserId: () => Promise<string | null>;
   userId: Accessor<string | null>;
   currentRepertoireId: Accessor<string | null>;
-  queueDate: Accessor<Date>;
+  selectedWindow: Accessor<QueueWindow | null>;
+  destination: Accessor<QueueWindow | undefined>;
   captureQueueSelection: () => () => boolean;
   evaluationsCount: Accessor<number>;
   isStaging: Accessor<boolean>;
@@ -169,7 +168,8 @@ export function usePracticeSubmit(
       return;
     }
     const selected = props.captureQueueSelection();
-    const windowStart = formatAsWindowStart(props.queueDate());
+    const windowStart = props.selectedWindow()?.windowStartUtc;
+    if (!windowStart) return;
     const current = () =>
       !disposed &&
       props.localDb() === db &&
@@ -278,15 +278,9 @@ export function usePracticeSubmit(
 
   const handleAddTunes = async (count: number) => {
     const isCurrent = props.captureQueueSelection();
-    const practiceDate = new Date(props.queueDate());
-    if (
-      formatAsWindowStart(practiceDate) > formatAsWindowStart(getPracticeDate())
-    ) {
-      toast.warning(
-        "Future queues are previews. Choose today or an earlier queue to add tunes."
-      );
-      return;
-    }
+    const window = props.destination();
+    if (!window) return;
+    const practiceDate = getPracticeDate();
     const db = props.localDb();
     const repertoireId = props.currentRepertoireId();
 
@@ -310,11 +304,10 @@ export function usePracticeSubmit(
     try {
       const result = await runGoalQueueCommand(
         db,
-        { userId, repertoireId, practiceDate },
+        { userId, repertoireId, practiceDate, window },
         {
           kind: "add-more",
           count,
-          windowStart: formatAsWindowStart(practiceDate),
         },
         isCurrent
       );
@@ -324,13 +317,15 @@ export function usePracticeSubmit(
 
       if (added.length > 0) {
         toast.success(
-          `Added ${added.length} tune${added.length === 1 ? "" : "s"} to queue`,
+          `Added ${added.length} tune${added.length === 1 ? "" : "s"} to ${window.queueDate} (${window.queueTimeZone ?? "timezone unknown"})`,
           {
             duration: 3000,
           }
         );
         props.incrementPracticeListStagedChanged();
-        console.log(`✅ Added ${added.length} tunes to queue`);
+        console.log(
+          `✅ Added ${added.length} tunes to ${window.queueDate} (${window.queueTimeZone ?? "timezone unknown"})`
+        );
       } else {
         toast.warning("No additional tunes available to add");
         console.log("⚠️ No tunes added - backlog may be empty");
@@ -356,6 +351,8 @@ export function usePracticeSubmit(
 
   const handleQueueReset = async () => {
     const isCurrent = props.captureQueueSelection();
+    const window = props.destination();
+    if (!window) return;
     const practiceDate = getPracticeDate();
     const db = props.localDb();
     const repertoireId = props.currentRepertoireId();
@@ -378,7 +375,7 @@ export function usePracticeSubmit(
     try {
       const result = await runGoalQueueCommand(
         db,
-        { userId, repertoireId, practiceDate },
+        { userId, repertoireId, practiceDate, window },
         { kind: "refresh" },
         isCurrent
       );

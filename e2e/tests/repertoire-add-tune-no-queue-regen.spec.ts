@@ -210,7 +210,9 @@ test.describe("Regression: Add To Review must NOT regenerate the queue", () => {
 
     // Success is shown only after the appended queue entry is saved locally.
     await expect(
-      page.getByText("Added 1 tune to practice queue.", { exact: true })
+      page.getByText(
+        /^Added 1 tune to the \d{4}-\d{2}-\d{2} practice queue \([^)]+\)\.$/
+      )
     ).toBeVisible({ timeout: 10_000 });
 
     // Wait for sync to flush local changes upstream before navigating away.
