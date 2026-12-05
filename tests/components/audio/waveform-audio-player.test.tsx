@@ -5,11 +5,16 @@ import {
   screen,
   waitFor,
 } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
 import { persistDb } from "@/lib/db/client-sqlite";
 import { createAudioSaveLifetime } from "@/lib/media/audio-save-lifetime";
-import type { AudioPlayerTrack } from "../../../src/components/audio/AudioPlayerContext";
+import {
+  AudioPlayerProvider,
+  type AudioPlayerTrack,
+  useAudioPlayer,
+} from "../../../src/components/audio/AudioPlayerContext";
 import WaveformAudioPlayer from "../../../src/components/audio/WaveformAudioPlayer";
 import { expectConsole } from "../../helpers/expected-console";
 
@@ -199,6 +204,7 @@ vi.mock("solid-sonner", () => ({
 
 const savedRows = new Map<string, string | null>();
 const testDb = {} as SqliteDatabase;
+let listener = () => "listener";
 let audioLifetime: ReturnType<typeof createAudioSaveLifetime>;
 
 vi.mock("@/lib/auth/AuthContext", () => ({
@@ -206,7 +212,7 @@ vi.mock("@/lib/auth/AuthContext", () => ({
     session: () => ({ access_token: "test-token" }),
     localDb: () => testDb,
     registerAudioSave: audioLifetime.register,
-    user: () => ({ id: "listener" }),
+    user: () => ({ id: listener() }),
   }),
 }));
 
@@ -300,6 +306,7 @@ async function emitReadyAfterInit() {
 
 describe("WaveformAudioPlayer persistence", () => {
   beforeEach(() => {
+    listener = () => "listener";
     audioLifetime = createAudioSaveLifetime(testDb, "listener");
     resetMocks();
     savedRows.clear();
@@ -506,6 +513,40 @@ describe("WaveformAudioPlayer persistence", () => {
     expect(updateAudioAssetState).toHaveBeenCalledTimes(1);
     expect(savedRows.get("ref-retry")).toBe(synced);
     view.unmount();
+  });
+
+  it("keeps URL positions across Close and clears the track and positions on account switch", () => {
+    const [owner, setOwner] = createSignal("listener");
+    listener = owner;
+    let player!: ReturnType<typeof useAudioPlayer>;
+    function Probe() {
+      player = useAudioPlayer();
+      return null;
+    }
+    render(() => (
+      <AudioPlayerProvider>
+        <Probe />
+      </AudioPlayerProvider>
+    ));
+    const track = {
+      listenerId: "listener",
+      referenceId: "link",
+      referenceTitle: "Recording A",
+      url: "/a.wav",
+    };
+    player.openTrack(track);
+    player.rememberPositions(track, { chosenStart: 10, playhead: 12 });
+    player.closeTrack();
+    const reopened = { ...track };
+    player.openTrack(reopened);
+    expect(player.sessionPositions(reopened)).toEqual({
+      chosenStart: 10,
+      playhead: 12,
+    });
+    setOwner("second");
+    expect(player.currentTrack()).toBeNull();
+    setOwner("listener");
+    expect(player.sessionPositions(reopened)).toBeUndefined();
   });
 
   it("keeps a URL-only reference session-only after choosing a start", async () => {
@@ -1329,6 +1370,36 @@ describe("WaveformAudioPlayer persistence", () => {
     return view;
   }
 
+  it("cannot activate a saved loop before ready restores the playhead", async () => {
+    render(() => (
+      <UploadedAudioPlayer
+        track={{
+          referenceId: "loading",
+          referenceTitle: "Loading",
+          url: "/loading.wav",
+          regionsJson: JSON.stringify({
+            regions: [
+              {
+                id: "loop-loading",
+                kind: "loop",
+                label: "Passage",
+                start: 30,
+                end: 50,
+              },
+            ],
+            positions: { chosenStart: 20, playhead: 75 },
+          }),
+        }}
+      />
+    ));
+    const row = screen.getByText("Passage").closest("button")!;
+    expect(row.disabled).toBe(true);
+    fireEvent.click(row);
+    await emitReadyAfterInit();
+    fireEvent.click(screen.getByRole("button", { name: "Resume (,)" }));
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(75, undefined);
+  });
+
   it("holds the chosen start after an off-target seek and consumes disabled slash", async () => {
     await openPracticeRecording();
     emitWaveEvent("interaction", 20);
@@ -1418,6 +1489,62 @@ describe("WaveformAudioPlayer persistence", () => {
     expect(screen.getByRole("button", { name: "Pause (,)" })).toBeDefined();
   });
 
+  it("preserves the active passage and Start when the browser cancels a waveform drag", async () => {
+    await openPracticeRecording();
+    fireEvent.click(screen.getByText("Passage"));
+    const repeat = screen.getByTestId(
+      "audio-player-loop-toggle"
+    ) as HTMLInputElement;
+    fireEvent.click(repeat);
+    const waveform = screen.getByTestId("audio-player-waveform");
+    fireEvent.pointerDown(waveform, { button: 0, pointerId: 1 });
+    emitWaveEvent("dragstart", 0.3);
+    fireEvent.pointerCancel(waveform, { pointerId: 1 });
+    emitWaveEvent("dragend", 0.8);
+    expect(repeat.checked).toBe(true);
+    expect(waveSurferInstance.setTime).toHaveBeenLastCalledWith(30);
+    expect(waveSurferInstance.toggleInteraction).toHaveBeenLastCalledWith(true);
+  });
+
+  it("ignores row hover after a canceled selection drag", async () => {
+    await openPracticeRecording();
+    const row = screen.getByText("Passage");
+    fireEvent.pointerDown(row, { button: 0, pointerId: 1 });
+    const repeat = screen.getByTestId(
+      "audio-player-loop-toggle"
+    ) as HTMLInputElement;
+    fireEvent.click(repeat);
+    fireEvent.pointerCancel(row, { pointerId: 1 });
+    fireEvent.pointerEnter(
+      screen.getByTestId("audio-player-region-beat-pickup"),
+      { pointerId: 1 }
+    );
+    expect(repeat.checked).toBe(true);
+  });
+
+  it("retries a debounced disk failure from its inline alert", async () => {
+    await openPracticeRecording();
+    const failure = new Error("disk unavailable");
+    expectConsole("error", "Failed to persist audio player state:", failure);
+    vi.mocked(persistDb).mockRejectedValueOnce(failure);
+    emitWaveEvent("interaction", 10);
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    let finish!: () => void;
+    vi.mocked(persistDb).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+    );
+    fireEvent.click(retry);
+    expect(
+      (screen.getByRole("button", { name: "Saving…" }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+    finish();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(updateAudioAssetState).toHaveBeenCalledTimes(1);
+  });
+
   it("routes lock-screen Play after Stop and completion, and releases the previous track's handlers", async () => {
     const handlers = new Map<string, (() => void) | null>();
     const previous = Object.getOwnPropertyDescriptor(navigator, "mediaSession");
@@ -1437,7 +1564,10 @@ describe("WaveformAudioPlayer persistence", () => {
       play();
       expect(waveSurferInstance.play).toHaveBeenLastCalledWith(20, undefined);
       emitWaveEvent("finish");
+      expect(screen.getByRole("button", { name: "Play (,)" })).toBeDefined();
+      const calls = waveSurferInstance.play.mock.calls.length;
       play();
+      expect(waveSurferInstance.play).toHaveBeenCalledTimes(calls + 1);
       expect(waveSurferInstance.play).toHaveBeenLastCalledWith(20, undefined);
       expect(screen.getByRole("button", { name: "Pause (,)" })).toBeDefined();
       first.unmount();

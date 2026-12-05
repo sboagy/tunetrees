@@ -50,6 +50,34 @@ describe("recording state merge", () => {
     });
   });
 
+  it("merges crossed loop endpoint edits as one valid interval", () => {
+    const region = { id: "loop", start: 20, end: 70 };
+    const before = { ...original, regions: [region] };
+    const stored = JSON.stringify({
+      regions: [{ ...region, start: 60, label: "Remote label" }],
+    });
+    const merged = mergeAudioState(stored, before, {
+      ...before,
+      regions: [{ ...region, end: 50 }],
+    });
+    expect(JSON.parse(merged!).regions).toEqual([
+      { id: "loop", start: 20, end: 50, label: "Remote label" },
+    ]);
+  });
+
+  it("retains valid stored bounds when a local resize collapses the passage", () => {
+    const region = { id: "loop", start: 20, end: 70 };
+    const before = { ...original, regions: [region] };
+    const stored = JSON.stringify({ regions: [region] });
+    const merged = mergeAudioState(stored, before, {
+      ...before,
+      regions: [{ ...region, end: 20, label: "New label" }],
+    });
+    expect(JSON.parse(merged!).regions).toEqual([
+      { ...region, label: "New label" },
+    ]);
+  });
+
   it("preserves legacy marks and does no migration write on a clean close", () => {
     const json = '[{"id":"x", "start": 4, "extra": 27}]';
     expect(mergeAudioState(json, original, original)).toBe(json);

@@ -807,7 +807,7 @@
   outline-offset: 1px;
 }
 
-@media (pointer: coarse) {
+@media (any-pointer: coarse) {
   .audio-player-waveform ::part(start-flag) {
     min-width: 44px;
     min-height: 44px;
@@ -839,7 +839,7 @@
   outline-offset: 1px;
 }
 
-@media (pointer: coarse) {
+@media (any-pointer: coarse) {
   .audio-player-waveform ::part(loop-name) {
     top: 44px;
     min-width: 44px;

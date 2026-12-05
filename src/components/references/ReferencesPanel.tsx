@@ -46,6 +46,7 @@ import { getDb } from "@/lib/db/client-sqlite";
 import {
   getMediaAssetByReferenceId,
   getMediaAssetsByTune,
+  type MediaAsset,
 } from "@/lib/db/queries/media-assets";
 import {
   type CreateReferenceData,
@@ -94,14 +95,14 @@ export const ReferencesPanel: Component = () => {
     "byos-drafts-changed",
     "byos-upload-complete",
   ])
-    window.addEventListener(event, refresh);
+    globalThis.addEventListener(event, refresh);
   onCleanup(() => {
     for (const event of [
       "byos-settings-changed",
       "byos-drafts-changed",
       "byos-upload-complete",
     ])
-      window.removeEventListener(event, refresh);
+      globalThis.removeEventListener(event, refresh);
   });
   const storageConfig = createMemo(() => {
     revision();
@@ -300,7 +301,7 @@ export const ReferencesPanel: Component = () => {
           fields: data,
           destination,
         });
-        window.dispatchEvent(new Event("byos-retry-uploads"));
+        globalThis.dispatchEvent(new Event("byos-retry-uploads"));
         toast.success("Audio saved locally and queued for upload.");
       } else {
         const createData: CreateReferenceData = {
@@ -400,89 +401,108 @@ export const ReferencesPanel: Component = () => {
     }
   };
 
-  const [failedAudioOpen, setFailedAudioOpen] = createSignal<{
-    referenceId: string;
-    listenerId?: string;
-  }>();
+  const [failedAudioOpens, setFailedAudioOpens] = createSignal(
+    new Set<string>()
+  );
+  const failureKey = (referenceId: string, owner = user()?.id) =>
+    JSON.stringify([owner, referenceId]);
   let openRequest = 0;
+  createEffect(() => {
+    currentTuneId();
+    ++openRequest;
+  });
   onCleanup(() => ++openRequest);
+  const resolvePlaybackUrl = (
+    referenceUrl: string,
+    asset: MediaAsset | undefined,
+    listenerId: string | undefined
+  ) => {
+    if (asset?.storageKind !== "byos") return referenceUrl;
+    if (!listenerId) throw new Error("Missing audio listener");
+    return resolveByosAudioForPlayback(asset, {
+      userId: listenerId,
+      getAppAccessToken: () => session()?.access_token,
+    });
+  };
+
   const handleOpenReference = async (
     reference: Reference,
     invoker: HTMLButtonElement
   ) => {
-    if (reference.refType === "audio") {
-      const db = localDb();
-      const listenerId = user()?.id;
-      const request = ++openRequest;
-      const isCurrentOpen = () =>
-        openRequest === request &&
-        user()?.id === listenerId &&
-        localDb() === db;
-      try {
-        await prepareTrackChange();
-      } catch {
-        // The outgoing player owns the save error and keeps its pending edits.
-        return;
-      }
-      try {
-        if (db) await retryDetachedAudioSave(db, reference.id);
-      } catch {
-        if (isCurrentOpen())
-          setFailedAudioOpen({ referenceId: reference.id, listenerId });
-        return;
-      }
-      if (!isCurrentOpen()) return;
-      setFailedAudioOpen(undefined);
-      const freshMediaAsset =
-        db && listenerId
-          ? await getMediaAssetByReferenceId(db, reference.id, listenerId)
-          : undefined;
-      if (!isCurrentOpen()) return;
-      const mediaAsset =
-        freshMediaAsset || mediaAssetsByReferenceId().get(reference.id);
-
-      let playbackUrl = reference.url;
-      if (mediaAsset?.storageKind === "byos") {
-        const currentUser = user();
-        if (!currentUser) {
-          toast.error("This audio is unavailable on this device.");
-          return;
-        }
-        try {
-          playbackUrl = await resolveByosAudioForPlayback(mediaAsset, {
-            userId: currentUser.id,
-            getAppAccessToken: () => session()?.access_token,
-          });
-        } catch {
-          if (isCurrentOpen())
-            toast.error("This audio is unavailable on this device.");
-          return;
-        }
-      }
-
-      if (!isCurrentOpen()) return;
-      openTrack(
-        {
-          listenerId,
-          assetId: freshMediaAsset?.id,
-          referenceId: reference.id,
-          referenceTitle:
-            reference.title ||
-            defaultAudioTitle(
-              mediaAsset?.originalFilename || `audio-${reference.id}.mp3`
-            ),
-          url: playbackUrl,
-          regionsJson: freshMediaAsset?.regionsJson,
-          durationSeconds: mediaAsset?.durationSeconds,
-          contentType: mediaAsset?.contentType,
-          originalFilename: mediaAsset?.originalFilename,
-        },
-        invoker
-      );
+    if (reference.refType !== "audio") {
+      globalThis.open(reference.url, "_blank", "noopener,noreferrer");
       return;
     }
 
-    window.open(reference.url, "_blank", "noopener,noreferrer");
+    const db = localDb();
+    const listenerId = user()?.id;
+    const request = ++openRequest;
+    const tuneId = currentTuneId();
+    const key = failureKey(reference.id, listenerId);
+    const ownsDb = () => user()?.id === listenerId && localDb() === db;
+    const isCurrentOpen = () =>
+      openRequest === request && currentTuneId() === tuneId && ownsDb();
+    try {
+      await prepareTrackChange();
+    } catch {
+      // The outgoing player owns the save error and keeps its pending edits.
+      return;
+    }
+    if (!isCurrentOpen()) return;
+    try {
+      if (db) await retryDetachedAudioSave(db, reference.id);
+    } catch {
+      if (ownsDb())
+        setFailedAudioOpens((previous) => new Set(previous).add(key));
+      return;
+    }
+    if (!isCurrentOpen()) return;
+    setFailedAudioOpens((previous) => {
+      if (!previous.has(key)) return previous;
+      const next = new Set(previous);
+      next.delete(key);
+      return next;
+    });
+    const freshMediaAsset =
+      db && listenerId
+        ? await getMediaAssetByReferenceId(db, reference.id, listenerId)
+        : undefined;
+    if (!isCurrentOpen()) return;
+    const mediaAsset =
+      freshMediaAsset || mediaAssetsByReferenceId().get(reference.id);
+
+    let playbackUrl: string;
+    try {
+      playbackUrl = await resolvePlaybackUrl(
+        reference.url,
+        mediaAsset,
+        listenerId
+      );
+    } catch {
+      if (isCurrentOpen())
+        toast.error("This audio is unavailable on this device.");
+      return;
+    }
+
+    if (!isCurrentOpen()) return;
+    openTrack(
+      {
+        listenerId,
+        assetId: freshMediaAsset?.id,
+        referenceId: reference.id,
+        referenceTitle:
+          reference.title ||
+          defaultAudioTitle(
+            mediaAsset?.originalFilename || `audio-${reference.id}.mp3`
+          ),
+        url: playbackUrl,
+        regionsJson: freshMediaAsset?.regionsJson,
+        durationSeconds: mediaAsset?.durationSeconds,
+        contentType: mediaAsset?.contentType,
+        originalFilename: mediaAsset?.originalFilename,
+      },
+      invoker
+    );
   };
 
   // Handle edit button click
@@ -626,13 +646,12 @@ export const ReferencesPanel: Component = () => {
             Configure storage
           </button>
           <Show when={!storageConfig()}>
-            <p
-              role="status"
-              class="mb-2 text-sm text-muted-foreground"
+            <output
+              class="mb-2 block text-sm text-muted-foreground"
               data-testid="byos-storage-warning"
             >
               Storage is not configured. Configure storage to save audio files.
-            </p>
+            </output>
           </Show>
           <ReferenceForm
             storageConfigured={!!storageConfig()}
@@ -662,7 +681,7 @@ export const ReferencesPanel: Component = () => {
               type="button"
               class="min-h-11 underline mr-3"
               onClick={() =>
-                window.dispatchEvent(new Event("byos-retry-uploads"))
+                globalThis.dispatchEvent(new Event("byos-retry-uploads"))
               }
             >
               Retry upload
@@ -726,11 +745,7 @@ export const ReferencesPanel: Component = () => {
             onEdit={handleEditClick}
             onDelete={handleDeleteReference}
             onOpenReference={handleOpenReference}
-            failedAudioId={
-              failedAudioOpen()?.listenerId === user()?.id
-                ? failedAudioOpen()?.referenceId
-                : undefined
-            }
+            hasAudioOpenError={(id) => failedAudioOpens().has(failureKey(id))}
             onReorder={
               canReorderReferences() ? handleReorderReferences : undefined
             }

@@ -83,6 +83,9 @@ export function createAudioSaveLifetime(
         }
       }
     },
+    resumeAdmission() {
+      retiring = false;
+    },
     invalidate() {
       retiring = true;
       entries.clear();

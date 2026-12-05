@@ -555,10 +555,13 @@ const TTInner: ParentComponent = (props) => {
     stopSyncWorker = null;
     syncServiceInstance = null;
   };
-  const drainSync = () => {
+  const retireSync = () => {
     const service = syncServiceInstance;
     stopSync();
     if (service) retiringSyncServices.add(service);
+  };
+  const drainSync = () => {
+    retireSync();
     // Keep detached services until teardown succeeds, including across an
     // overlapping reset/sign-out or a retry after subscription cleanup fails.
     syncShutdown ??= (async () => {
@@ -1261,6 +1264,7 @@ const TTInner: ParentComponent = (props) => {
         !isAnonymousUser && import.meta.env.VITE_REALTIME_ENABLED === "true",
       syncIntervalMs: isAnonymousUser ? 30000 : 5000,
       notifyError: (message: string, _options?: { duration?: number }) => {
+        if (!isCurrentSync()) return;
         const toastContent = formatSyncErrorToast(message);
         toast.error(toastContent.title, {
           description: toastContent.description,
@@ -1779,6 +1783,7 @@ const TTInner: ParentComponent = (props) => {
       .finally(() => {
         signOutCleanup = null;
       });
+    retireSync();
     const playerDrain = audioLifetime?.drain(async () => {
       // Prove the remaining DB (including other writes) is durable before
       // releasing an isolated, rolled-back player position.
@@ -2207,9 +2212,32 @@ const TTInner: ParentComponent = (props) => {
       if (needsSignOutCleanup) throw new Error("Cannot reset during sign-out");
       invalidateOwnership();
       const ownsReset = captureLifetime(currentUser.id);
-      const playerDrain = audioLifetime?.drain();
+      const lifetime = audioLifetime;
+      const db = localDb();
+      const restartSync =
+        !publishedForInjection && import.meta.env.VITE_DISABLE_SYNC !== "true";
+      retireSync();
+      const playerDrain = lifetime?.drain();
       setHandoff(true);
-      await playerDrain;
+      try {
+        await playerDrain;
+      } catch (error) {
+        // SQLite is still intact. Retain detached saves for an explicit retry.
+        if (ownsReset() && db) {
+          await drainSync();
+          if (ownsReset()) {
+            lifetime?.resumeAdmission();
+            setHandoff(false);
+            if (restartSync)
+              await startSyncWorkerForUser(
+                db,
+                currentUser.id,
+                isUserAnonymous(currentUser)
+              );
+          }
+        }
+        throw error;
+      }
       if (ownsReset()) await drainSync();
 
       if (!ownsReset()) {

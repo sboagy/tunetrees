@@ -255,9 +255,11 @@ rejects further requests from that worker.
 Each owned recording registers its final save with the provider. The player freezes
 and captures its last playhead before its layout disappears. Its registration
 retains the recording, listener, DB and pending save across unmount. The provider
-awaits those writes before stopping sync, awaiting `SyncService.destroy()` and
-closing SQLite. Explicit sign-out still attempts credential revocation after a cleanup failure. Reset shares
-the player and service drains with sign-out. The incoming account waits for cleanup.
+stops scheduling new sync work at handoff, waits for the player writes, then drains
+the retired service with `SyncService.destroy()` before closing SQLite. The audio
+overlay drops the outgoing track and its in-memory URL positions on account change. Explicit sign-out still attempts credential revocation after a cleanup failure. Reset shares
+the player and service drains with sign-out. A failed reset checkpoint restores
+access for the same owner and retains the failed save for retry. The incoming account waits for cleanup.
 
 If only the final audio position was lost because the asset disappeared or its
 update rolled back cleanly, sign-out first persists the remaining DB, then reports

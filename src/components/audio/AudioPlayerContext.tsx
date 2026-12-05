@@ -1,9 +1,14 @@
 import {
   createContext,
+  createEffect,
   createSignal,
+  on,
   type ParentComponent,
   useContext,
 } from "solid-js";
+
+import { useAuth } from "@/lib/auth/AuthContext";
+import type { AudioPositions } from "@/lib/media/audio-player-state";
 
 export interface AudioPlayerTrack {
   referenceId: string;
@@ -21,6 +26,11 @@ interface AudioPlayerContextValue {
   currentTrack: () => AudioPlayerTrack | null;
   openTrack: (track: AudioPlayerTrack, invoker?: HTMLElement) => void;
   closeTrack: () => void;
+  sessionPositions: (track: AudioPlayerTrack) => AudioPositions | undefined;
+  rememberPositions: (
+    track: AudioPlayerTrack,
+    positions: AudioPositions
+  ) => void;
   prepareTrackChange: () => Promise<void>;
   setPlayerSave: (
     track: AudioPlayerTrack,
@@ -37,7 +47,35 @@ export const AudioPlayerProvider: ParentComponent = (props) => {
 
   let returnFocus: HTMLElement | null = null;
   let saveBeforeChange: (() => Promise<void>) | null = null;
+  const { user, localDb } = useAuth();
+  const positions = new Map<string, AudioPositions>();
+  createEffect(
+    on([() => user()?.id, localDb], ([owner, db], previous) => {
+      if (!previous) return;
+      const accountChanged = previous[0] !== owner;
+      if (accountChanged) positions.clear();
+      if (accountChanged || (previous[1] && previous[1] !== db)) {
+        // Disposing the player freezes its auth-owned save before destroying media.
+        // A replacement account must never inherit the track or its focus target.
+        returnFocus = null;
+        saveBeforeChange = null;
+        setCurrentTrack(null);
+      }
+    })
+  );
   const value: AudioPlayerContextValue = {
+    sessionPositions: (track) =>
+      !track.assetId && track.listenerId === user()?.id
+        ? positions.get(track.referenceId)
+        : undefined,
+    rememberPositions(track, next) {
+      if (
+        !track.assetId &&
+        track === currentTrack() &&
+        track.listenerId === user()?.id
+      )
+        positions.set(track.referenceId, next);
+    },
     currentTrack,
     openTrack: (track, invoker) => {
       returnFocus = invoker ?? null;

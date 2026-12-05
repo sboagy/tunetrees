@@ -488,9 +488,22 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       await expect(ui.audioPlayerPlayToggle).toHaveText("Resume (,)");
       await expect(ui.audioPlayerTempoSlider).toHaveValue("0.75");
       await expect(ui.audioPlayerChosenStart).toHaveText("Chosen start 0:02");
-      await expect(ui.audioPlayerCurrentTime).toHaveText("0:04");
+      const savedSecond = Math.floor(expected.positions.playhead);
+      await expect(ui.audioPlayerCurrentTime).toHaveText(
+        `${Math.floor(savedSecond / 60)}:${String(savedSecond % 60).padStart(2, "0")}`
+      );
       await ui.audioPlayerPlayToggle.click();
-      await expect(ui.audioPlayerCurrentTime).toHaveText("0:05");
+      // Wait for the displayed clock to pass the actual saved fractional position.
+      await expect
+        .poll(async () => {
+          const [minutes, seconds] = (
+            (await ui.audioPlayerCurrentTime.textContent()) ?? ""
+          )
+            .split(":")
+            .map(Number);
+          return minutes * 60 + seconds;
+        })
+        .toBeGreaterThan(expected.positions.playhead);
       // Exercise the pagehide checkpoint without terminating the test page.
       // The SQLite write is asynchronous and playback continues while it settles.
       await peer.evaluate(() =>
@@ -501,7 +514,7 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
           const json = await readPersistedAudioState(peer, referenceId!);
           return JSON.parse(json ?? "{}").positions?.playhead;
         })
-        .toBeGreaterThanOrEqual(5);
+        .toBeGreaterThan(expected.positions.playhead);
       await expect(ui.audioPlayerPlayToggle).toHaveText("Pause (,)");
 
       await peer.getByTestId("audio-player-restart-button").click();

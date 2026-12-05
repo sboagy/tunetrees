@@ -23,7 +23,7 @@ interface ReferenceListProps {
   onEdit?: (reference: Reference) => void;
   onDelete?: (referenceId: string) => void;
   onReorder?: (referenceIds: string[]) => void;
-  failedAudioId?: string;
+  hasAudioOpenError?: (id: string) => boolean;
   onOpenReference?: (reference: Reference, invoker: HTMLButtonElement) => void;
   urlLabelByReferenceId?: ReadonlyMap<string, string>;
   showActions?: boolean;
@@ -263,7 +263,7 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
               {getReferencePrimaryLabel(itemProps.reference)}
             </button>
 
-            <Show when={props.failedAudioId === itemProps.reference.id}>
+            <Show when={props.hasAudioOpenError?.(itemProps.reference.id)}>
               <span role="alert" class="text-xs text-red-700 dark:text-red-300">
                 Couldn’t save this recording’s player changes.
               </span>

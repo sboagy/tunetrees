@@ -87,7 +87,24 @@ export function mergeAudioState(
     const edit = next.get(old.id);
     if (!edit) return [];
     const patch = changedFields(old, edit);
-    return Object.keys(patch).length ? [{ ...row, ...patch }] : [raw];
+    const merged = { ...row, ...patch };
+    if (
+      ("start" in patch || "end" in patch) &&
+      typeof merged.end === "number" &&
+      typeof merged.start === "number" &&
+      merged.end <= merged.start
+    ) {
+      // Concurrent endpoint edits crossed. Apply the musician's valid interval as a pair.
+      if (typeof edit.end === "number" && edit.end > edit.start) {
+        merged.start = edit.start;
+        merged.end = edit.end;
+      } else {
+        delete patch.start;
+        delete patch.end;
+        return [{ ...row, ...patch }];
+      }
+    }
+    return [merged];
   });
   for (const region of after.regions) {
     if (

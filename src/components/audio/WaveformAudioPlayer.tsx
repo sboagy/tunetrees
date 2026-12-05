@@ -66,6 +66,8 @@ type AudioRegionInstance = AudioRegion & {
 
 interface WaveformAudioPlayerProps {
   track: AudioPlayerTrack;
+  sessionPositions?: AudioPositions;
+  onPositionChange?: (positions: AudioPositions) => void;
   onPersistRequestChange?: (handler: (() => Promise<void>) | null) => void;
 }
 
@@ -373,6 +375,8 @@ function parseStoredAudioState(
 
 const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   const initialStoredState = parseStoredAudioState(props.track.regionsJson);
+  if (!props.track.assetId && props.sessionPositions)
+    initialStoredState.positions = props.sessionPositions;
   const { session, localDb, registerAudioSave } = useAuth();
   let registration: ReturnType<RegisterAudioSave> = null;
   const [frozen, setFrozen] = createSignal(false);
@@ -429,6 +433,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   let suppressNextRowClick = false;
   let objectUrlToRevoke: string | null = null;
   let draggingWaveform = false;
+  let waveformPointer: number | null = null;
+  let waveformReleased = false;
+  let rowPointer: number | null = null;
+  const [saveFailed, setSaveFailed] = createSignal(false);
+  const [retryingSave, setRetryingSave] = createSignal(false);
   const [dragPreview, setDragPreview] = createSignal<number | null>(null);
   const [activeLoopId, setActiveLoopId] = createSignal<string | null>(null);
   const activeLoop = createMemo(() => {
@@ -454,6 +463,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     );
   const currentTime = () => dragPreview() ?? transport.head();
   const isPlaying = () => transport.mode() === "playing";
+  const primaryButtonLabel = () => {
+    if (isPlaying()) return "Pause (,)";
+    return transport.mode() === "paused" ? "Resume (,)" : "Play (,)";
+  };
   let guides: ReturnType<typeof WaveformGuides.create> | undefined;
   createEffect(() => {
     if (isReady())
@@ -670,6 +683,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     )
       return;
     positions = next;
+    if (!target) props.onPositionChange?.(next);
     schedulePersist();
   }
 
@@ -683,16 +697,37 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       globalThis.clearTimeout(persistTimer);
     }
 
-    persistTimer = globalThis.setTimeout(async () => {
+    persistTimer = globalThis.setTimeout(() => {
       persistTimer = undefined;
-      try {
-        await captureSave()();
-      } catch (error) {
-        console.error("Failed to persist audio player state:", error);
-        toast.error("Could not save audio player state.");
-      }
+      void saveWhileOpen();
     }, 300);
   };
+
+  async function saveWhileOpen() {
+    try {
+      await captureSave()();
+    } catch (error) {
+      console.error("Failed to persist audio player state:", error);
+      setSaveFailed(true);
+    }
+  }
+
+  async function retrySave() {
+    if (retryingSave()) return;
+    setRetryingSave(true);
+    try {
+      await saveWhileOpen();
+    } finally {
+      setRetryingSave(false);
+    }
+  }
+
+  async function persistPendingDbChanges() {
+    if (needsDurability) {
+      await persistDb();
+      needsDurability = false;
+    }
+  }
 
   const captureSave = (): (() => Promise<void>) => {
     if (!db || !target || !hasPendingStateChanges) return async () => {};
@@ -701,44 +736,41 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     const seconds = audioElement?.duration;
     const length =
       typeof seconds === "number" && Number.isFinite(seconds) ? seconds : null;
-    return () =>
-      queueAudioSave(db, referenceId, async () => {
-        if (!registration?.canWrite())
-          throw new Error("Audio recording owner changed.");
-        if (revision > appliedRevision) {
-          const positionOnly =
-            JSON.stringify(accepted.regions) === JSON.stringify(next.regions) &&
-            JSON.stringify(accepted.settings) === JSON.stringify(next.settings);
-          const result = updateAudioAssetState(
-            db,
-            target,
-            (json) => mergeAudioState(json, accepted, next),
-            length,
-            positionOnly && !needsDurability
+    const persistSnapshot = async () => {
+      if (!registration?.canWrite())
+        throw new Error("Audio recording owner changed.");
+      if (revision > appliedRevision) {
+        const positionOnly =
+          JSON.stringify(accepted.regions) === JSON.stringify(next.regions) &&
+          JSON.stringify(accepted.settings) === JSON.stringify(next.settings);
+        const result = updateAudioAssetState(
+          db,
+          target,
+          (json) => mergeAudioState(json, accepted, next),
+          length,
+          positionOnly && !needsDurability
+        );
+        if (result === "missing") {
+          targetRemoved = true;
+          await persistPendingDbChanges();
+          const missing = new RemovedAudioRecording(
+            "The saved audio recording has been removed."
           );
-          if (result === "missing") {
-            targetRemoved = true;
-            if (needsDurability) {
-              await persistDb();
-              needsDurability = false;
-            }
-            const missing = new RemovedAudioRecording(
-              "The saved audio recording has been removed."
-            );
-            throw positionOnly
-              ? new UnsavedAudioPosition(missing.message, { cause: missing })
-              : missing;
-          }
-          accepted = next;
-          if (result === "updated") needsDurability = true;
-          appliedRevision = revision;
+          throw positionOnly
+            ? new UnsavedAudioPosition(missing.message, { cause: missing })
+            : missing;
         }
-        if (needsDurability) {
-          await persistDb();
-          needsDurability = false;
-        }
-        if (editRevision === revision) hasPendingStateChanges = false;
-      });
+        accepted = next;
+        if (result === "updated") needsDurability = true;
+        appliedRevision = revision;
+      }
+      await persistPendingDbChanges();
+      if (editRevision === revision) {
+        hasPendingStateChanges = false;
+        setSaveFailed(false);
+      }
+    };
+    return () => queueAudioSave(db, referenceId, persistSnapshot);
   };
 
   const cancelPersistTimer = () => {
@@ -898,6 +930,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     modifiers?: RegionListModifiers,
     startDrag = false
   ) => {
+    if (!isReady() || frozen()) return;
     if (modifiers?.shiftKey) setRangeSelection(regionId);
     else if (modifiers?.metaKey || modifiers?.ctrlKey)
       toggleSelectionMembership(regionId);
@@ -927,10 +960,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     regionId: string,
     event: PointerEvent
   ) => {
-    if (event.button !== 0) {
+    if (event.button !== 0 || rowPointer !== null || !isReady()) {
       return;
     }
 
+    rowPointer = event.pointerId;
     suppressNextRowClick = true;
     event.preventDefault();
     applyRegionListSelection(regionId, event, true);
@@ -945,8 +979,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     applyRegionListSelection(regionId, event);
   };
 
-  const handleRegionListPointerEnter = (regionId: string) => {
-    if (!isDragSelecting()) {
+  const handleRegionListPointerEnter = (
+    regionId: string,
+    event: PointerEvent
+  ) => {
+    if (!isDragSelecting() || event.pointerId !== rowPointer) {
       return;
     }
 
@@ -1143,7 +1180,19 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     } else handlePlayPause();
   };
 
-  const handlePointerUp = () => {
+  const beginWavePointer = (event: PointerEvent) => {
+    if (waveformPointer !== null || event.button !== 0) return;
+    waveformPointer = event.pointerId;
+    waveformReleased = false;
+  };
+  const finishPointer = (event: PointerEvent) => {
+    if (event.pointerId === waveformPointer) {
+      waveformReleased = event.type === "pointerup";
+      waveformPointer = null;
+    }
+    if (rowPointer !== event.pointerId) return;
+    rowPointer = null;
+    if (event.type === "pointercancel") suppressNextRowClick = false;
     setIsDragSelecting(false);
     setDragSelectionAnchorId(null);
   };
@@ -1160,7 +1209,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         freezePlayer
       );
     document.addEventListener("visibilitychange", visibilityChanged);
-    window.addEventListener("pagehide", backgroundCheckpoint);
+    globalThis.addEventListener("pagehide", backgroundCheckpoint);
     props.onPersistRequestChange?.(async () => {
       if (frozen()) {
         await registration?.finish();
@@ -1325,7 +1374,6 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         draggingWaveform = true;
         // The plugin previews renderer moves. Only the release seeks the media.
         waveSurfer?.toggleInteraction(false);
-        releaseLoop();
       });
       waveSurfer.on("interaction", (time) => {
         if (draggingWaveform) setDragPreview(time);
@@ -1338,7 +1386,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         draggingWaveform = false;
         waveSurfer?.toggleInteraction(true);
         setDragPreview(null);
-        transport.choose(fraction * duration());
+        if (waveformReleased) {
+          releaseLoop();
+          transport.choose(fraction * duration());
+        }
+        waveformReleased = false;
       });
       waveSurfer.on("error", (error) => {
         const message = error instanceof Error ? error.message : String(error);
@@ -1412,7 +1464,14 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
     document.addEventListener("keydown", handleAnnotationHotkeys);
     document.addEventListener("keydown", handleTransportHotkeys);
-    document.addEventListener("pointerup", handlePointerUp);
+    waveformContainerRef?.addEventListener(
+      "pointerdown",
+      beginWavePointer,
+      true
+    );
+    // WaveSurfer reports both release and cancellation as dragend on window.
+    globalThis.addEventListener("pointerup", finishPointer, true);
+    globalThis.addEventListener("pointercancel", finishPointer, true);
   });
 
   onCleanup(() => {
@@ -1423,7 +1482,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         navigator.mediaSession.setActionHandler(action, null);
     }
     document.removeEventListener("visibilitychange", visibilityChanged);
-    window.removeEventListener("pagehide", backgroundCheckpoint);
+    globalThis.removeEventListener("pagehide", backgroundCheckpoint);
     if (registration) {
       // Capture before destroy. Auth retains this snapshot and any failed save
       // for a teardown retry even if the layout unmounts first.
@@ -1436,7 +1495,13 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
     document.removeEventListener("keydown", handleAnnotationHotkeys);
     document.removeEventListener("keydown", handleTransportHotkeys);
-    document.removeEventListener("pointerup", handlePointerUp);
+    waveformContainerRef?.removeEventListener(
+      "pointerdown",
+      beginWavePointer,
+      true
+    );
+    globalThis.removeEventListener("pointerup", finishPointer, true);
+    globalThis.removeEventListener("pointercancel", finishPointer, true);
 
     waveSurfer?.destroy();
     waveSurfer = null;
@@ -1468,11 +1533,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
             data-testid="audio-player-play-toggle"
           >
             {isPlaying() ? <Pause class="h-4 w-4" /> : <Play class="h-4 w-4" />}
-            {isPlaying()
-              ? "Pause (,)"
-              : transport.mode() === "paused"
-                ? "Resume (,)"
-                : "Play (,)"}
+            {primaryButtonLabel()}
           </button>
           <button
             type="button"
@@ -1502,6 +1563,22 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           data-testid="audio-player-waveform"
         />
 
+        <Show when={saveFailed()}>
+          <div
+            role="alert"
+            class="flex items-center gap-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300"
+          >
+            <span>Couldn’t save your player changes.</span>
+            <button
+              type="button"
+              class="min-h-11 px-2 underline"
+              disabled={retryingSave()}
+              onClick={() => void retrySave()}
+            >
+              {retryingSave() ? "Saving…" : "Retry"}
+            </button>
+          </div>
+        </Show>
         <Show when={errorMessage()}>
           <p class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
             {errorMessage()}
@@ -1537,13 +1614,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           >
             Chosen start {formatTime(transport.start())}
           </span>
-          <span role="status" class="sr-only">
-            {transport.announcement()}
-          </span>
+          <output class="sr-only">{transport.announcement()}</output>
           <Show when={isReady() && !transport.canRestart()}>
-            <span role="status" class="text-sm text-foreground">
+            <output class="text-sm text-foreground">
               Choose an earlier start to play from there.
-            </span>
+            </output>
           </Show>
 
           <label class="flex min-w-0 max-w-full items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
@@ -1742,8 +1817,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                     const kind = getAudioRegionKind(region);
                     return (
                       <li
-                        onPointerEnter={() =>
-                          handleRegionListPointerEnter(region.id)
+                        onPointerEnter={(event) =>
+                          handleRegionListPointerEnter(region.id, event)
                         }
                         class="grid w-full grid-cols-[minmax(0,1fr)_6.5rem_auto] items-center gap-2 rounded-lg border px-2 py-1 text-left transition-colors"
                         data-selected={
@@ -1763,6 +1838,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                       >
                         <button
                           type="button"
+                          disabled={!isReady() || frozen()}
                           onPointerDown={(event) =>
                             handleRegionListPointerDown(region.id, event)
                           }

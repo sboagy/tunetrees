@@ -6,9 +6,16 @@ import { useAudioPlayer } from "./AudioPlayerContext";
 const WaveformAudioPlayer = lazy(() => import("./WaveformAudioPlayer"));
 
 export const AudioPlayerOverlay: Component = () => {
-  const { currentTrack, closeTrack, prepareTrackChange, setPlayerSave } =
-    useAudioPlayer();
-  let isClosing = false;
+  const {
+    currentTrack,
+    closeTrack,
+    prepareTrackChange,
+    setPlayerSave,
+    sessionPositions,
+    rememberPositions,
+  } = useAudioPlayer();
+  const [closingTrack, setClosingTrack] =
+    createSignal<ReturnType<typeof currentTrack>>(null);
   let dialog: HTMLDialogElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   const [closeError, setCloseError] = createSignal<{
@@ -17,29 +24,30 @@ export const AudioPlayerOverlay: Component = () => {
   }>();
 
   const handleClose = async () => {
-    if (isClosing) {
+    const track = currentTrack();
+    if (!track || closingTrack() === track) {
       return;
     }
 
-    isClosing = true;
-    const closingTrack = currentTrack();
+    setCloseError(undefined);
+    setClosingTrack(track);
 
     try {
       await prepareTrackChange();
-      if (currentTrack() === closingTrack) {
+      if (currentTrack() === track) {
         dialog?.close();
         closeTrack();
       }
     } catch (error) {
-      if (currentTrack() === closingTrack)
+      if (currentTrack() === track)
         setCloseError({
-          track: closingTrack,
+          track,
           message: isRemovedAudioRecording(error)
             ? "This recording was removed. Close the player to leave."
             : "Couldn’t save your player changes. Close the player again to retry.",
         });
     } finally {
-      isClosing = false;
+      if (closingTrack() === track) setClosingTrack(null);
     }
   };
 
@@ -110,6 +118,11 @@ export const AudioPlayerOverlay: Component = () => {
               </button>
             </div>
 
+            <Show when={closingTrack() === track}>
+              <output class="block px-4 pt-2 text-sm text-slate-700 dark:text-slate-200">
+                Saving…
+              </output>
+            </Show>
             <Show when={closeError()?.track === track}>
               <p
                 role="alert"
@@ -128,6 +141,8 @@ export const AudioPlayerOverlay: Component = () => {
               >
                 <WaveformAudioPlayer
                   track={track}
+                  sessionPositions={sessionPositions(track)}
+                  onPositionChange={(next) => rememberPositions(track, next)}
                   onPersistRequestChange={(handler) => {
                     setPlayerSave(track, handler);
                   }}
