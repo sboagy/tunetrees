@@ -244,6 +244,10 @@ export class TuneTreesPage {
   readonly audioPlayerZoomValue: Locator;
   readonly audioPlayerLoopToggle: Locator;
   readonly audioPlayerWaveform: Locator;
+  readonly audioPlayerStop: Locator;
+  readonly audioPlayerCurrentTime: Locator;
+  readonly audioPlayerChosenStart: Locator;
+  readonly audioPlayerStartSlider: Locator;
   readonly audioPlayerAddRegionButton: Locator;
   readonly audioPlayerAddBeatButton: Locator;
   readonly audioPlayerRegionList: Locator;
@@ -613,6 +617,10 @@ export class TuneTreesPage {
     this.audioPlayerZoomValue = page.getByTestId("audio-player-zoom-value");
     this.audioPlayerLoopToggle = page.getByTestId("audio-player-loop-toggle");
     this.audioPlayerWaveform = page.getByTestId("audio-player-waveform");
+    this.audioPlayerStop = page.getByTestId("audio-player-stop-button");
+    this.audioPlayerCurrentTime = page.getByTestId("audio-player-current-time");
+    this.audioPlayerChosenStart = page.getByTestId("audio-player-chosen-start");
+    this.audioPlayerStartSlider = page.getByTestId("audio-player-start-slider");
     this.audioPlayerAddRegionButton = page.getByTestId(
       "audio-player-add-region-button"
     );

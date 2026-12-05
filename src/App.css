@@ -734,3 +734,115 @@
     overflow: visible;
   }
 }
+
+/* The guide spans the scrollable recording, below the cursor and draggable regions. */
+.audio-player-waveform ::part(loop-guide) {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  overflow: hidden;
+  background: linear-gradient(
+    to right,
+    hsl(var(--background) / 0.7) 0 var(--loop-start),
+    transparent var(--loop-start) var(--loop-end),
+    hsl(var(--background) / 0.7) var(--loop-end) 100%
+  );
+}
+
+.audio-player-waveform ::part(active-loop-frame) {
+  position: absolute;
+  inset: 0 calc(100% - var(--loop-end)) 0 var(--loop-start);
+  box-shadow: inset 0 0 0 2px hsl(var(--primary));
+  display: flex;
+  align-items: flex-end;
+}
+
+.audio-player-waveform ::part(active-loop-label) {
+  margin: 2px;
+  padding: 1px 4px;
+  border-radius: 2px;
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+  font: 600 12px / 16px system-ui;
+  white-space: nowrap;
+}
+
+.audio-player-waveform ::part(region-content) {
+  position: relative;
+  top: 1.25rem;
+  border-radius: 2px;
+  background: hsl(var(--card) / 0.94);
+  color: hsl(var(--card-foreground));
+  font: 500 12px / 16px system-ui;
+  white-space: nowrap;
+}
+
+.dark .audio-player-waveform ::part(progress) {
+  /* Keep the played bars visible against the dark waveform surface. */
+  filter: invert(0.75);
+}
+
+.audio-player-waveform ::part(start-caption) {
+  display: block;
+  border-radius: 2px;
+  padding: 0 4px;
+  color: white;
+  background: #075985;
+  font: 600 12px / 18px system-ui;
+}
+
+.audio-player-waveform ::part(start-flag) {
+  position: absolute;
+  top: 0;
+  min-height: 32px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ew-resize;
+  white-space: nowrap;
+}
+
+.audio-player-waveform ::part(start-flag):focus-visible {
+  outline: 2px solid hsl(var(--foreground));
+  outline-offset: 1px;
+}
+
+@media (any-pointer: coarse) {
+  .audio-player-waveform ::part(start-flag) {
+    min-width: 44px;
+    min-height: 44px;
+    box-sizing: border-box;
+  }
+}
+
+/* Allow stacked annotation labels to scroll into reach on a short waveform. */
+.audio-player-waveform ::part(scroll) {
+  overflow-y: auto;
+}
+
+/* Keep the name reachable below Start and clear of the left resize handle. */
+.audio-player-waveform ::part(loop-name) {
+  top: 32px;
+  margin-inline-start: 7px;
+  min-height: 32px;
+  padding-inline: 6px;
+  border: 1px solid hsl(var(--border));
+  cursor: pointer;
+}
+
+.audio-player-waveform ::part(loop-name):hover {
+  text-decoration: underline;
+}
+
+.audio-player-waveform ::part(loop-name):focus-visible {
+  outline: 2px solid hsl(var(--foreground));
+  outline-offset: 1px;
+}
+
+@media (any-pointer: coarse) {
+  .audio-player-waveform ::part(loop-name) {
+    top: 44px;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

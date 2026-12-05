@@ -67,7 +67,7 @@ export function useRolloverStateMachine(
   onCleanup(() => clearInterval(timer));
 
   const rolloverStatus = createMemo<RolloverStatus>(() => {
-    const ready = props.queueReady() === true && !props.queueReady.loading;
+    const ready = props.queueReady.state === "ready";
     const manual = props.isManual();
     const queueDay = props.queueDate();
     const today = wallClockDate();

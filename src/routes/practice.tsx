@@ -14,8 +14,10 @@ import {
   createMemo,
   createResource,
   createSignal,
+  Match,
   onMount,
   Show,
+  Switch,
 } from "solid-js";
 import { toast } from "solid-sonner";
 import { AIChatDrawer } from "../components/ai/AIChatDrawer";
@@ -294,7 +296,14 @@ const PracticePage: Component = () => {
       `Queue date changed to: ${date.toISOString()}, preview: ${isPreview}`
     );
 
-    await setManualDate(date);
+    try {
+      await setManualDate(date);
+    } catch (error) {
+      console.error("[PracticePage] Failed to open selected queue", error);
+      toast.error("Could not open the selected queue. Try again.");
+      return;
+    }
+    if (queueReady.error) return;
     incrementPracticeListStagedChanged();
 
     const dateStr = queueDate().toLocaleDateString();
@@ -304,6 +313,22 @@ const PracticePage: Component = () => {
       });
     } else {
       toast.success(`Switched to queue for ${dateStr}`);
+    }
+  };
+
+  const [openingLatest, setOpeningLatest] = createSignal(false);
+  const openLatestQueue = async () => {
+    if (openingLatest()) return;
+    setOpeningLatest(true);
+    try {
+      await selectLatestQueueDate();
+      // The latest date can already be selected when its list read failed.
+      incrementPracticeListStagedChanged();
+    } catch (error) {
+      console.error("[PracticePage] Failed to open most recent queue", error);
+      toast.error("Could not open the most recent queue. Try again.");
+    } finally {
+      setOpeningLatest(false);
     }
   };
 
@@ -408,7 +433,7 @@ const PracticePage: Component = () => {
         recentQueueDates={recentQueueDates()}
         hasMoreRecentQueues={hasMoreRecentQueueDates()}
         onQueueDateChange={handleQueueDateChange}
-        onSelectLatestQueue={selectLatestQueueDate}
+        onSelectLatestQueue={openLatestQueue}
         onLoadMoreRecentQueues={loadMoreRecentQueueDates}
         onQueueReset={handleQueueReset}
         showSubmitted={showSubmitted()}
@@ -452,9 +477,21 @@ const PracticePage: Component = () => {
       </Show>
       <div class={GRID_CONTENT_CONTAINER}>
         <Show when={isPracticeGateOpen()} fallback={renderPracticeFallback()}>
-          <Show
-            when={!flashcardMode()}
-            fallback={
+          <Switch>
+            <Match when={practiceListError()}>
+              <div class="space-y-3 p-4">
+                <p role="alert">Could not load the selected practice queue.</p>
+                <Button
+                  variant="outline"
+                  disabled={openingLatest()}
+                  onClick={openLatestQueue}
+                  data-testid="practice-recover-latest-queue"
+                >
+                  Most Recent Queue
+                </Button>
+              </div>
+            </Match>
+            <Match when={flashcardMode()}>
               <FlashcardView
                 tunes={filteredPracticeList}
                 fieldVisibility={flashcardFieldVisibility()}
@@ -467,26 +504,26 @@ const PracticePage: Component = () => {
                 userId={userId()!}
                 repertoireId={currentRepertoireId()!}
               />
-            }
-          >
-            <TunesGridScheduled
-              userId={userId()!}
-              repertoireId={currentRepertoireId()!}
-              tablePurpose="scheduled"
-              onRecallEvalChange={handleRecallEvalChange}
-              getEvaluationModel={getEvaluationModel}
-              onPracticeAgain={practiceAgain}
-              onRetryEvaluation={retryEvaluation}
-              onGoalChange={handleGoalChange}
-              onScheduledChange={handleScheduledChange}
-              onTuneSelect={handleTuneSelect}
-              evaluations={evaluations()}
-              onTableInstanceChange={setTableInstance}
-              practiceListData={filteredPracticeList()}
-              isLoading={practiceListLoading()}
-              loadError={practiceListError()}
-            />
-          </Show>
+            </Match>
+            <Match when={!flashcardMode()}>
+              <TunesGridScheduled
+                userId={userId()!}
+                repertoireId={currentRepertoireId()!}
+                tablePurpose="scheduled"
+                onRecallEvalChange={handleRecallEvalChange}
+                getEvaluationModel={getEvaluationModel}
+                onPracticeAgain={practiceAgain}
+                onRetryEvaluation={retryEvaluation}
+                onGoalChange={handleGoalChange}
+                onScheduledChange={handleScheduledChange}
+                onTuneSelect={handleTuneSelect}
+                evaluations={evaluations()}
+                onTableInstanceChange={setTableInstance}
+                practiceListData={filteredPracticeList()}
+                isLoading={practiceListLoading()}
+              />
+            </Match>
+          </Switch>
         </Show>
       </div>
 

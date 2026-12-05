@@ -130,6 +130,8 @@ of `drizzle/migrations/sqlite`; it does not generate or modify migrations.
    BYOS audio uses `src/lib/byos/draft-store.ts` in the separate `tunetrees-byos-drafts` IndexedDB database. Unsaved OAuth snapshots are distinct from submitted upload drafts. `ByosUploadMaintenance` replays submitted drafts while online and authorized, with per-user Web Locks, stable upload/reference IDs, pinned destinations, and atomic local reference/asset creation. Refresh tokens remain in the separate secret store; neither draft files nor tokens enter sync.
    Completed storage setup is versioned, non-secret `user_profile.byos_storage_config` metadata (provider and folder ID/name), paired with `byos_provider`. Setup lives in the existing User Settings overlay's Storage provider tab. Opening that dialog preserves the underlying reference form; OAuth redirects persist/restore the form and selected file. Google uploads specify the folder parent; Dropbox uses a configurable subfolder inside its app sandbox. Destination changes affect future uploads only, preserving existing BYOS and R2 locators.
    Legacy scheduled-audio lookahead neither fetches `byos:` locators nor evicts their cached blobs. Private provider caches are populated by the BYOS playback resolver, independently of the legacy pin window.
+   For an uploaded reference recording, the audio player keeps the chosen start and playhead with marks and tempo in `media_asset.regions_json`. Player saves read the listener’s current recording row and merge local edits in one SQLite transaction. The usual media-asset sync triggers carry the result across devices. URL-only playback has no owned row to update.
+
 7. `AuthContext` starts the oosync sync service with the local DB, auth session, and any request overrides, and also runs offline-media maintenance (draft upload replay plus pinned-audio lookahead prefetch) when the app is online.
 8. The browser sends pending changes and pull state to the Cloudflare Worker via `/api/sync`, while legacy authenticated media uploads/downloads go through `/api/media/*`. Google Drive OAuth code/refresh exchanges use the stateless `/api/byos/google/token` proxy; BYOS binary transfers never traverse the Worker.
 9. The worker evaluates generated sync rules, applies push policy against Postgres, pulls matching remote rows, and returns remote changes.
@@ -243,11 +245,33 @@ are rechecked after persistence before recovery is cleared. This guards completi
 side effects; it does not cancel an in-flight oosync request or an export already
 started while its owner was active. Persistence performed internally by oosync
 before invoking the callback is outside this consumer-side guard.
-Sign-out additionally invalidates the service, hides its local DB from the UI,
-and awaits `SyncService.destroy()` before closing SQLite and revoking credentials.
-Replacement sign-in waits for that cleanup; failed teardown blocks closing and
-replacement initialization. Reset and sign-out share pending service teardown so
-neither can close or clear SQLite while the other is still draining.
+
+On sign-out or account switch, the auth provider invalidates sync callback ownership,
+hides the retiring DB from the UI and closes admission to new **player** saves.
+During explicit sign-out, a request the service already admitted can finish under
+the same account while SQLite remains open. Request ownership is checked before
+and after resolving sync filters. An account change or a finished service drain
+rejects further requests from that worker.
+Each owned recording registers its final save with the provider. The player freezes
+and captures its last playhead before its layout disappears. Its registration
+retains the recording, listener, DB and pending save across unmount. The provider
+calls `SyncService.destroy()` at handoff to close admission from timers and
+Realtime immediately. It waits for both the player writes and already-admitted
+sync work to settle before closing SQLite. The audio
+overlay drops the outgoing track and its in-memory URL positions on account change. Explicit sign-out still attempts credential revocation after a cleanup failure. Reset shares
+the player and service drains with sign-out. A failed reset checkpoint restores
+access for the same owner and retains the failed save for retry. If sync teardown
+fails, the intact DB is available to its owner and the retired service must drain
+before another worker starts. The incoming account waits for cleanup. A password
+sign-in during cleanup can retry one failure. A persistent failure offers Retry
+to the signed-in musician and keeps the previous database private.
+
+If only the final audio position was lost because the asset disappeared or its
+update rolled back cleanly, sign-out first persists the remaining DB, then reports
+the loss through the app-level toast and continues. Mixed annotation or settings
+failures, uncertain transaction outcomes and failed durability checks block teardown
+for retry. Background and page-exit checkpoints are best effort. An ordinary player
+close waits for local persistence.
 
 A service operation may perform an upload/download followed by another download.
 Full-pull completion metadata retains the first full pull's generation across both

@@ -8,7 +8,13 @@
  */
 
 import { GripVertical, SquarePen, Trash2 } from "lucide-solid";
-import { type Component, createSignal, For, Show } from "solid-js";
+import {
+  type Component,
+  createSignal,
+  createUniqueId,
+  For,
+  Show,
+} from "solid-js";
 import { Button } from "@/components/ui/button";
 import type { Reference } from "@/lib/db/queries/references";
 
@@ -17,7 +23,8 @@ interface ReferenceListProps {
   onEdit?: (reference: Reference) => void;
   onDelete?: (referenceId: string) => void;
   onReorder?: (referenceIds: string[]) => void;
-  onOpenReference?: (reference: Reference) => void;
+  audioSaveState?: (id: string) => "failed" | "retrying" | undefined;
+  onOpenReference?: (reference: Reference, invoker: HTMLButtonElement) => void;
   urlLabelByReferenceId?: ReadonlyMap<string, string>;
   showActions?: boolean;
   groupByType?: boolean;
@@ -85,6 +92,7 @@ function groupReferencesByType(
 }
 
 export const ReferenceList: Component<ReferenceListProps> = (props) => {
+  const listId = createUniqueId();
   const showActions = () => props.showActions ?? true;
   const canReorder = () => props.canReorder ?? true;
   const canEditReference = (reference: Reference) =>
@@ -106,9 +114,12 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
   const [dragOverRefId, setDragOverRefId] = createSignal<string | null>(null);
 
   // Handle opening link in new tab
-  const handleOpenReference = (reference: Reference) => {
+  const handleOpenReference = (
+    reference: Reference,
+    invoker: HTMLButtonElement
+  ) => {
     if (props.onOpenReference) {
-      props.onOpenReference(reference);
+      props.onOpenReference(reference, invoker);
       return;
     }
 
@@ -193,6 +204,11 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
 
   // Render a single reference item
   const ReferenceItem: Component<{ reference: Reference }> = (itemProps) => {
+    let titleButton: HTMLButtonElement | undefined;
+    const audioSaveState = () =>
+      itemProps.reference.refType === "audio"
+        ? props.audioSaveState?.(itemProps.reference.id)
+        : undefined;
     const referenceItemClasses = () => {
       if (draggedRefId() === itemProps.reference.id) {
         return "list-none flex items-start gap-3 p-3 bg-white dark:bg-gray-800 rounded-lg border transition-all group opacity-50 border-gray-400/50 dark:border-gray-500/50";
@@ -238,15 +254,47 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
           <div class="flex items-center gap-1">
             <button
               type="button"
-              onClick={() => handleOpenReference(itemProps.reference)}
+              onClick={(e) =>
+                handleOpenReference(itemProps.reference, e.currentTarget)
+              }
               class="flex-1 min-w-0 text-left text-blue-600 dark:text-blue-400 hover:underline font-medium break-words"
+              disabled={audioSaveState() === "retrying"}
               title="Open reference"
               aria-label="Open reference"
+              ref={titleButton}
+              id={`${listId}-title-${itemProps.reference.id}`}
               data-testid={`reference-link-${itemProps.reference.id}`}
             >
               {getReferencePrimaryLabel(itemProps.reference)}
             </button>
 
+            <Show when={audioSaveState()}>
+              <Show
+                when={audioSaveState() === "failed"}
+                fallback={<output class="text-xs">Saving…</output>}
+              >
+                <span
+                  role="alert"
+                  class="text-xs text-red-700 dark:text-red-300"
+                >
+                  Couldn’t save this recording’s player changes.
+                </span>
+              </Show>
+              <Button
+                disabled={audioSaveState() === "retrying"}
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={(e) =>
+                  handleOpenReference(
+                    itemProps.reference,
+                    titleButton ?? e.currentTarget
+                  )
+                }
+              >
+                Retry
+              </Button>
+            </Show>
             <Show when={showActions() && canEditReference(itemProps.reference)}>
               <div class="flex gap-1 flex-shrink-0 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
                 <Show when={props.onEdit}>
@@ -316,7 +364,10 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
           >
             <button
               type="button"
-              onClick={() => handleOpenReference(itemProps.reference)}
+              onClick={(e) =>
+                handleOpenReference(itemProps.reference, e.currentTarget)
+              }
+              id={`${listId}-url-${itemProps.reference.id}`}
               class="mt-1 block break-all text-left text-xs text-gray-400 hover:text-blue-500 dark:text-gray-500 dark:hover:text-blue-400"
             >
               {getReferenceUrlLabel(itemProps.reference)}
