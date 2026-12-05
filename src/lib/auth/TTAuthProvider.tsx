@@ -515,6 +515,21 @@ const TTInner: ParentComponent = (props) => {
   const retiringSyncServices = new Set<SyncService>();
   let needsSignOutCleanup = false;
   const [handoffRetry, setHandoffRetry] = createSignal(0);
+  const [handoffRecovery, setHandoffRecovery] = createSignal<{
+    owner: string;
+    pending: boolean;
+  }>();
+  function retryHandoff(owner: string) {
+    if (
+      disposed ||
+      rhizome.user()?.id !== owner ||
+      !needsSignOutCleanup ||
+      signOutCleanup
+    )
+      return;
+    setHandoffRecovery({ owner, pending: true });
+    setHandoffRetry((retry) => retry + 1);
+  }
   let signedOutDbClosed = false;
   let audioLifetime: ReturnType<typeof createAudioSaveLifetime> | undefined;
   const [handoff, setHandoff] = createSignal(false);
@@ -555,13 +570,10 @@ const TTInner: ParentComponent = (props) => {
     stopSyncWorker = null;
     syncServiceInstance = null;
   };
-  const retireSync = () => {
+  const drainSync = () => {
     const service = syncServiceInstance;
     stopSync();
     if (service) retiringSyncServices.add(service);
-  };
-  const drainSync = () => {
-    retireSync();
     // Keep detached services until teardown succeeds, including across an
     // overlapping reset/sign-out or a retry after subscription cleanup fails.
     syncShutdown ??= (async () => {
@@ -574,6 +586,16 @@ const TTInner: ParentComponent = (props) => {
     });
     return syncShutdown;
   };
+  async function drainPlayerAndSync(onPositionLoss?: () => Promise<void>) {
+    // destroy() closes admission synchronously, including Realtime. Wait for
+    // both operations even on failure so a retry cannot race an older write.
+    const [sync, player] = await Promise.allSettled([
+      drainSync(),
+      audioLifetime?.drain(onPositionLoss),
+    ]);
+    if (sync.status === "rejected") throw sync.reason;
+    if (player.status === "rejected") throw player.reason;
+  }
   onCleanup(() => {
     disposed = true;
     audioLifetime?.invalidate();
@@ -968,7 +990,8 @@ const TTInner: ParentComponent = (props) => {
     isAnonymousUser: boolean
   ): Promise<void> {
     const ownsLifetime = captureLifetime(authUserId);
-    const isCurrentStartup = () => ownsLifetime() && localDb() === db;
+    const isCurrentStartup = () =>
+      ownsLifetime() && localDb() === db && retiringSyncServices.size === 0;
     if (!isCurrentStartup()) return;
     markSyncBaselineEvent("sync-worker:start", {
       userId: authUserId,
@@ -1767,15 +1790,11 @@ const TTInner: ParentComponent = (props) => {
     // either step can synchronously unmount the layout.
     signOutCleanup = Promise.resolve()
       .then(async () => {
-        await playerDrain;
+        await handoffDrain;
         await resetClearing;
-        const drained = drainSync();
         autoPersistCleanup?.();
         autoPersistCleanup = null;
         setLocalDb(null);
-        setUserIdInt(null);
-        setInitialSyncComplete(false);
-        await drained;
         await closeSqliteDb();
         needsSignOutCleanup = false;
         signedOutDbClosed = true;
@@ -1783,14 +1802,15 @@ const TTInner: ParentComponent = (props) => {
       .finally(() => {
         signOutCleanup = null;
       });
-    retireSync();
-    const playerDrain = audioLifetime?.drain(async () => {
+    const handoffDrain = drainPlayerAndSync(async () => {
       // Prove the remaining DB (including other writes) is durable before
       // releasing an isolated, rolled-back player position.
       await persistDb();
       toast.error("Couldn’t save your audio position.");
     });
     setHandoff(true);
+    setUserIdInt(null);
+    setInitialSyncComplete(false);
     return signOutCleanup;
   }
 
@@ -1814,6 +1834,8 @@ const TTInner: ParentComponent = (props) => {
           try {
             await cleanupOnSignOut();
           } catch (error) {
+            if (!disposed && rhizome.user()?.id === currentUser.id)
+              setHandoffRecovery({ owner: currentUser.id, pending: false });
             console.error(
               "[TTAuthProvider] Previous database shutdown failed:",
               error
@@ -1822,6 +1844,7 @@ const TTInner: ParentComponent = (props) => {
           }
           if (disposed || rhizome.user()?.id !== currentUser.id) return;
         }
+        setHandoffRecovery(undefined);
         const pendingInjection = injectedTestInitialization;
         if (pendingInjection) {
           invalidateOwnership();
@@ -1892,14 +1915,17 @@ const TTInner: ParentComponent = (props) => {
       emailDomain: email.includes("@") ? email.split("@").at(-1) : null,
     });
     const result = await supabase.auth.signInWithPassword({ email, password });
-    // Auth may retain the same user object when the musician retries signing in.
+    // A successful password attempt earns one retry even if the outgoing
+    // checkpoint is still pending. Further failures wait for an explicit Retry.
+    const owner = result.data?.user?.id;
     if (
       !result.error &&
+      owner &&
       needsSignOutCleanup &&
-      !signOutCleanup &&
-      result.data.user?.id === rhizome.user()?.id
+      owner === rhizome.user()?.id
     ) {
-      setHandoffRetry((retry) => retry + 1);
+      if (signOutCleanup) void signOutCleanup.catch(() => retryHandoff(owner));
+      else retryHandoff(owner);
     }
     markSyncBaselineEvent("auth:password-sign-in:done", {
       success: !result.error,
@@ -2216,29 +2242,29 @@ const TTInner: ParentComponent = (props) => {
       const db = localDb();
       const restartSync =
         !publishedForInjection && import.meta.env.VITE_DISABLE_SYNC !== "true";
-      retireSync();
-      const playerDrain = lifetime?.drain();
+      const drains = drainPlayerAndSync();
       setHandoff(true);
       try {
-        await playerDrain;
+        await drains;
       } catch (error) {
-        // SQLite is still intact. Retain detached saves for an explicit retry.
-        if (ownsReset() && db) {
-          await drainSync();
-          if (ownsReset()) {
-            lifetime?.resumeAdmission();
-            setHandoff(false);
-            if (restartSync)
-              await startSyncWorkerForUser(
-                db,
-                currentUser.id,
-                isUserAnonymous(currentUser)
-              );
-          }
+        // SQLite has not been cleared. Keep failed saves/services for retry.
+        if (
+          ownsReset() &&
+          db &&
+          localDb() === db &&
+          publishedOwner === currentUser.id
+        ) {
+          lifetime?.resumeAdmission();
+          setHandoff(false);
+          if (restartSync)
+            await startSyncWorkerForUser(
+              db,
+              currentUser.id,
+              isUserAnonymous(currentUser)
+            );
         }
         throw error;
       }
-      if (ownsReset()) await drainSync();
 
       if (!ownsReset()) {
         throw new Error(
@@ -2437,6 +2463,33 @@ const TTInner: ParentComponent = (props) => {
         data-initial-sync-complete={String(initialSyncComplete())}
         style={{ display: "contents" }}
       >
+        <Show
+          when={
+            handoffRecovery()?.owner === rhizome.user()?.id && handoffRecovery()
+          }
+        >
+          {(recovery) => (
+            <div class="flex items-center gap-3 p-3 text-foreground">
+              <Show
+                when={!recovery().pending}
+                fallback={<output>Saving local changes…</output>}
+              >
+                <span role="alert">
+                  Couldn’t finish saving the previous account’s changes. Retry
+                  to open this account.
+                </span>
+              </Show>
+              <button
+                type="button"
+                class="min-h-11 px-2 underline"
+                disabled={recovery().pending}
+                onClick={() => retryHandoff(recovery().owner)}
+              >
+                Retry
+              </button>
+            </div>
+          )}
+        </Show>
         <Show when={upgradeBlocked()} fallback={props.children}>
           {(reason) => (
             <DatabaseUpgradeBlocked

@@ -16,6 +16,7 @@ import {
   createResource,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
 } from "solid-js";
@@ -401,9 +402,22 @@ export const ReferencesPanel: Component = () => {
     }
   };
 
-  const [failedAudioOpens, setFailedAudioOpens] = createSignal(
-    new Set<string>()
+  type AudioSaveState = "failed" | "retrying";
+  const [audioSaveStates, setAudioSaveStates] = createSignal(
+    new Map<string, AudioSaveState>()
   );
+  createEffect(
+    on([localDb, () => user()?.id], () => setAudioSaveStates(new Map()))
+  );
+  const setAudioSaveState = (key: string, state?: AudioSaveState) => {
+    setAudioSaveStates((previous) => {
+      if (previous.get(key) === state) return previous;
+      const next = new Map(previous);
+      if (state) next.set(key, state);
+      else next.delete(key);
+      return next;
+    });
+  };
   const failureKey = (referenceId: string, owner = user()?.id) =>
     JSON.stringify([owner, referenceId]);
   let openRequest = 0;
@@ -436,33 +450,31 @@ export const ReferencesPanel: Component = () => {
 
     const db = localDb();
     const listenerId = user()?.id;
+    const key = failureKey(reference.id, listenerId);
+    const previous = audioSaveStates().get(key);
+    if (previous === "retrying") return;
+    if (previous === "failed") setAudioSaveState(key, "retrying");
     const request = ++openRequest;
     const tuneId = currentTuneId();
-    const key = failureKey(reference.id, listenerId);
     const ownsDb = () => user()?.id === listenerId && localDb() === db;
     const isCurrentOpen = () =>
       openRequest === request && currentTuneId() === tuneId && ownsDb();
     try {
       await prepareTrackChange();
     } catch {
-      // The outgoing player owns the save error and keeps its pending edits.
+      if (ownsDb()) setAudioSaveState(key, previous);
       return;
     }
-    if (!isCurrentOpen()) return;
+    if (!ownsDb()) return;
     try {
       if (db) await retryDetachedAudioSave(db, reference.id);
     } catch {
-      if (ownsDb())
-        setFailedAudioOpens((previous) => new Set(previous).add(key));
+      if (ownsDb()) setAudioSaveState(key, "failed");
       return;
     }
+    if (!ownsDb()) return;
+    setAudioSaveState(key);
     if (!isCurrentOpen()) return;
-    setFailedAudioOpens((previous) => {
-      if (!previous.has(key)) return previous;
-      const next = new Set(previous);
-      next.delete(key);
-      return next;
-    });
     const freshMediaAsset =
       db && listenerId
         ? await getMediaAssetByReferenceId(db, reference.id, listenerId)
@@ -745,7 +757,7 @@ export const ReferencesPanel: Component = () => {
             onEdit={handleEditClick}
             onDelete={handleDeleteReference}
             onOpenReference={handleOpenReference}
-            hasAudioOpenError={(id) => failedAudioOpens().has(failureKey(id))}
+            audioSaveState={(id) => audioSaveStates().get(failureKey(id))}
             onReorder={
               canReorderReferences() ? handleReorderReferences : undefined
             }

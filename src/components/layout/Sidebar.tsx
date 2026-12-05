@@ -654,6 +654,7 @@ export const Sidebar: Component<SidebarProps> = (props) => {
           type="button"
           onClick={props.onToggle}
           class="p-0.5 text-gray-600 dark:text-gray-400 hover:bg-gray-200/30 dark:hover:bg-gray-700/30 rounded transition-colors focus:outline-none focus:ring-1 focus:ring-blue-500"
+          id="sidebar-panel-toggle"
           title={props.collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-label={props.collapsed ? "Expand sidebar" : "Collapse sidebar"}
           aria-expanded={!props.collapsed}

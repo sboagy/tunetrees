@@ -463,12 +463,14 @@ describe("WaveformAudioPlayer persistence", () => {
         message: "The saved audio recording has been removed.",
       })
     );
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeDefined();
     await expect(save()).rejects.toThrow(
       "The saved audio recording has been removed."
     );
     expect(toastError).toHaveBeenCalledWith(
       "The saved audio recording has been removed."
     );
+    emitWaveEvent("interaction", 24);
     await save();
     expect(updateAudioAssetState).toHaveBeenCalledTimes(2);
     view.unmount();
@@ -537,6 +539,13 @@ describe("WaveformAudioPlayer persistence", () => {
     player.openTrack(track);
     player.rememberPositions(track, { chosenStart: 10, playhead: 12 });
     player.closeTrack();
+    expect(
+      player.sessionPositions({ ...track, url: "/other.wav" })
+    ).toBeUndefined();
+    const otherSource = { ...track, url: "/other.wav" };
+    player.openTrack(otherSource);
+    player.rememberPositions(otherSource, { chosenStart: 3, playhead: 5 });
+    player.closeTrack();
     const reopened = { ...track };
     player.openTrack(reopened);
     expect(player.sessionPositions(reopened)).toEqual({
@@ -547,6 +556,38 @@ describe("WaveformAudioPlayer persistence", () => {
     expect(player.currentTrack()).toBeNull();
     setOwner("listener");
     expect(player.sessionPositions(reopened)).toBeUndefined();
+  });
+
+  it("returns focus to the sidebar toggle if the invoker can no longer take focus", () => {
+    let player!: ReturnType<typeof useAudioPlayer>;
+    function Controls() {
+      player = useAudioPlayer();
+      return (
+        <>
+          <button type="button" id="sidebar-panel-toggle">
+            Expand sidebar
+          </button>
+          <button type="button">Open recording</button>
+        </>
+      );
+    }
+    render(() => (
+      <AudioPlayerProvider>
+        <Controls />
+      </AudioPlayerProvider>
+    ));
+    const origin = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Open recording",
+    });
+    player.openTrack(
+      { referenceId: "focus", referenceTitle: "Passage", url: "/a.wav" },
+      origin
+    );
+    origin.disabled = true;
+    player.closeTrack();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Expand sidebar" })
+    );
   });
 
   it("keeps a URL-only reference session-only after choosing a start", async () => {

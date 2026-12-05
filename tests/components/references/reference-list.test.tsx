@@ -24,6 +24,7 @@ describe("ReferenceList", () => {
             displayOrder: 0,
           },
         ]}
+        audioSaveState={() => "failed"}
         onEdit={vi.fn()}
         onDelete={vi.fn()}
         onReorder={vi.fn()}
@@ -35,6 +36,7 @@ describe("ReferenceList", () => {
     expect(
       screen.getByTestId("reference-visibility-badge-ref-1").textContent
     ).toBe("Public");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.queryByTestId("reference-edit-button-ref-1")).toBeNull();
     expect(screen.queryByTestId("reference-delete-button-ref-1")).toBeNull();
     expect(screen.queryByTestId("reference-drag-handle-ref-1")).toBeNull();

@@ -255,11 +255,16 @@ rejects further requests from that worker.
 Each owned recording registers its final save with the provider. The player freezes
 and captures its last playhead before its layout disappears. Its registration
 retains the recording, listener, DB and pending save across unmount. The provider
-stops scheduling new sync work at handoff, waits for the player writes, then drains
-the retired service with `SyncService.destroy()` before closing SQLite. The audio
+calls `SyncService.destroy()` at handoff to close admission from timers and
+Realtime immediately. It waits for both the player writes and already-admitted
+sync work to settle before closing SQLite. The audio
 overlay drops the outgoing track and its in-memory URL positions on account change. Explicit sign-out still attempts credential revocation after a cleanup failure. Reset shares
 the player and service drains with sign-out. A failed reset checkpoint restores
-access for the same owner and retains the failed save for retry. The incoming account waits for cleanup.
+access for the same owner and retains the failed save for retry. If sync teardown
+fails, the intact DB is available to its owner and the retired service must drain
+before another worker starts. The incoming account waits for cleanup. A password
+sign-in during cleanup can retry one failure. A persistent failure offers Retry
+to the signed-in musician and keeps the previous database private.
 
 If only the final audio position was lost because the asset disappeared or its
 update rolled back cleanly, sign-out first persists the remaining DB, then reports

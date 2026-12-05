@@ -23,7 +23,7 @@ interface ReferenceListProps {
   onEdit?: (reference: Reference) => void;
   onDelete?: (referenceId: string) => void;
   onReorder?: (referenceIds: string[]) => void;
-  hasAudioOpenError?: (id: string) => boolean;
+  audioSaveState?: (id: string) => "failed" | "retrying" | undefined;
   onOpenReference?: (reference: Reference, invoker: HTMLButtonElement) => void;
   urlLabelByReferenceId?: ReadonlyMap<string, string>;
   showActions?: boolean;
@@ -205,6 +205,10 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
   // Render a single reference item
   const ReferenceItem: Component<{ reference: Reference }> = (itemProps) => {
     let titleButton: HTMLButtonElement | undefined;
+    const audioSaveState = () =>
+      itemProps.reference.refType === "audio"
+        ? props.audioSaveState?.(itemProps.reference.id)
+        : undefined;
     const referenceItemClasses = () => {
       if (draggedRefId() === itemProps.reference.id) {
         return "list-none flex items-start gap-3 p-3 bg-white dark:bg-gray-800 rounded-lg border transition-all group opacity-50 border-gray-400/50 dark:border-gray-500/50";
@@ -254,6 +258,7 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
                 handleOpenReference(itemProps.reference, e.currentTarget)
               }
               class="flex-1 min-w-0 text-left text-blue-600 dark:text-blue-400 hover:underline font-medium break-words"
+              disabled={audioSaveState() === "retrying"}
               title="Open reference"
               aria-label="Open reference"
               ref={titleButton}
@@ -263,11 +268,20 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
               {getReferencePrimaryLabel(itemProps.reference)}
             </button>
 
-            <Show when={props.hasAudioOpenError?.(itemProps.reference.id)}>
-              <span role="alert" class="text-xs text-red-700 dark:text-red-300">
-                Couldn’t save this recording’s player changes.
-              </span>
+            <Show when={audioSaveState()}>
+              <Show
+                when={audioSaveState() === "failed"}
+                fallback={<output class="text-xs">Saving…</output>}
+              >
+                <span
+                  role="alert"
+                  class="text-xs text-red-700 dark:text-red-300"
+                >
+                  Couldn’t save this recording’s player changes.
+                </span>
+              </Show>
               <Button
+                disabled={audioSaveState() === "retrying"}
                 type="button"
                 variant="outline"
                 size="sm"

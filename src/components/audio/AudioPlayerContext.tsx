@@ -40,6 +40,10 @@ interface AudioPlayerContextValue {
 
 const AudioPlayerContext = createContext<AudioPlayerContextValue>();
 
+function sourceKey(track: AudioPlayerTrack) {
+  return JSON.stringify([track.referenceId, track.url]);
+}
+
 export const AudioPlayerProvider: ParentComponent = (props) => {
   const [currentTrack, setCurrentTrack] = createSignal<AudioPlayerTrack | null>(
     null
@@ -64,17 +68,17 @@ export const AudioPlayerProvider: ParentComponent = (props) => {
     })
   );
   const value: AudioPlayerContextValue = {
-    sessionPositions: (track) =>
-      !track.assetId && track.listenerId === user()?.id
-        ? positions.get(track.referenceId)
-        : undefined,
+    sessionPositions(track) {
+      if (track.assetId || track.listenerId !== user()?.id) return;
+      return positions.get(sourceKey(track));
+    },
     rememberPositions(track, next) {
       if (
         !track.assetId &&
         track === currentTrack() &&
         track.listenerId === user()?.id
       )
-        positions.set(track.referenceId, next);
+        positions.set(sourceKey(track), next);
     },
     currentTrack,
     openTrack: (track, invoker) => {
@@ -93,11 +97,16 @@ export const AudioPlayerProvider: ParentComponent = (props) => {
       setCurrentTrack(null);
       const origin = returnFocus;
       returnFocus = null;
-      if (origin)
-        (origin.isConnected
-          ? origin
-          : document.getElementById(origin.id)
-        )?.focus({ preventScroll: true });
+      if (!origin) return;
+      const target = origin.isConnected
+        ? origin
+        : document.getElementById(origin.id);
+      target?.focus({ preventScroll: true });
+      // A collapsed sidebar keeps its reference buttons mounted but hidden.
+      if (!target || document.activeElement !== target)
+        document
+          .getElementById("sidebar-panel-toggle")
+          ?.focus({ preventScroll: true });
     },
   };
 

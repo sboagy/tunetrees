@@ -231,7 +231,7 @@ describe("provider sync completion lifetime", () => {
     await expect(retiringWorker.requestOverridesProvider()).rejects.toThrow(
       "Sync owner changed"
     );
-    expect(mocks.destroy).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
     expect(mocks.initialize).toHaveBeenCalledOnce();
     disk.resolve();
     await saved;
@@ -296,7 +296,7 @@ describe("provider sync completion lifetime", () => {
     state.registerAudioSave(state.localDb()!, user.id, "track", freeze);
     await expect(state.signOut()).rejects.toThrow("snapshot unavailable");
     expect(mocks.close).not.toHaveBeenCalled();
-    expect(mocks.destroy).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
     expect(mocks.toastError).not.toHaveBeenCalled();
     setUser({ ...user, id: "second" });
     await waitFor(() => expect(mocks.initialize).toHaveBeenCalledTimes(2));
@@ -319,6 +319,8 @@ describe("provider sync completion lifetime", () => {
       expect.objectContaining({ message: "disk unavailable" })
     );
     const second = { ...user, id: "second" };
+    const replacementDb = { ...db };
+    mocks.initialize.mockResolvedValueOnce(replacementDb);
     setUser(second);
     await waitFor(() =>
       expect(diagnostics.actual).toContainEqual(
@@ -338,9 +340,51 @@ describe("provider sync completion lifetime", () => {
     expect(await state.signIn("second@example.test", "password")).toEqual({
       error: null,
     });
-    await waitFor(() => expect(mocks.initialize).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(state.localDb()).toBe(replacementDb));
     expect(save).toHaveBeenCalledTimes(2);
-    expect(state.localDb()).toBe(db);
+  });
+
+  it("uses one password retry after a pending handoff fails, then offers manual recovery", async () => {
+    mount();
+    await started();
+    const first = deferred<void>();
+    const failure = new Error("disk unavailable");
+    const save = vi
+      .fn<() => Promise<void>>()
+      .mockReturnValueOnce(first.promise)
+      .mockRejectedValueOnce(failure)
+      .mockResolvedValue(undefined);
+    state.registerAudioSave(state.localDb()!, user.id, "track", () => save);
+    expectConsole(
+      "error",
+      "[TTAuthProvider] Previous database shutdown failed:",
+      failure
+    );
+    expectConsole(
+      "error",
+      "[TTAuthProvider] Previous database shutdown failed:",
+      failure
+    );
+    const second = { ...user, id: "second" };
+    const replacement = { ...db };
+    mocks.initialize.mockResolvedValueOnce(replacement);
+    setUser(second);
+    mocks.signInWithPassword.mockResolvedValueOnce({
+      data: { user: second },
+      error: null,
+    });
+    await state.signIn("second@example.test", "password");
+    first.reject(failure);
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    const retry = await screen.findByRole<HTMLButtonElement>("button", {
+      name: "Retry",
+    });
+    await waitFor(() => expect(retry.disabled).toBe(false));
+    expect(state.localDb()).toBeNull();
+    retry.click();
+    await waitFor(() => expect(state.localDb()).toBe(replacement));
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("retries the detached recording before a fresh read of the same reference", async () => {
@@ -414,6 +458,40 @@ describe("provider sync completion lifetime", () => {
     expect(save).toHaveBeenCalledTimes(2);
   });
 
+  it.each([false, true])(
+    "restores the intact database after sync teardown fails (player failure %s)",
+    async (playerFails) => {
+      mount();
+      await started();
+      const original = state.localDb()!;
+      const failure = new Error("subscription cleanup failed");
+      const save = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      if (playerFails) save.mockRejectedValueOnce(new Error("save failed"));
+      state.registerAudioSave(original, user.id, "track", () => save);
+      mocks.destroy.mockRejectedValueOnce(failure);
+      expectConsole(
+        "error",
+        "❌ [ForceCleanLocalReset] Local reset failed:",
+        failure
+      );
+      await expect(state.forceCleanLocalReset()).rejects.toBe(failure);
+      expect(state.localDb()).toBe(original);
+      expect(
+        state.registerAudioSave(
+          original,
+          user.id,
+          "other",
+          () => async () => {}
+        )
+      ).toBeTruthy();
+      expect(mocks.clear).not.toHaveBeenCalled();
+      expect(mocks.start).toHaveBeenCalledOnce();
+      await state.forceCleanLocalReset();
+      expect(mocks.destroy).toHaveBeenCalledTimes(2);
+      expect(mocks.clear).toHaveBeenCalledOnce();
+    }
+  );
+
   it("allows a clean position loss during account switch while reset is waiting for the same save", async () => {
     mount();
     await started();
@@ -457,7 +535,7 @@ describe("provider sync completion lifetime", () => {
     );
     const logout = state.signOut();
     expect(save).toHaveBeenCalledOnce();
-    expect(mocks.destroy).not.toHaveBeenCalled();
+    expect(mocks.destroy).toHaveBeenCalledOnce();
     expect(mocks.clear).not.toHaveBeenCalled();
     disk.resolve();
     await Promise.all([reset, logout]);

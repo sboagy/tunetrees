@@ -688,10 +688,9 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   }
 
   const schedulePersist = () => {
-    if (!registration || frozen()) return;
+    if (!registration || frozen() || targetRemoved) return;
     ++editRevision;
     hasPendingStateChanges = true;
-    if (targetRemoved) return;
 
     if (persistTimer) {
       globalThis.clearTimeout(persistTimer);
@@ -791,8 +790,9 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     if (isPlaying() && waveSurfer) recordPosition(waveSurfer.getCurrentTime());
     cancelPersistTimer();
     void captureSave()().catch((error) => {
-      if (!frozen())
-        console.error("Failed to checkpoint audio player state:", error);
+      if (frozen()) return;
+      console.error("Failed to checkpoint audio player state:", error);
+      setSaveFailed(true);
     });
   }
 
