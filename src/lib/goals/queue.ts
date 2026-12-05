@@ -10,10 +10,18 @@ import {
   practiceRecord,
   tableTransientData,
 } from "../db/schema";
-import { normalizePracticeTimestamp } from "../utils/practice-history";
+import { summarizeWindows } from "../services/practice-queue";
 import {
-  computeSchedulingWindows,
+  createQueueWindow,
+  dayLabel,
+  deviceTimeZone,
+  type QueueWindow,
+} from "../utils/practice-day";
+import { normalizePracticeTimestamp } from "../utils/practice-history";
+import { readEmptyWindows } from "../utils/queue-date-storage";
+import {
   type SchedulingWindows,
+  schedulingWindows,
 } from "../utils/scheduling-windows";
 import { generateId } from "../utils/uuid";
 import {
@@ -31,7 +39,8 @@ export interface GoalQueueRequest {
   userId: string;
   repertoireId: string;
   practiceDate: Date;
-  localTzOffsetMinutes?: number | null;
+  timeZone?: string;
+  window?: QueueWindow;
   /** Injectable clock for stable metadata/tests; never used as the practice-day anchor. */
   now?: Date;
 }
@@ -44,6 +53,7 @@ export type GoalQueueAction =
 const DEFAULT_QUEUE_ACTION = Object.freeze({ kind: "load" } as const);
 
 export interface GoalQueueResult {
+  window: QueueWindow;
   rows: QueueRow[];
   addedTuneIds: string[];
   shortfalls: { goalId: string; missing: number }[];
@@ -88,39 +98,45 @@ function readRows(db: SqliteDatabase, request: GoalQueueRequest) {
     .all();
 }
 
-function chooseWindows(
+function resolveDestination(
   request: GoalQueueRequest,
   action: GoalQueueAction,
-  rows: readonly QueueRow[]
+  summaries: ReturnType<typeof summarizeWindows>,
+  markers: readonly QueueWindow[]
 ) {
-  const windows = computeSchedulingWindows(
-    request.practiceDate,
-    0,
-    request.localTzOffsetMinutes ?? null
+  const zone = request.timeZone ?? deviceTimeZone();
+  const label = dayLabel(request.practiceDate, zone);
+  const marked = new Set(
+    markers.map((w) => normalizePracticeTimestamp(w.windowStartUtc))
   );
-  if (action.kind === "load" || action.kind === "refresh") return windows;
-  if (action.windowStart === undefined) return windows;
-  const preferredWindow = normalizePracticeTimestamp(action.windowStart);
-  // Today's queue can legitimately be empty. An explicitly selected older queue
-  // must still exist; never silently redirect an action into a different session.
-  if (preferredWindow === normalizePracticeTimestamp(windows.startTs))
-    return windows;
-  const window = rows.find(
-    (row) =>
-      row.active === 1 &&
-      normalizePracticeTimestamp(row.windowStartUtc) === preferredWindow
+  const visible = summaries.filter(
+    (w) =>
+      w.rowCount || marked.has(normalizePracticeTimestamp(w.windowStartUtc))
   );
-  if (!window)
+  const captured =
+    request.window?.windowStartUtc ??
+    ("windowStart" in action ? action.windowStart : undefined);
+  const destination = captured
+    ? summaries.find(
+        (w) =>
+          normalizePracticeTimestamp(w.windowStartUtc) ===
+          normalizePracticeTimestamp(captured)
+      )
+    : visible.find((w) => w.queueDate === label);
+  if (destination?.conflictingMetadata)
+    throw new Error("Conflicting creation details for this practice queue");
+  if (destination) return destination;
+  const fresh =
+    request.window ?? createQueueWindow(label, zone, request.now ?? new Date());
+  if (
+    captured &&
+    normalizePracticeTimestamp(captured) !==
+      normalizePracticeTimestamp(fresh.windowStartUtc)
+  )
     throw new Error(
       "Selected practice window is unavailable; reload the queue"
     );
-  return {
-    ...windows,
-    startTs: window.windowStartUtc,
-    endTs: window.windowEndUtc,
-    startOfDayUtc: new Date(normalizePracticeTimestamp(window.windowStartUtc)),
-    endOfDayUtc: new Date(normalizePracticeTimestamp(window.windowEndUtc)),
-  };
+  return fresh;
 }
 
 function readCandidates(
@@ -215,7 +231,7 @@ function freezeLegacyAllocations(
 
 function makeQueueRow(
   request: GoalQueueRequest,
-  windows: SchedulingWindows,
+  window: QueueWindow,
   candidate: ClassifiedGoalCandidate,
   orderIndex: number,
   stamp: string,
@@ -228,19 +244,20 @@ function makeQueueRow(
     repertoireRef: request.repertoireId,
     tuneRef: candidate.tuneId,
     mode: "per_day",
-    queueDate: windows.startTs.slice(0, 10),
-    windowStartUtc: windows.startTs,
-    windowEndUtc: windows.endTs,
+    queueDate: window.queueDate,
+    queueTimeZone: window.queueTimeZone,
+    windowStartUtc: window.windowStartUtc,
+    windowEndUtc: window.windowEndUtc,
     bucket: queueBucketForReason(reason),
     orderIndex,
-    snapshotCoalescedTs: candidate.due ?? windows.startTs,
+    snapshotCoalescedTs: candidate.due ?? window.windowStartUtc,
     scheduledSnapshot: candidate.scheduled,
     latestDueSnapshot: candidate.latestDue,
     acceptableDelinquencyWindowSnapshot: candidate.daily.delinquencyDays,
-    tzOffsetMinutesSnapshot: request.localTzOffsetMinutes ?? null,
+    tzOffsetMinutesSnapshot: window.tzOffsetMinutesSnapshot,
     allocationGoalId: candidate.goalId,
     selectionReason: reason,
-    generatedAt: stamp,
+    generatedAt: window.createdAt,
     lastModifiedAt: stamp,
     active: 1,
     syncVersion: 1,
@@ -276,7 +293,8 @@ function selectAdditions(
   action: GoalQueueAction,
   candidates: readonly ClassifiedGoalCandidate[],
   retained: readonly QueueRow[],
-  excluded: Set<string>
+  excluded: Set<string>,
+  siblings: Set<string>
 ) {
   const allocations = retained.map((row) => {
     if (!row.allocationGoalId)
@@ -288,7 +306,7 @@ function selectAdditions(
     const existing = new Set(retained.map((row) => row.tuneRef));
     const byTune = new Map(candidates.map((row) => [row.tuneId, row]));
     const selected = [...new Set(action.tuneIds)]
-      .filter((id) => !existing.has(id))
+      .filter((id) => !existing.has(id) && !siblings.has(id))
       .map((id) => {
         const row = byTune.get(id);
         if (!row)
@@ -327,7 +345,10 @@ export async function updateGoalPracticeQueue(
 ) {
   const result: GoalQueueResult = db.transaction(() => {
     const allRows = readRows(db, request);
-    const windows = chooseWindows(request, action, allRows);
+    const markers = readEmptyWindows(request.userId, request.repertoireId);
+    const summaries = summarizeWindows(allRows, markers);
+    const window = resolveDestination(request, action, summaries, markers);
+    const windows = schedulingWindows(window);
     const { candidates, snapshot } = readCandidates(db, request, windows);
     const start = normalizePracticeTimestamp(windows.startTs);
     const windowRows = allRows.filter(
@@ -342,22 +363,39 @@ export async function updateGoalPracticeQueue(
     const active = windowRows.filter((row) => row.active === 1);
     const stamp = (request.now ?? new Date()).toISOString();
     freezeLegacyAllocations(db, active, candidates, snapshot, stamp);
-    const drafts = new Set(
+    const siblingStarts = new Set(
+      summaries
+        .filter(
+          (w) =>
+            w.queueDate === window.queueDate &&
+            normalizePracticeTimestamp(w.windowStartUtc) !== start
+        )
+        .map((w) => normalizePracticeTimestamp(w.windowStartUtc))
+    );
+    const siblingRows = allRows.filter((r) =>
+      siblingStarts.has(normalizePracticeTimestamp(r.windowStartUtc))
+    );
+    const draftEntries = new Set(
       db
-        .select({ tuneId: tableTransientData.tuneId })
+        .select({ id: tableTransientData.queueEntryId })
         .from(tableTransientData)
         .where(
           and(
             inArray(
               tableTransientData.queueEntryId,
-              windowRows.map((row) => row.id)
+              [...windowRows, ...siblingRows].map((row) => row.id)
             ),
             eq(tableTransientData.userId, request.userId),
             eq(tableTransientData.repertoireId, request.repertoireId)
           )
         )
         .all()
-        .map((row) => row.tuneId)
+        .map((row) => row.id)
+    );
+    const drafts = new Set(
+      windowRows
+        .filter((row) => draftEntries.has(row.id))
+        .map((row) => row.tuneRef)
     );
     const retained =
       action.kind === "refresh"
@@ -369,10 +407,25 @@ export async function updateGoalPracticeQueue(
     for (const row of windowRows)
       if (row.completedAt !== null) excluded.add(row.tuneRef);
     for (const tuneId of drafts) excluded.add(tuneId);
+    const existing = new Set(active.map((row) => row.tuneRef));
+    const siblings = new Set(
+      siblingRows
+        .filter(
+          (row) =>
+            row.active === 1 || row.completedAt || draftEntries.has(row.id)
+        )
+        .map((row) => row.tuneRef)
+        .filter((id) => !existing.has(id))
+    );
+    for (const tune of siblings) excluded.add(tune);
     const selection =
-      action.kind === "load" && active.length > 0
+      action.kind === "load" &&
+      (active.length > 0 ||
+        markers.some(
+          (w) => normalizePracticeTimestamp(w.windowStartUtc) === start
+        ))
         ? { selected: [], shortfalls: [] }
-        : selectAdditions(action, candidates, retained, excluded);
+        : selectAdditions(action, candidates, retained, excluded, siblings);
     deactivateRemovedRows(db, active, retained, selection.selected, stamp);
     let order =
       retained.reduce((max, row) => Math.max(max, row.orderIndex), -1) + 1;
@@ -384,7 +437,7 @@ export async function updateGoalPracticeQueue(
         throw new Error("Use Practice again to repeat a completed queue item");
       const row = makeQueueRow(
         request,
-        windows,
+        window,
         candidate,
         order++,
         stamp,
@@ -394,9 +447,17 @@ export async function updateGoalPracticeQueue(
         // Reuse the natural-key row instead of relying on unsynchronized deletes.
         db.update(dailyPracticeQueue)
           .set({
-            ...row,
-            id: previous.id,
-            windowStartUtc: previous.windowStartUtc,
+            active: 1,
+            orderIndex: row.orderIndex,
+            bucket: row.bucket,
+            allocationGoalId: row.allocationGoalId,
+            selectionReason: row.selectionReason,
+            snapshotCoalescedTs: row.snapshotCoalescedTs,
+            scheduledSnapshot: row.scheduledSnapshot,
+            latestDueSnapshot: row.latestDueSnapshot,
+            acceptableDelinquencyWindowSnapshot:
+              row.acceptableDelinquencyWindowSnapshot,
+            lastModifiedAt: stamp,
             syncVersion: previous.syncVersion + 1,
           })
           .where(eq(dailyPracticeQueue.id, previous.id))
@@ -410,6 +471,7 @@ export async function updateGoalPracticeQueue(
         normalizePracticeTimestamp(row.windowStartUtc) === start
     );
     return {
+      window,
       rows,
       addedTuneIds: added,
       shortfalls: selection.shortfalls,

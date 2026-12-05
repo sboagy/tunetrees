@@ -290,7 +290,8 @@ SELECT
   dpq.generated_at,
   dpq.user_ref,
   dpq.repertoire_ref,
-  dpq.tune_ref
+  dpq.tune_ref,
+  dpq.queue_time_zone
 FROM
   daily_practice_queue dpq
   LEFT JOIN user_profile up ON up.id = dpq.user_ref

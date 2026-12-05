@@ -31,9 +31,6 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 const ROLLOVER_INTERVAL_MS = 1000;
 const ROLLOVER_WAIT_MS = 1500;
 
-const QUEUE_DATE_STORAGE_KEY = "TT_PRACTICE_QUEUE_DATE";
-const QUEUE_DATE_MANUAL_FLAG_KEY = "TT_PRACTICE_QUEUE_DATE_MANUAL";
-
 const REPERTOIRE_B_NAME = `${TEST_REPERTOIRE_IRISH_FIDDLE_NAME} (E2E)`;
 
 let ttPage: TuneTreesPage;
@@ -175,16 +172,19 @@ function normalizeRepertoireLabel(value: string) {
   return compact;
 }
 
-async function getQueueStorage(page: Page) {
-  return await page.evaluate(
-    (keys) => ({
-      queueDate: localStorage.getItem(keys.queueKey),
-      manualFlag: localStorage.getItem(keys.manualKey),
-    }),
-    {
-      queueKey: QUEUE_DATE_STORAGE_KEY,
-      manualKey: QUEUE_DATE_MANUAL_FLAG_KEY,
-    }
+async function getQueueStorage(page: Page, owner: string, repertoire: string) {
+  return page.evaluate(
+    ({ owner, repertoire }) => {
+      const value = JSON.parse(
+        localStorage.getItem(`TT_QUEUE_SELECTION:${owner}:${repertoire}`) ??
+          "null"
+      );
+      return {
+        queueDate: value?.start as string | undefined,
+        manualFlag: String(value?.manual),
+      };
+    },
+    { owner, repertoire }
   );
 }
 
@@ -375,13 +375,21 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       page,
       testUser.repertoireId
     );
-    const initialStorage = await getQueueStorage(page);
+    const initialStorage = await getQueueStorage(
+      page,
+      testUser.userId,
+      testUser.repertoireId
+    );
 
     currentDate = await advanceDays(context, 1, currentDate);
     await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
 
     const afterQueue = await getQueueSnapshot(page, testUser.repertoireId);
-    const afterStorage = await getQueueStorage(page);
+    const afterStorage = await getQueueStorage(
+      page,
+      testUser.userId,
+      testUser.repertoireId
+    );
 
     expect(afterQueue.windowStartUtc).toBe(initialQueue.windowStartUtc);
     expect(afterQueue.tuneOrder).toEqual(initialQueue.tuneOrder);
@@ -420,7 +428,11 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     expect(reloadedQueue.windowStartUtc).toBe(initialQueue.windowStartUtc);
     expect(reloadedQueue.tuneOrder).toEqual(initialQueue.tuneOrder);
 
-    const reloadedStorage = await getQueueStorage(page);
+    const reloadedStorage = await getQueueStorage(
+      page,
+      testUser.userId,
+      testUser.repertoireId
+    );
     expect(reloadedStorage.queueDate?.slice(0, 10)).toBe(
       initialQueue.windowStartUtc.slice(0, 10)
     );
@@ -436,7 +448,11 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       page,
       testUser.repertoireId
     );
-    const initialStorage = await getQueueStorage(page);
+    const initialStorage = await getQueueStorage(
+      page,
+      testUser.userId,
+      testUser.repertoireId
+    );
 
     // Setting the first row evaluation to "again", will allow us to
     // properly observe if a new queue is generated on date rollover
@@ -477,7 +493,11 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     }
 
     const refreshedVisibleCount = await ttPage.getRows("scheduled").count();
-    const refreshedStorage = await getQueueStorage(page);
+    const refreshedStorage = await getQueueStorage(
+      page,
+      testUser.userId,
+      testUser.repertoireId
+    );
 
     expect(refreshedVisibleCount).toBeLessThanOrEqual(refreshedPendingCount);
 
@@ -553,7 +573,11 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       .not.toBe(initialQueue.windowStartUtc);
 
     const refreshedQueue = await getQueueSnapshot(page, testUser.repertoireId);
-    const refreshedStorage = await getQueueStorage(page);
+    const refreshedStorage = await getQueueStorage(
+      page,
+      testUser.userId,
+      testUser.repertoireId
+    );
     expect(refreshedStorage.queueDate?.slice(0, 10)).toBe(
       currentDate.toISOString().slice(0, 10)
     );
@@ -690,6 +714,8 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       if (!repertoireBId) {
         throw new Error("Secondary repertoire ID missing after creation");
       }
+      await page.getByTestId("practice-start-queue").click();
+      await expect(ttPage.practiceGrid).toBeVisible();
       const queueB = await getQueueSnapshot(page, repertoireBId);
       expect(queueB.tuneOrder).not.toEqual(queueA.tuneOrder);
 

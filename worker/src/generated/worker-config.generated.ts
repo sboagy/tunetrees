@@ -475,6 +475,15 @@ export const WORKER_SYNC_CONFIG = {
             },
           ],
         },
+        upsert: {
+          omitSetProps: [
+            "queueDate",
+            "generatedAt",
+            "tzOffsetMinutesSnapshot",
+            "windowEndUtc",
+            "queueTimeZone",
+          ],
+        },
       },
       event: {
         sanitize: {

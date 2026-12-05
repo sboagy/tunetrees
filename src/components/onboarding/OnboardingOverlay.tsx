@@ -168,6 +168,14 @@ export const OnboardingOverlay: Component = () => {
     }
   });
 
+  const continueLabel = () => {
+    if (isSavingGenres()) return "Saving...";
+    if (chosenStarterTemplateId() || pendingStarterTemplateId()) {
+      return "Continue and start practice queue";
+    }
+    return "Continue";
+  };
+
   const handleSaveGenres = async () => {
     // Snapshot the effective selection NOW — before any signal mutations.
     // effectiveSelectedGenreIds() merges selectedGenreIds with the locked
@@ -430,7 +438,7 @@ export const OnboardingOverlay: Component = () => {
                       class="min-h-11"
                       data-testid="onboarding-genre-continue"
                     >
-                      {isSavingGenres() ? "Saving..." : "Continue"}
+                      {continueLabel()}
                     </Button>
                   </div>
                 </div>

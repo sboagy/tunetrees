@@ -34,13 +34,10 @@ import {
 import { executePlugin } from "../plugins/quickjs-core";
 import * as pluginRuntime from "../plugins/runtime";
 import {
-  computeSchedulingWindows,
-  generateDailyPracticeQueue,
-} from "../services/queue-generator";
-import {
   normalizePracticeTimestamp,
   orderPracticeHistory,
 } from "../utils/practice-history";
+import { computeSchedulingWindows } from "../utils/scheduling-windows";
 import { changePracticeGoals } from "./assignment";
 import { getBuiltInGoals } from "./builtins";
 import {
@@ -63,6 +60,7 @@ import {
   prepareGoalPracticePreview,
   prepareLadderDuePreviews,
 } from "./preview";
+import { updateGoalPracticeQueue } from "./queue";
 import { readGoalPracticeContext, resolveGoalReference } from "./resolve";
 import {
   clearGoalPracticeEvaluation,
@@ -1869,7 +1867,7 @@ describe("atomic goal practice submission", () => {
 describe("repertoire history SQL consumers", () => {
   it("preserves the existing queue when malformed history blocks regeneration", async () => {
     event("damaged", "not-a-date");
-    const windows = computeSchedulingWindows(new Date(stamp), 7, 0);
+    const windows = computeSchedulingWindows(new Date(stamp), 7, "UTC");
     db.insert(dailyPracticeQueue)
       .values({
         id: "preserved",
@@ -1886,9 +1884,16 @@ describe("repertoire history SQL consumers", () => {
       })
       .run();
     await expect(
-      generateDailyPracticeQueue(db, "owner", "rep", new Date(stamp), {
-        forceRegen: true,
-      })
+      updateGoalPracticeQueue(
+        db,
+        {
+          userId: "owner",
+          repertoireId: "rep",
+          practiceDate: new Date(stamp),
+          timeZone: "UTC",
+        },
+        { kind: "refresh" }
+      )
     ).rejects.toThrow("Invalid practice timestamp");
     expect(db.select().from(dailyPracticeQueue).get()).toMatchObject({
       id: "preserved",

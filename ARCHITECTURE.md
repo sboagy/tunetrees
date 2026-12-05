@@ -612,8 +612,17 @@ foreign key also checks its user, repertoire and tune. The Practice grid joins t
 entry before applying scheduling and evaluation overrides. Repertoire shows the
 saved values and no Staged indicator. Submit, clear and note recovery address a
 single entry. A goal change can invalidate incompatible evaluations across entries,
-preserving their notes. Refresh protects its own entries and other queues can
-allocate the same tune.
+preserving their notes. Refresh protects completed entries and drafts. New allocations
+exclude tunes already active, completed or drafted in another locally known window for the same date.
+
+An explicit Start resolves the device’s calendar date in its current IANA timezone.
+Each queue stores its calendar label, nullable creation zone and exact UTC bounds.
+The Worker treats these fields, the offset snapshot and generation time as insert-only.
+Practice navigation reads windows by owner, repertoire and stored start. Latest ranks
+by calendar label, then earliest row generation time descending, then start descending.
+Reload restores the scoped exact selection. The same-date default receives additions
+and Refresh, while Submit operates on the displayed entry. Empty queues have device-local
+markers carrying the same metadata. Historical null-zone windows retain their original bounds.
 
 Queue entries keep UUIDv7 IDs and sync on the logical user/repertoire/window/tune
 key. Independent creation on two devices can therefore produce a rejected draft

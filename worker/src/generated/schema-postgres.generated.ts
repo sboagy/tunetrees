@@ -49,6 +49,7 @@ export const dailyPracticeQueue = pgTable("daily_practice_queue", {
   allocationGoalId: uuid("allocation_goal_id"),
   selectionReason: text("selection_reason"),
   displayedPracticeRecordId: uuid("displayed_practice_record_id"),
+  queueTimeZone: text("queue_time_zone"),
 });
 
 export const event = pgTable("event", {
