@@ -189,6 +189,11 @@ it("refreshes the default queue and leaves the picker open on the older selectio
     within(prompt).getByRole("button", { name: "Refresh Queue" })
   );
   expect(onReset).toHaveBeenCalledOnce();
+  const picker = await screen.findByRole("dialog", {
+    name: "Select Practice Queue",
+  });
+  expect(
+    within(picker).getByRole("button", { current: true }).textContent
+  ).toContain("Europe/Paris");
   await vi.waitFor(() => expect(document.activeElement).toBe(refresh));
-  expect(screen.getByRole("dialog")).toBeTruthy();
 });
