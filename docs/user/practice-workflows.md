@@ -1,6 +1,6 @@
 # Practicing with daily and multi-day queues
 
-> **Draft for review — December 3, 2026.** These instructions cover the Practice grid with the queue-entry update merged in #992. They have been checked against source, but not yet walked through in the app.
+> **Draft for review — December 6, 2026.** These instructions cover the Practice grid with the practice-day and travel updates. They have been checked against source, but not yet walked through in the app.
 
 ## Where your practice tunes come from
 
@@ -23,8 +23,6 @@ The queue's date names the batch, not the day you practiced. If you rate a tune 
 > **Known issues right now**
 >
 > - When switching devices, check the queue date and sync status. A rating entered offline can be missing on another device, and a rating already submitted or cleared can still appear there. If you see a sync error, check the original device before repeating the rating.
-> - Avoid opening future dates. Although described as previews, they can save queues and change which queue opens later.
-> - Check the date and tunes after selecting today. If no queue appears for today, keep using your most recent queue for now. Browser reload is not a reliable way to create today's queue.
 
 ## A practice session
 
@@ -47,8 +45,12 @@ Do not rate an unplayed tune just to clear the queue.
 
 You do not need to enable a different mode. When you return, choose one:
 
-- **Start fresh:** use today's queue to reconsider what needs attention. On desktop, choose **New Practice Queue** when it appears in the Practice toolbar. On phones, choose the amber list-and-arrow button beside **Submit** when it appears. If you manually selected an older date, use the queue date selector to return to today; see the known issue above if no queue appears.
-- **Keep going:** check that the same queue date is selected, then continue the tunes you have not submitted. If necessary, find that date in the queue selector.
+- **Start fresh.** Open the queue date selector in **Practice** and choose **New Practice Queue**. On desktop and phone, this starts or reopens today’s queue using your device’s local date. You can also use **New Practice Queue** on the empty Practice screen.
+- **Keep going.** Continue in the displayed queue, or pick a saved queue by date. Reopening Practice on this device normally brings you back to the queue you left open.
+
+**After travel**, a saved queue keeps its original date and timezone. If you fly from Sydney to Los Angeles and Tuesday’s queue is now a day ahead of you, you can still play, rate and submit in it. Choose **New Practice Queue** if you want to start Monday in Los Angeles instead. Picking a date with no saved queue just shows an empty view.
+
+**If two queues share a date**, the picker lists both and marks the default. Open either one to rate or submit its tunes. **Add More**, **Add to Review** and **Refresh Queue** use the most recently created queue for the destination date. Check the date and zone shown for the action, especially if you are viewing the older queue.
 
 As a practical checkpoint, consider starting today's queue after two or three practice sessions, or when you have finished most of the current queue. This gives newly due tunes a chance to appear. It is a suggestion for reviewing your workload, not a rule you must follow: tunes outside a retained queue are not automatically added as they become due.
 
@@ -80,7 +82,7 @@ The new attempt is saved alongside the earlier practice. Starting a repeat alone
 
 ### Choose particular tunes
 
-For a performance or group session, select the tunes in **Repertoire** and choose **Add To Review**. Return to **Practice** and check the destination queue. Use **Practice Again** for further attempts on tunes already submitted there.
+For a performance or group session, select the tunes in **Repertoire** and check the date and timezone on **Add to Review**. If you have no queue yet, choose **Start Today’s Queue and Add to Review**. Return to **Practice** and check the destination queue. Use **Practice Again** for further attempts on tunes already submitted there.
 
 ## After a break or with a large backlog
 
@@ -101,8 +103,8 @@ Checking **Unlimited** under **Maximum Reviews per Day** removes the maximum on 
 | I finished everything — now what? | Stop, repeat a tune, or use **Add More**. Finishing does not automatically create another queue. |
 | The queue looks empty. Am I caught up? | Turn on **Show Submitted** first. Hidden submitted tunes or an empty queue do not mean your whole repertoire is up to date. |
 | Why is a due tune missing? | Check **Repertoire** and add it deliberately if you want to practice it. An older queue does not automatically gain newly due tunes, and a fresh queue may have room for only some due tunes. |
-| Why didn't selecting today give me a different list? | Check the displayed date. Selecting an existing queue resumes it; it does not create a second batch for the same date. See the known issue above if today's queue does not yet exist. |
-| I'm using another device. Where is my queue? | Check synchronization, repertoire and queue date. The selected date may differ between devices. |
+| Why didn't selecting today give me a different list? | Choose **New Practice Queue** to start today. If you already have a queue for today, this reopens its default queue. |
+| I'm using another device. Where is my queue? | Check synchronization and open the date selector. A fresh device opens the latest saved date. An empty queue you started is remembered on the device where you started it. |
 
 ### Can I keep one queue forever?
 

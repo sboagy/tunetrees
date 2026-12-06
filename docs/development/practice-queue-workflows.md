@@ -1,27 +1,27 @@
 # Practice queue workflows: daily and multi-day practice
 
-Investigation for [epic #961](https://github.com/sboagy/tunetrees/issues/961). Original source references and line numbers refer to November 29 at `03340ae1`. Updated December 3 against [merged PR #992](https://github.com/sboagy/tunetrees/pull/992), commit `178502b6`.
+Investigation for [epic #961](https://github.com/sboagy/tunetrees/issues/961). Original source references and line numbers refer to November 29 at `03340ae1`. Updated December 3 against [merged PR #992](https://github.com/sboagy/tunetrees/pull/992), commit `178502b6`. Updated December 6 against [PR #1012](https://github.com/sboagy/tunetrees/pull/1012), merged at `86136682`. Its [implementation and verification record](plans/982_practice_day_boundaries.md) supersedes the original F5 and F6 source traces.
 
 ## How to use this document
 
-This is the shared investigation and coordination document for the epic and its nine child issues. Child issues are authoritative for implementation status and issue-specific acceptance. This document records the shared workflow, evidence, decisions and unresolved questions; it is not a declaration that the proposed behavior has shipped.
+This is the shared investigation and coordination document for the epic and its child issues. Child issues are authoritative for implementation status and issue-specific acceptance. This document records the shared workflow, evidence, decisions and unresolved questions; it is not a declaration that the proposed behavior has shipped.
 
-- **Approved product decisions:** Add More prioritizes today's due work while preserving the selected queue's identity; completed tunes that become due again are flagged and require explicit Practice Again. The flag's UI and precise timing, and practiced-today exclusions, remain open.
-- **Proposals awaiting decisions:** practice-day boundaries, minimum-interval policy, oldest-backlog capacity, fuzz defaults, calendar integration and indefinite queue maintenance. Creating a child issue does not approve an unresolved policy or UI design.
-- **Verification:** The original investigation ran 228 tests. F3 below records the subsequent implementation and browser evidence for #981. Combined acceptance for the epic remains open.
+- **Approved product decisions:** Add More prioritizes today's due work while adding to the default queue for the selected date; completed tunes that become due again are flagged and require explicit Practice Again. The flag's UI and precise timing, and practiced-today exclusions, remain open.
+- **Proposals awaiting decisions:** minimum-interval policy, oldest-backlog capacity, fuzz defaults, calendar integration and indefinite queue maintenance. Creating a child issue does not approve an unresolved policy or UI design.
+- **Verification:** The original investigation ran 228 tests. F3 and F5 record the subsequent implementation and browser evidence from #992 and #1012. Combined acceptance for the epic remains open.
 - **Scope:** support daily and multi-day queues reliably. Perpetual queues remain an explicitly unresolved pattern, not an incidental acceptance requirement. This planning document does not authorize application changes.
 
 Use the [design system](../design/tunetrees-design-system.md) for authoritative UI policy. Keep this document focused on queue behavior and decisions rather than duplicating that policy. Update evidence and decisions as child work lands, and verify source citations against the implementation being changed.
 
 ## Conclusion
 
-Daily and multi-day queues can both record practice at the time the musician enters or changes an evaluation. #992 resolved the local evaluation-loss finding. The remaining workflow risks include future previews that create real queues, inconsistent practice-day boundaries, and the cross-device limitations listed under F3.
+#992 resolved the local evaluation-loss finding. #1012 defines the practice day and preserves queue identity across travel and reload. Outstanding work includes retained-queue freshness, minimum review timing, end-to-end preview verification and the cross-device limitations in F3.
 
 A queue is a dated selection of work. Its entries can be practiced days later without changing their queue date or requiring a separate scheduler.
 
 The important limitation is freshness: a retained queue does not automatically incorporate newly due tunes, and its completed tunes do not reopen when due again. This is a useful stable-worklist behavior, but it cannot also promise that the musician sees every due review. FSRS accounts for elapsed time when a review happens; it cannot compensate for reviews the user never sees or guarantee desired retention while they are delayed.
 
-The next shared decisions concern future-preview writes and practice-day boundaries. Exercise these alongside the entry-preservation regressions when integrating the remaining children.
+Use the saved-window rules in F5 when integrating each child. The next-day minimum and practiced-today policy for Add More remain open.
 
 ## Source context
 
@@ -35,11 +35,11 @@ The next shared decisions concern future-preview writes and practice-day boundar
 
 | Term | Meaning |
 | --- | --- |
-| Queue date/window | Identity and original selection window of a repertoire's worklist; not a claim that all its practice happened that day |
+| Queue date/window | The creation-day label may be shared. Owner, repertoire and normalized exact UTC start identify the window. |
 | Practice time | Timestamp captured when the evaluation is staged; ordinary delayed Submit preserves it |
 | Due time | Scheduler recommendation for the next review; an explicit scheduled override takes precedence during selection |
 | Completion | This queue row has a submitted event; not a permanent statement that the tune no longer needs practice |
-| Current queue | Selected queue, normally the latest available window; older windows remain accessible |
+| Current queue | The open exact window. Reload restores a valid local selection. Latest ranks saved dates first, then creation time within the date. |
 | Goal allocation | Temporary selection/accounting within the combined queue, not another persisted queue |
 
 Maintain separate meanings for queue date, event practice time, due date, and completion/save time. A queue's `completedAt` is written at Submit, whereas the event's `practiced` came from staging. History/reporting should use practice events for practice-day totals.
@@ -48,19 +48,19 @@ Maintain separate meanings for queue date, event practice time, due date, and co
 
 | Behavior | Evidence |
 | --- | --- |
-| Reload auto-resolves the latest active queue, which may include a persisted future “preview”; a valid explicit selection can override it | `usePracticeQueueDate` auto-resolution, `src/routes/practice/usePracticeQueueDate.ts:394`; `src/lib/services/practice-queue.ts:90` |
-| Midnight/completion does not automatically replace it; the rollover prompt appears only for automatic selection, not a manually selected older queue | `src/routes/practice/useRolloverStateMachine.ts:69-92` |
+| Reload restores the last valid saved or deliberately empty selection. Latest and a fresh device choose the greatest saved date, then creation time, then exact start. | `usePracticeQueueDate`, `readQueueWindows` |
+| The rollover prompt applies when the automatically selected label is earlier than device today. Start is also available in the picker and empty state. | `useRolloverStateMachine`, `QueueDateSelector` |
 | Loading an existing nonempty queue preserves membership | `updateGoalPracticeQueue`, `src/lib/goals/queue.ts:346`, `action.kind === "load" && active.length > 0` branch |
 | Evaluation on an old queue uses now, not queue date | `src/routes/practice/usePracticeEvaluations.ts:300` |
 | Submit validates captured inputs, appends an event, updates current due and the selected row's event link | `src/lib/goals/commit.ts`, `readGoalCommitItems`, `writeItem` |
 | Practice Again appends; cancellation preserves prior completion | `src/lib/goals/staging.ts`, `practice-session.ts`, `usePracticeEvaluations.ts` |
-| Add More targets the selected date and uses that date for classification and practiced-event exclusion | `src/routes/practice/usePracticeSubmit.ts:265`; `src/lib/goals/queue.ts`, `chooseWindows`, `practicedInWindow` |
-| Repertoire Add to Review honors a validated preferred/latest queue, including a possible future window | `src/components/repertoire/RepertoireToolbar.tsx:207` |
-| Loading or changing queues preserves unsubmitted evaluations. Refresh retains evaluated entries in its own queue. An evaluation in another queue does not exclude the tune from allocation here. | `getPracticeList`, `updateGoalPracticeQueue`, and [read-preservation tests](../../tests/lib/db/practice-read-preservation.test.ts) |
+| Add More and Refresh use the default window for the selected date. Allocation currently ranks candidates against that window. | `resolveDestination`, `schedulingWindows` in `src/lib/goals/queue.ts` |
+| Repertoire resolves its saved preference or Latest, displays the addition destination, and offers an explicit start-and-add action if needed. | `readPreferredQueue`, `RepertoireToolbar` |
+| Loading or changing queues preserves unsubmitted evaluations. Refresh retains evaluated entries in its own queue. New allocations exclude tunes active, completed or drafted in another locally known window of the same date. Separate dates retain independent entry ownership. | `getPracticeList`, `updateGoalPracticeQueue`, and [read-preservation tests](../../tests/lib/db/practice-read-preservation.test.ts) |
 | New allocation favors due today, then recent overdue, then old overdue; top-ups follow only below minimum | `src/lib/goals/queue-allocation.ts` |
 | Explicit additions bypass automatic budgets; repeated events are not additional allocation slots | `src/lib/goals/queue.ts`, `selectAdditions`; `src/lib/goals/commit.ts`, `writeItem` |
 
-The older-session manual-add regression described in prior work is not assumed present: the current Repertoire caller explicitly targets the preferred/latest window.
+Repertoire displays the resolved addition destination. When it has no saved destination, the explicit start-and-add action creates device today’s queue.
 
 ## Scheduler consequences
 
@@ -88,41 +88,33 @@ The composite foreign key ties an evaluation to its queue row, user, repertoire 
 
 The merge establishes the implementation baseline. Production rollout requires the coordinated cutover described in the [#981 plan](plans/981_preserve_evaluations.md#simple-single-user-cutover).
 
-### F5 — P2 day-boundary mismatch ([#982](https://github.com/sboagy/tunetrees/issues/982))
+### F5 — Resolved in #1012: practice days across travel and DST
 
-Confirmed design consequence: `getPracticeDate()` returns local noon, while `formatAsWindowStart` and `computeSchedulingWindows(..., null)` use that instant's UTC calendar date. Interactive queue callers do not supply `localTzOffsetMinutes`. For US Eastern, Paris and Sydney, the resulting queue window is the named date's 00:00Z through the next 00:00Z, rather than local midnight to local midnight. In US Eastern it starts at 19:00/20:00 the previous local day; in Sydney it starts at 10:00/11:00 on the named local day. Do not generalize the same calendar label to all offsets: at UTC+13/+14, local noon is on the previous UTC date.
+Starting captures the current device date and IANA timezone. A new queue stores the instants bounding that local day, inclusive start and exclusive end. Computing the two boundaries independently accommodates DST. Travel leaves a saved queue’s label, bounds, creation zone and entry IDs intact. Legacy queues retain their stored bounds and can display “timezone unknown.”
 
-Due-today/future classification and `practicedInWindow` follow those UTC windows. US evening practice can count in the following date's window. Navigation and rollover compare local days, so their day boundary disagrees. These consequences are source-derived, not reproduced.
+Same-date windows remain independently selectable. Rate, clear, Practice Again and Submit use the open entry. Add More, Add to Review and Refresh resolve the latest-created destination for that date and preserve the open selection. Known same-date siblings reserve tunes for new additions, including an inactive entry with a draft. Counts and limits belong to the destination window. An intentional empty window has a device-local marker.
 
-Decide a consistent calendar-date/timezone contract before #959 integration; protect existing persisted queue identities rather than silently relabeling them. DST transitions, extreme offsets, timezone travel, reload and two-device behavior remain verification gaps. Queue data syncs but selected-date intent is device-local (some keys are global); “keep this queue” is not a synchronized lock.
+A Boston Monday rating can fall inside Tuesday’s Paris bounds. The allocator there counts that tune as practiced in the window. History still contains one event at the actual rating instant. The merged tests cover this overlap, DST, legacy windows, duplicate destinations, travel and reload. See the [#982 verification record](plans/982_practice_day_boundaries.md#local-implementation-and-verification-december-5-2026).
 
-### F6 — P2: future “preview” dates create persisted, syncable queues ([#980](https://github.com/sboagy/tunetrees/issues/980))
+### F6 — Future-date preview verification remains under [#980](https://github.com/sboagy/tunetrees/issues/980)
 
-`QueueDateSelector.tsx:136,400` marks future dates as previews; `practice.tsx:302` promises changes will not be saved. But `handleQueueDateChange` calls `setManualDate`, which calls `ensureDailyQueue` (`setManualDate`, `usePracticeQueueDate.ts:470`) with load. An empty window allocates real rows and persists them through `queue.ts`. Queue metadata is syncable and normal insert triggers enqueue writes. This contradicts the UI promise; source-derived, not reproduced.
+The original investigation found that browsing could allocate a future queue. In the merged route, picking a date with no window sets a preview selection with no destination. Practice shows an empty state and an explicit action to start device today. Reload restores the prior valid window. If sync delivers a real window for the date still being previewed, the route opens it. A saved queue dated ahead after travel is fully usable. Verify unchanged queue rows, evaluations, outbox and addition targets across preview, sync and reload before closing #980.
 
-Only Add More has an explicit future-date rejection in the examined interactive paths. Evaluation staging, Submit and Repertoire Add to Review have no equivalent date gate. Test those actions on a persisted future queue and verify that a read-only preview leaves real queue entries and evaluations untouched.
+### F7 — The minimum for short FSRS intervals remains open ([#983](https://github.com/sboagy/tunetrees/issues/983))
 
-`getLatestActiveQueueWindow` has no today cap and is used by automatic date resolution and Add to Review. The recent-window summary in `syncQueueWindowState` does cap at today. Thus future rows can become the latest automatic/manual-add destination locally or after sync while absent from the recent-date summary. The `selectLatestQueueDate` action uses the capped `latestQueueDate` from that summary (`usePracticeQueueDate.ts:503-504`), so the latest-queue action and automatic reload can select different windows, including after sync. Automatic resolution sets `isManual` false; `useRolloverStateMachine` shows the rollover banner whenever the selected local day differs from today, even if it is in the future. A persisted future queue can therefore display the “Refresh Now” prompt. These interactions, including cross-device behavior, are source-derived, not reproduced.
-
-Define genuine read-only preview semantics or explicitly remove/replace the preview promise. Preferred investigation target: previews should not mutate queues, drafts, outbox or current-selection resolution on another device. Check this alongside #959's calendar boundary before adding calendar features.
-
-### F7 — P2: the 25-hour minimum can miss the next daily queue ([#983](https://github.com/sboagy/tunetrees/issues/983))
-
-`ensureMinimumNextDay` (`practice-date.ts:168`) is a generic date helper that moves a due time under 24 hours from its reference time to reference time +25 hours. `calculateGoalPractice` applies it to FSRS results only when `config.scheduler.allowSameDayReviews` is false (`src/lib/goals/calculate.ts:165-167`), using actual practice time as the reference. Ladder and plugin schedules bypass this policy. An evening Again is due one hour later than the same time the next evening. For example, Monday 19:30 EST becomes Tuesday 20:30 EST (Wednesday 01:30Z), beyond Tuesday's queue end at Wednesday 00:00Z. It is classified `future_topup` and automatically selected only if allocation remains below the goal minimum. This is a concrete daily-practice consequence, source-derived, not reproduced, not merely imprecise documentation. It is timezone/time dependent, not true for every evening session.
-
-Add an acceptance case for this exact boundary plus a session earlier in the day. Decide the intended minimum policy alongside the day-boundary contract; do not silently change FSRS mathematics or the saved same-day preference.
+With same-day reviews disabled, an FSRS interval under 24 hours still yields practice time plus 25 hours. Monday 19:30 EST becomes Tuesday 20:30 EST, inside a named Boston Tuesday window. The old Wednesday 00:00Z cutoff applies only to a legacy UTC-midnight window. For a current boundary case, Monday 23:30 EST becomes Wednesday 00:30 EST, outside Tuesday’s local window. It can enter Tuesday’s queue as a future top-up if the minimum is unmet. Compare these cases and a DST transition when deciding the minimum policy. Ladder and plugin timing remain independent.
 
 ### F1 — Stable queue hides emerging work: confirmed tradeoff, not yet a defect ([#984](https://github.com/sboagy/tunetrees/issues/984))
 
 Example: build Monday's queue; practice A Monday with a Wednesday due date; continue unfinished B on Thursday. A remains completed, and another tune first due Wednesday does not appear automatically. Show Submitted plus Practice Again allows deliberate A repetition; a new queue allows fresh selection. A retained batch can therefore miss short learning/ladder intervals.
 
-Approved behavior: flag completed tunes when they become due again, and let the musician explicitly choose Practice Again. Preserve prior completion/history; do not automatically return the tune to unfinished work. UI design remains deliberately open: no badge placement, toolbar notice, or change to Show Submitted filtering has been approved. Exact due-again timing/day-boundary semantics remain to be specified alongside F5. Tunes outside the queue are a separate visibility question.
+Approved behavior: flag completed tunes when they become due again, and let the musician explicitly choose Practice Again. Preserve prior completion/history; do not automatically return the tune to unfinished work. UI design remains deliberately open: no badge placement, toolbar notice, or change to Show Submitted filtering has been approved. The precise trigger for the flag remains open under the agreed F5 day boundaries. Tunes outside the queue are a separate visibility question.
 
 ### F2 — Add More uses the original date: change to today-based priorities approved ([#985](https://github.com/sboagy/tunetrees/issues/985))
 
 Example: on Thursday while using Monday's queue, an absent tune due Monday ranks as due-today and an absent tune due Thursday ranks as future-top-up. These priorities differ from a fresh Thursday selection. Exclusion of already practiced tunes also checks Monday's event window, not Thursday's; this may offer a tune practiced Thursday elsewhere if it is absent from Monday's queue. Explicit additions can intentionally select future work, so this alone does not establish invalid scheduling.
 
-Approved choice: preserve the destination queue's identity, but prioritize unspecified Add More candidates using what is due today rather than the original queue date. Excluding tunes already practiced today remains a proposed supporting rule, not a separately approved decision. Specific manual selection remains an explicit override. This requires separating destination window from candidate-selection window in the service; simply changing `practiceDate` at the caller is insufficient because `chooseWindows` can restore the old window. The behavior choice is settled; implementation is tracked in #985.
+Approved choice under #985: rank candidates using device today while retaining the default destination for the selected date. Keep destination bounds and entry IDs for writes. Decide practiced-today exclusion separately. Preserve same-date sibling exclusions for both automatic and manual additions.
 
 ### F4 — Backlog can be perpetually deferred: confirmed ordering consequence ([#986](https://github.com/sboagy/tunetrees/issues/986))
 
@@ -156,12 +148,12 @@ Investigate whether fuzz should be on by default for Recall/FSRS goals. Compare 
 
 The [draft user guide](../user/practice-workflows.md) translates these workflows into musician-facing instructions. The publication checklist below identifies decisions and interaction checks needed before publication; it does not approve additional behavior.
 
-The workflows below assume the #992 implementation. A musician may leave an unsubmitted evaluation in its queue and return later. Cross-device limits are listed in F3.
+The workflows below assume #992 and #1012. A musician may leave an unsubmitted evaluation in its queue and return later. Cross-device limits are listed in F3.
 
 ### One queue per practice day
 
 1. Set each goal's automatic workload to something manageable. The combined workload is the sum of selected goals; there is no global cap.
-2. At the next practice session, build or select today's queue. Previous evaluations remain with their original entries. The rollover prompt appears only when selection is automatic; after manually selecting an older queue, choose today's date explicitly instead of waiting for that prompt. Selecting today clears the manual flag (`setManualDate`), returning to automatic selection and its rollover behavior; it does not itself guarantee that today's queue has been allocated.
+2. Choose **New Practice Queue** in the picker or empty state. It opens the default queue for device today or starts one using the current device zone. Merely browsing a date leaves queue membership intact.
 3. Play a tune, choose its current-goal evaluation, and Submit during or at the end of the session. Selection is a draft until Submit.
 4. Stop when time is up. Unplayed tunes receive no fictitious event and their due dates are not advanced. A later new queue selects them according to due/backlog priority and available slots, not guaranteed carry-forward membership.
 5. Use Practice Again for an intentional extra pass, or Add More/manual selection for extra work. These are workload exceptions.
@@ -185,7 +177,7 @@ No required mode switch is recommended for daily and multi-day practice. The mus
 
 #### Perpetual queue
 
-Unresolved pattern requiring more work: keep one queue indefinitely, adding and removing tunes as practice needs change instead of creating a new dated queue. This depends on queue removal (#955), implementing today's priorities for Add More, designing due-again flagging with explicit Practice Again, and protecting entry-owned evaluations during removal and resolving day-boundary behavior. Define empty-queue persistence and whether removed tunes may re-enter before treating this as a supported workflow.
+Unresolved pattern requiring more work: keep one queue indefinitely, adding and removing tunes as practice needs change instead of creating a new dated queue. This depends on queue removal (#955), implementing today's priorities for Add More, designing due-again flagging with explicit Practice Again, and protecting entry-owned evaluations during removal across same-date windows. Define empty-queue persistence and whether removed tunes may re-enter before treating this as a supported workflow.
 
 Protect issue #961's scope boundary by distinguishing between **supporting daily and multi-day queues reliably** and **supporting an indefinitely maintained queue**. The latter introduces additional decisions about removal, re-entry, empty queues, and discoverability. It may be valuable to the musician, but it deserves an explicit choice rather than becoming an incidental requirement.
 
@@ -197,7 +189,7 @@ The user guide describes the reviewed behavior, with a single known-issues notic
 
 Writing the guide exposed these product questions; they are candidates for investigation, not newly approved UI requirements:
 
-- **Starting today:** provide a discoverable route whether today's queue exists or not, including after manual selection (#961, #982). At the reviewed source, desktop has a visible **New Practice Queue** label. Mobile has an amber list/arrow icon beside Submit with a screen-reader label of the same name; the review's claim that both layouts are tooltip-only is incorrect. Touch discoverability still needs evaluation. A consistently available, visibly labeled action is a proposal, not a settled design.
+- **Starting today:** the picker and empty state now expose **New Practice Queue** on desktop and mobile (#1012).
 - **Finding submitted tunes:** verify users can discover repeats and due-again tunes when Show Submitted is off (#984). Do not rely on documentation to repair an undiscoverable interaction.
 - **New work outside a retained queue:** consider whether an in-app indication of other due tunes would help (#984, #985). No count, badge or additional toolbar control is approved. A suggested checkpoint after a few sessions is workflow advice, not a scheduler guarantee or fixed refresh policy.
 - **Preview and day boundaries:** use the evaluation-preservation tests from #992 as regressions when verifying previews and day classification (#980, #982, #983).
@@ -209,8 +201,8 @@ The review's suggested “most recently due first” wording would misdescribe s
 - [ ] Link the user guide's first explanation of goals to a musician-facing goals guide when that document exists.
 
 - [x] Describe entry-owned evaluations and independently saved Notes-panel records (F3, #981, #992).
-- [ ] Specify and test the exact route to today's queue when it exists and when it does not, including after manual selection. Distinguish selecting, refreshing, and adding work; verify labels and placement on desktop and mobile (#961, #982).
-- [ ] Resolve day boundaries and the short-interval minimum so “today” and “next day” have an explanation musicians can rely on (#982, #983).
+- [x] Document the explicit Start action and destinations after manual selection, travel and reload (F5, #1012).
+- [ ] Verify the final short-interval guidance after the decision in #983 using the bounds delivered in #1012.
 - [ ] Verify Add More uses today's priorities; decide how tunes already practiced today are handled before updating the user instructions (#985).
 - [ ] Design and verify due-again discovery, including when submitted tunes are hidden, before adding a click-by-click instruction (#984).
 - [ ] Add queue-removal instructions only after its controls, draft handling, re-entry and empty-queue behavior are agreed (#955). Keep perpetual queues explicitly unresolved unless separately approved.
@@ -225,7 +217,7 @@ The review's suggested “most recently due first” wording would misdescribe s
 
 Start with explicit preferred weekdays controlling automatic queue allocation. Preserve scheduler due timestamps and overdue age; don't move every due date onto a calendar day. Off-day manual selection, Add More, Practice Again, and continuing an existing queue remain available. Returning after missed days uses normal goal limits and overdue priorities, without multiplying the queue size by the days missed or inventing missed-practice events.
 
-Define an explicit request for a new queue on an off-day as a deliberate override with understandable wording. Calendar edits affect future allocation requests; they do not rewrite existing queues, history, due dates, or previews. Unspecified weekdays preserve existing behavior. Decide local calendar-day/timezone semantics before implementing; unsupported stored rules must not silently appear active. Date exceptions and advanced rules can follow separately.
+Define an explicit request for a new queue on an off-day as a deliberate override with understandable wording. Calendar edits affect future allocation requests; they do not rewrite existing queues, history, due dates, or previews. Unspecified weekdays preserve existing behavior. Use the creation-zone bounds delivered by #1012; unsupported stored rules must not silently appear active. Date exceptions and advanced rules can follow separately.
 
 This keeps #959 in TuneTrees' allocation layer and preserves the scheduler contract. It does not require schema/Worker/codegen changes based on current evidence. If implementation reveals such a need, read shared PWA architecture, apply the schema compatibility gate, and use additive source migrations/codegen with old-browser overlap explicitly considered.
 
@@ -235,8 +227,8 @@ This keeps #959 in TuneTrees' allocation layer and preserves the scheduler contr
 
 - “Daily queue” can be retained across several days; explain manual rollover and its consequences.
 - Explain how Refresh preserves entry-owned evaluations and how Notes-panel saves work independently (F3).
-- Queue selection uses UTC-day windows in the examined interactive paths while navigation uses local days (F5).
-- Future dates currently create real persisted queues despite read-only preview wording (F6).
+- The scheduling reference now describes local practice days, travel, same-date destinations and exact-entry Submit (F5).
+- Explain browsing an uncreated date and opening a real ahead-dated queue separately (F6).
 - Explain Add More's date anchor and that limits count allocations rather than total events/day.
 - Explain that Practice Again is explicit; due-time passage never automatically reopens a completed row.
 - Specify the actual +25-hour minimum for short FSRS intervals when `allowSameDayReviews` is false and its next-daily-queue consequence (F7). Correct both `docs/reference/scheduling.md:36` ("next-day minimum") and the `ensureMinimumNextDay` JSDoc in `src/lib/utils/practice-date.ts:145-167`, whose midnight promise/example contradict the implementation. Coordinate these corrections with the agreed minimum-time policy.
@@ -256,14 +248,15 @@ The references in parentheses give each finding number and its child issue. The 
 - [x] Re-check the supplied review against cleanup, navigation, allocation, trigger/Worker metadata, time helpers and installed fuzz code; revise findings and withdraw incorrect draft-survival guidance.
 - [x] Create seven finding issues, attach the existing preview and removal issues, and establish the epic's scope and delivery policy.
 - [x] Preserve unsubmitted evaluations across queue navigation and reload, including Sydney mornings. See F3 for the merged implementation, regression evidence and remaining sync limits (#981, #992).
-- [ ] Verify whether opening a future-date “preview” saves a real queue and causes it to become the default queue on reload or another device. Decide what preview is allowed to change, then make its behavior match its promise that changes will not be saved. (F6: [#980](https://github.com/sboagy/tunetrees/issues/980))
-- [ ] Decide whether practice days follow the user's local midnight or UTC midnight, and what “next-day minimum” should mean. Check the current 25-hour minimum with concrete evening-session examples: a tune may be omitted from the next day's automatic queue. Preserve existing queues and their history when correcting date handling. (F5: [#982](https://github.com/sboagy/tunetrees/issues/982), F7: [#983](https://github.com/sboagy/tunetrees/issues/983))
-- [x] Decide Add More's priority date: use what is due today while adding to the retained queue. (F2: [#985](https://github.com/sboagy/tunetrees/issues/985))
+- [ ] Complete preview data/outbox, reload and two-device acceptance against the read-only selection implemented in #1012 (F6, [#980](https://github.com/sboagy/tunetrees/issues/980)).
+- [x] Adopt device-local creation days, retaining legacy UTC bounds and historical identities (F5, #982, #1012).
+- [ ] Decide the minimum for a short FSRS interval using the Boston examples above (F7, #983).
+- [x] Decide Add More's priority date: use what is due on device today while adding to the default window of the retained date. (F2: [#985](https://github.com/sboagy/tunetrees/issues/985))
 - [x] Decide due-again behavior: flag completed tunes and require an explicit Practice Again action. (F1: [#984](https://github.com/sboagy/tunetrees/issues/984))
 - [ ] Design how completed tunes are flagged as due again, including how users discover them when Show Submitted is off. No badge, notice, or filtering change is approved yet. Separately decide exactly when the flag appears and whether Add More should exclude tunes already practiced today. (F1: [#984](https://github.com/sboagy/tunetrees/issues/984), F2: [#985](https://github.com/sboagy/tunetrees/issues/985), F5: [#982](https://github.com/sboagy/tunetrees/issues/982))
 - [ ] Review the proposal that preferred weekdays control queue allocation while leaving scheduler due dates unchanged. Keep implementation in the linked, separate calendar issue [#959](https://github.com/sboagy/tunetrees/issues/959); it is not a child of this epic. (F1: [#984](https://github.com/sboagy/tunetrees/issues/984), F4: [#986](https://github.com/sboagy/tunetrees/issues/986), F5: [#982](https://github.com/sboagy/tunetrees/issues/982), F7: [#983](https://github.com/sboagy/tunetrees/issues/983))
 - [ ] Exercise entry preservation in combination with remaining child changes and the scenarios below in the actual app, including desktop, mobile and relevant sync behavior, when browser/dev-server work is authorized and available. (F3: [#981](https://github.com/sboagy/tunetrees/issues/981), F5: [#982](https://github.com/sboagy/tunetrees/issues/982), F6: [#980](https://github.com/sboagy/tunetrees/issues/980))
-- [ ] Fix unintended writes from future previews, and inconsistent day boundaries first. Then implement Add More's approved today-based priorities. Preserve submitted history and valid drafts throughout. (F2: [#985](https://github.com/sboagy/tunetrees/issues/985), F3: [#981](https://github.com/sboagy/tunetrees/issues/981), F5: [#982](https://github.com/sboagy/tunetrees/issues/982), F6: [#980](https://github.com/sboagy/tunetrees/issues/980), F7: [#983](https://github.com/sboagy/tunetrees/issues/983))
+- [ ] Verify preview isolation, then implement the approved today-based Add More priorities while preserving the resolved destination and valid evaluations (F6, #980 and F2, #985).
 - [ ] Evaluate bounded capacity for the oldest overdue tunes and record an explicit policy decision; no quota is approved yet. (F4: [#986](https://github.com/sboagy/tunetrees/issues/986))
 - [ ] Track the shared randomization seed separately: when interval randomization (“fuzz”) is enabled, tunes with the same review count currently receive the same random factor. Any correction must keep scheduling previews and submitted results consistent. (F8: [#987](https://github.com/sboagy/tunetrees/issues/987))
 - [ ] Deliver queue removal with safe draft handling, re-entry rules and intentionally empty queues. ([#955](https://github.com/sboagy/tunetrees/issues/955))
@@ -279,13 +272,13 @@ Focused acceptance scenarios:
 | Monday rating, Thursday Submit | Reading either queue preserves the entry and practice time. Submit Monday with its original time when valid. An intervening later event leaves the rejected draft intact. |
 | Repeat same day/later day; cancel and retry | New event only on successful Submit; old event retained; exact save retry does not duplicate |
 | New due tune outside retained queue | No silent membership change; fresh queue selects by current rules |
-| Add More on old queue | Prioritize what is due today; original queue identity preserved; decide practiced-today exclusion separately |
+| Add More on old queue | Use today for the proposed priority rule and keep the default destination for the selected date. Decide practiced-today exclusion separately. |
 | Completed tune becomes due again | Flag it without automatically reopening it; Practice Again remains explicit and prior history survives; UI/filter treatment awaits design |
 | Same tune in two queues | Read, submit or clear either entry independently. Check Repertoire displays saved values and saved Notes-panel records survive. |
 | Explicit empty window versus omitted window | Both reads preserve unrelated evaluations and generate no draft writes. Retain the #992 regression coverage. |
-| Sydney morning before UTC window start | Keep the existing browser regression for a staged rating across reload while changing day-boundary policy. |
-| Future date preview, then reload/latest/Add to Review | Verify current queue writes, capped latest action versus uncapped reload, and future-queue rollover banner; acceptance: preview is read-only, leaves drafts/outbox/automatic and latest destinations unchanged locally and after sync, and cannot cause a spurious future-queue “Refresh Now” prompt |
-| Monday 19:30 EST Again, next day's queue | Verify +25h due is Wednesday 01:30Z and `future_topup` under current policy; assert the explicitly agreed corrected behavior, including when minimum is already met |
+| Sydney morning and legacy UTC windows | Exercise the saved creation bounds and retain the #992 read-preservation regressions. |
+| Missing future date, reload and sync | Browsing has no queue-write destination. Preserve existing ratings and outbox. Promote only a still-selected preview if its saved window arrives. Verify a saved ahead-dated queue supports normal practice. |
+| Boston short Recall interval | Monday 19:30 EST plus 25 hours is inside local Tuesday. Monday 23:30 EST plus 25 hours falls outside. Exercise both with the minimum already filled. |
 | Automatic versus manual old-date selection | Rollover prompt only in automatic mode today; both intended workflows expose an understandable explicit next-queue path |
 | Two devices, including an offline edit | Verify the supported reconnect and Submit path. Track conflicting entry IDs, returning-peer deletes and delayed incremental uploads separately under the upstream issues in F3. |
 | Fuzz enabled, equal reps on two distinct tunes | Inspect shared-factor correlation; any future identity fix retains deterministic preview/commit and valid fuzz bounds |
@@ -308,4 +301,4 @@ The branch uses ts-fsrs 6.0.1 with FSRS-6. The package-only update is tracked in
 
 The 228 tests from November 29 predate the #981 implementation. #992 separately reports 1,571 unit tests and full local E2E success. See F3 for the specific two-client scope and outstanding upstream limitations.
 
-The remaining preview, day-boundary, allocation and UI scenarios need their own acceptance evidence. Production cutover status was outside this review.
+The remaining preview, minimum-interval, allocation and UI scenarios need their own acceptance evidence. Production cutover status was outside this review.
