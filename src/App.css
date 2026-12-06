@@ -705,6 +705,11 @@
   }
 }
 
+/* While the picker is modal, background sync/queue notices must leave its controls reachable. */
+body:has(.practice-queue-dialog) [data-sonner-toaster] {
+  z-index: 30;
+}
+
 /* L2: let the entire Settings dialog scroll when landscape/keyboard space is short. */
 @media (max-height: 480px) {
   .settings-dialog-wrapper {

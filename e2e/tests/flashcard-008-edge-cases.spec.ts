@@ -443,15 +443,15 @@ test.describe
         scheduleBaseDate: currentDate,
       });
 
-      const startQueue = ttPage.practiceStartQueue;
-      await expect(startQueue).toBeVisible({ timeout: 10000 });
+      const noQueue = page.getByTestId("practice-no-queue");
+      await expect(noQueue).toBeVisible({ timeout: 10000 });
       await expect(ttPage.getRows("scheduled")).toHaveCount(0);
       expect(await ttPage.isFlashcardModeDisabled()).toBe(false);
 
       // Flashcards show their empty state once the musician starts a queue.
-      await startQueue.click();
+      await ttPage.openTodaysQueue();
       await page.waitForLoadState("networkidle", { timeout: 15000 });
-      await expect(startQueue).toBeHidden({ timeout: 10000 });
+      await expect(noQueue).toBeHidden({ timeout: 10000 });
       await ttPage.enableFlashcardModeAllowingEmptyState(0);
       await expect(
         page

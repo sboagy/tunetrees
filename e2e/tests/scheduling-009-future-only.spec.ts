@@ -103,7 +103,7 @@ test.describe("SCHEDULING-009: Future-Only Due over multi-day Good/Easy chain", 
       // Here we only need to resolve any rollover banner before switching to
       // flashcards. Queue readiness is already handled by setup and explicit
       // post-reload sync waits in this spec.
-      await ttPage.refreshDateRolloverIfVisible(10000);
+      await ttPage.openTodaysQueue(10000);
     };
 
     // 2. Evaluation Loop

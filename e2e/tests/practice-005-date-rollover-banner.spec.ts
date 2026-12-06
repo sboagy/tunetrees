@@ -24,8 +24,8 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
  * PRACTICE-005: Date Rollover Banner
  * Priority: High
  *
- * Validates banner visibility, queue persistence/refresh behavior across day rollovers,
- * and top-nav accessibility while the banner is visible.
+ * Validates the current queue, deliberate Start across day rollovers,
+ * and top-nav accessibility during multi-day practice.
  */
 
 const ROLLOVER_INTERVAL_MS = 1000;
@@ -323,7 +323,7 @@ async function cleanupRepertoire(userKey: string, repertoireId: string) {
   }
 }
 
-test.describe("PRACTICE-005: Date Rollover Banner", () => {
+test.describe("PRACTICE-005: Practice queue across dates", () => {
   if (!process.env.PWDEBUG) {
     test.setTimeout(120_000);
   }
@@ -361,12 +361,12 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     ).toBeVisible({ timeout: 10000 });
   });
 
-  test("should show banner on rollover and keep queue stable while incomplete", async ({
+  test("should offer Start in the picker on rollover and keep queue stable while incomplete", async ({
     page,
     context,
     testUser,
   }) => {
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 5000 });
+    await ttPage.expectTodayAction("current");
 
     const initialQueue = await expectQueueMatchesGrid(
       page,
@@ -383,7 +383,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     expect(initialStorage.manualFlag).toBe("false");
 
     currentDate = await advanceDays(context, 1, currentDate);
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
     const afterQueue = await getQueueSnapshot(page, testUser.repertoireId);
     const afterStorage = await getQueueStorage(
@@ -408,7 +408,51 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     expect(afterSecondQueue.tuneOrder).toEqual(initialQueue.tuneOrder);
   });
 
-  test("should show banner after reload and keep incomplete queue window stable", async ({
+  test("keeps a draft on its entry through Cancel, Start and reopening the original queue", async ({
+    page,
+    context,
+    testUser,
+  }) => {
+    const source = await getQueueSnapshot(page, testUser.repertoireId);
+    const tune = primaryTuneIds[0];
+    await ttPage.setRowEvaluation(
+      ttPage.getRowInPracticeGridByTuneId(tune),
+      "again"
+    );
+    await expect(ttPage.submitEvaluationsButton).toBeEnabled();
+    await ttPage.expectTodayAction("current");
+    currentDate = await advanceDays(context, 1, currentDate);
+    await ttPage.openPracticeQueuePicker();
+    await ttPage.practiceStartQueue.click();
+    const leave = page.getByRole("alertdialog");
+    await expect(leave).toContainText("1 rating is waiting for Submit", {
+      timeout: 10000,
+    });
+    await expect(leave).toContainText("1 tune is still to practice", {
+      timeout: 10000,
+    });
+    await leave.getByRole("button", { name: "Cancel" }).click();
+    await page
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+    await expect(page.getByTestId(`recall-eval-${tune}`)).toHaveText(/Again/i);
+    await ttPage.openTodaysQueue();
+    await ttPage.openPracticeQueuePicker();
+    const original = new Date(
+      `${source.windowStartUtc.slice(0, 10)}T12:00:00`
+    ).toLocaleDateString("en-US", { dateStyle: "long" });
+    await page
+      .getByRole("dialog", { name: "Select Practice Queue" })
+      .getByRole("button", { name: new RegExp(original) })
+      .click();
+    await expect(page.getByTestId(`recall-eval-${tune}`)).toHaveText(/Again/i);
+    await ttPage.submitEvaluationsButton.click();
+    await expect(
+      page.getByRole("status").filter({ hasText: "Practice Again" })
+    ).toContainText("Show Submitted", { timeout: 10000 });
+  });
+
+  test("should offer Start after reload and keep incomplete queue window stable", async ({
     page,
     context,
     testUser,
@@ -423,7 +467,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     await page.reload({ waitUntil: "domcontentloaded" });
     await waitForTestApi(page);
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 20000 });
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
     const reloadedQueue = await getQueueSnapshot(page, testUser.repertoireId);
     expect(reloadedQueue.windowStartUtc).toBe(initialQueue.windowStartUtc);
@@ -440,7 +484,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     expect(reloadedStorage.manualFlag).toBe("false");
   });
 
-  test("should refresh queue and hide banner when Refresh Now is pressed", async ({
+  test("should leave unfinished practice only after confirming Start", async ({
     page,
     context,
     testUser,
@@ -469,11 +513,20 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     await page.waitForLoadState("networkidle", { timeout: 15000 });
 
     currentDate = await advanceDays(context, 1, currentDate);
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
-    await ttPage.dateRolloverRefreshButton.click();
+    await ttPage.openPracticeQueuePicker();
+    await ttPage.practiceStartQueue.click();
+    const leave = page.getByRole("alertdialog");
+    await expect(leave).toContainText("still to practice", { timeout: 10000 });
+    await leave.getByRole("button", { name: "Cancel" }).click();
+    expect(
+      (await getQueueSnapshot(page, testUser.repertoireId)).windowStartUtc
+    ).toBe(initialQueue.windowStartUtc);
+    await ttPage.practiceStartQueue.click();
+    await leave.getByRole("button", { name: "Start Today’s Queue" }).click();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 10000 });
+    await ttPage.expectTodayAction("current");
 
     await expect
       .poll(
@@ -522,7 +575,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     expect(refreshedStorage.manualFlag).toBe("false");
   });
 
-  test("should show banner for completed queue and refresh when Refresh Now is clicked", async ({
+  test("should start a new day without a leave warning after completing the queue", async ({
     page,
     context,
     testUser,
@@ -554,13 +607,12 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       )
       .toBe(true);
 
-    // Advance the date — the banner should appear even though the queue is complete.
-    // The user must deliberately click "Refresh Now" to get a new queue.
+    // Finishing the list still leaves the musician in the same queue the next day.
     currentDate = await advanceDays(context, 1, currentDate);
     await page.waitForTimeout(ROLLOVER_WAIT_MS);
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
-    // Queue should still be the old one while the banner is visible
+    // Browsing the picker preserves the old queue.
     const queueWhileBannerVisible = await getQueueSnapshot(
       page,
       testUser.repertoireId
@@ -569,10 +621,14 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       initialQueue.windowStartUtc
     );
 
-    // Click "Refresh Now" to manually advance to the new queue
-    await ttPage.dateRolloverRefreshButton.click();
+    await ttPage.openPracticeQueuePicker();
+    await ttPage.practiceStartQueue.click();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 10000 });
+    await expect(page.getByRole("alertdialog")).toBeHidden({ timeout: 10000 });
+    await expect(
+      page.getByRole("dialog", { name: "Select Practice Queue" })
+    ).toBeHidden({ timeout: 10000 });
+    await ttPage.expectTodayAction("current");
 
     await expect
       .poll(
@@ -596,7 +652,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     await page.reload({ waitUntil: "domcontentloaded" });
     await waitForTestApi(page);
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 20000 });
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 10000 });
+    await ttPage.expectTodayAction("current");
 
     const reloadedQueue = await getQueueSnapshot(page, testUser.repertoireId);
     expect(reloadedQueue.windowStartUtc).toBe(refreshedQueue.windowStartUtc);
@@ -608,7 +664,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     page,
     testUser,
   }) => {
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 5000 });
+    await ttPage.expectTodayAction("current");
 
     const firstRow = ttPage.getRows("scheduled").first();
     await ttPage.setRowEvaluation(firstRow, "again");
@@ -650,7 +706,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     context,
     testUser,
   }) => {
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 5000 });
+    await ttPage.expectTodayAction("current");
 
     const firstRow = ttPage.getRows("scheduled").first();
     await ttPage.setRowEvaluation(firstRow, "again");
@@ -673,10 +729,10 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     expect(expectedPendingOrder.length).toBeGreaterThan(0);
 
     currentDate = await advanceDays(context, 1, currentDate);
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
     await resetLocalDbAndReopenPractice(page, testUser.userId);
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
     const queueAfterReset = await getQueueSnapshot(page, testUser.repertoireId);
     const pendingAfterReset = getPendingTuneOrder(queueAfterReset.rows);
@@ -724,7 +780,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       if (!repertoireBId) {
         throw new Error("Secondary repertoire ID missing after creation");
       }
-      await ttPage.practiceStartQueue.click();
+      await ttPage.openTodaysQueue();
       await expect(ttPage.practiceGrid).toBeVisible();
       const queueB = await getQueueSnapshot(page, repertoireBId);
       expect(queueB.tuneOrder).not.toEqual(queueA.tuneOrder);
@@ -740,34 +796,51 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     }
   });
 
-  test("should allow top-nav controls while banner is visible", async ({
+  test("should allow top-nav controls while continuing an older queue", async ({
     context,
   }) => {
     currentDate = await advanceDays(context, 1, currentDate);
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
-    await ttPage.logoDropdownButton.click();
+    // A setup notification can cover the app menu on a phone.
+    await ttPage.clickWithToastRecovery(ttPage.logoDropdownButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.logoDropdownPanel).toBeVisible({ timeout: 10000 });
-    await ttPage.logoDropdownButton.click();
+    await ttPage.clickWithToastRecovery(ttPage.logoDropdownButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.logoDropdownPanel).toBeHidden({ timeout: 10000 });
 
-    await ttPage.repertoireDropdownButton.click();
+    await ttPage.clickWithToastRecovery(ttPage.repertoireDropdownButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.topNavManageRepertoiresPanel).toBeVisible({
       timeout: 10000,
     });
-    await ttPage.repertoireDropdownButton.click();
+    await ttPage.clickWithToastRecovery(ttPage.repertoireDropdownButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.topNavManageRepertoiresPanel).toBeHidden({
       timeout: 10000,
     });
 
-    await ttPage.userMenuButton.click();
+    await ttPage.clickWithToastRecovery(ttPage.userMenuButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.userMenuPanel).toBeVisible({ timeout: 10000 });
-    await ttPage.userMenuButton.click();
+    await ttPage.clickWithToastRecovery(ttPage.userMenuButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.userMenuPanel).toBeHidden({ timeout: 10000 });
 
-    await ttPage.databaseStatusButton.click();
+    await ttPage.clickWithToastRecovery(ttPage.databaseStatusButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.databaseDropdownPanel).toBeVisible({ timeout: 10000 });
-    await ttPage.databaseStatusButton.click();
+    await ttPage.clickWithToastRecovery(ttPage.databaseStatusButton, {
+      timeout: 3000,
+    });
     await expect(ttPage.databaseDropdownPanel).toBeHidden({ timeout: 10000 });
   });
 
@@ -874,8 +947,8 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     currentDate = await advanceDays(context, 1, currentDate);
     await page.waitForTimeout(ROLLOVER_WAIT_MS);
 
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
-    await ttPage.refreshDateRolloverIfVisible();
+    await ttPage.expectTodayAction("start");
+    await ttPage.openTodaysQueue();
 
     // The queue window should have advanced to today, NOT to the stale date
     await expect
@@ -921,18 +994,18 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
    * and synced. After resync, the banner should clear because the queue date
    * now matches the wall-clock date.
    */
-  test("should clear banner when sync delivers a new queue for today", async ({
+  test("should identify today’s open queue when sync delivers it", async ({
     page,
     context,
     testUser,
     testUserKey,
   }) => {
-    // Verify banner is initially hidden
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 5000 });
+    // The picker identifies the exact open queue.
+    await ttPage.expectTodayAction("current");
 
-    // Advance date — banner should appear (queue is incomplete)
+    // Advancing the date leaves the incomplete queue open.
     currentDate = await advanceDays(context, 1, currentDate);
-    await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
+    await ttPage.expectTodayAction("start");
 
     // Simulate another device creating a new queue for "today" via Supabase
     const { supabase } = await getTestUserClient(testUserKey);
@@ -979,8 +1052,8 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     // Resync to pick up the new queue from "another device"
     await resetLocalDbAndReopenPractice(page, testUser.userId);
 
-    // The queue date should now be today (matching wall clock) so banner should be hidden
-    await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 10000 });
+    // The newly synced queue now matches the local date.
+    await ttPage.expectTodayAction("current");
 
     // Verify the queue resolved to today's date
     const queueAfterSync = await getQueueSnapshot(page, testUser.repertoireId);

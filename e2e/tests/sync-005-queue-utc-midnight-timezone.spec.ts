@@ -122,7 +122,9 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
         });
 
         await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
-        await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 10_000 });
+        await expect(ttPage.practiceQueuePicker).toBeVisible({
+          timeout: 10000,
+        });
 
         // --- Secondary assertion: resolved queue window date is the correct calendar day ---
         await page.waitForFunction(
@@ -223,14 +225,16 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
     await ttPage.openPracticeQueuePicker();
     await expect(
       picker.getByRole("button", { name: /Most Recent Queue/ })
-    ).toContainText("Australia/Sydney");
+    ).toContainText("Australia/Sydney", { timeout: 10000 });
     const legacy = picker.getByRole("button", { name: /timezone unknown/i });
     await legacy.click();
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
-    await expect(ttPage.dateRolloverBanner).toBeHidden();
+    await expect(ttPage.practiceQueuePicker).toBeVisible({ timeout: 10000 });
     await ttPage.openPracticeAddMore();
     const addDialog = page.getByRole("dialog");
-    await expect(addDialog).toContainText("Australia/Sydney");
+    await expect(addDialog).toContainText("Australia/Sydney", {
+      timeout: 10000,
+    });
     await addDialog.getByRole("spinbutton").fill("1");
     await addDialog.getByRole("button", { name: "Add", exact: true }).click();
     const readQueue = (start: string) =>
@@ -285,17 +289,16 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
       }))
     ).toEqual(beforeSubmit.map(({ id }) => ({ id, completed_at: null })));
     await ttPage.openPracticeQueuePicker();
-    await expect(legacy).toContainText("Selected");
+    await expect(legacy).toContainText("Current Queue", { timeout: 10000 });
     const refresh = picker.getByTestId("queue-refresh-today");
     await expect(refresh).toBeEnabled();
-    const confirmation = page.waitForEvent("dialog").then(async (dialog) => {
-      const prompt = dialog.message();
-      await dialog.accept();
-      return prompt;
-    });
     await refresh.click();
-    expect(await confirmation).toContain("2025-07-21 queue (Australia/Sydney)");
-    await expect(picker).toBeHidden();
+    const confirmation = page.getByRole("alertdialog");
+    await expect(confirmation).toContainText("Australia/Sydney", {
+      timeout: 10000,
+    });
+    await confirmation.getByRole("button", { name: "Refresh Queue" }).click();
+    await expect(picker).toBeVisible();
     await expect
       .poll(
         async () => {
@@ -313,8 +316,8 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
         { timeout: 15_000 }
       )
       .toBe(true);
-    await ttPage.openPracticeQueuePicker();
-    await expect(legacy).toContainText("Selected");
+
+    await expect(legacy).toContainText("Current Queue", { timeout: 10000 });
     // Simulate travel while Practice is still mounted.
     await cdp.send("Emulation.setTimezoneOverride", {
       timezoneId: "America/Los_Angeles",
@@ -323,7 +326,7 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
       document.dispatchEvent(new Event("visibilitychange"))
     );
     await picker
-      .getByRole("button", { name: "New Practice Queue", exact: true })
+      .getByRole("button", { name: "Start Today’s Queue", exact: true })
       .click();
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
     await expect(picker).toBeHidden();
@@ -343,13 +346,13 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
     await ttPage.openPracticeQueuePicker();
     await expect(
-      picker.getByRole("button", { name: /Selected/ })
-    ).toContainText("July 20");
-    await expect(picker).toContainText(
-      "This queue was created in America/Los_Angeles"
-    );
+      picker.getByRole("button", { name: /Current Queue/ })
+    ).toContainText("July 20", { timeout: 10000 });
+    await expect(picker).toContainText("America/Los_Angeles", {
+      timeout: 10000,
+    });
     await expect(
       picker.getByRole("button", { name: /Most Recent Queue/ })
-    ).toContainText("July 21");
+    ).toContainText("July 21", { timeout: 10000 });
   });
 });
