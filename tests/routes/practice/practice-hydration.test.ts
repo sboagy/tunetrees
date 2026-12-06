@@ -48,7 +48,7 @@ it.each([
         userId: () => "user",
         queueReady,
         practiceListStagedChanged: () => 0,
-        queueDate: () => new Date("2026-04-05T12:00:00Z"),
+        windowStart: () => "2026-04-05T05:00:00",
         showSubmitted: () => false,
         selectedTuneIds: () => undefined,
       });
@@ -108,7 +108,7 @@ it("keeps a failed queue read local and loads the next selection", async () => {
       userId: () => "owner",
       currentRepertoireId: () => "rep",
       queueReady,
-      queueDate,
+      windowStart: () => queueDate().toISOString(),
       practiceListStagedChanged: () => 0,
       showSubmitted: () => false,
       selectedTuneIds: () => undefined,

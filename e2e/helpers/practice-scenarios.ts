@@ -1,3 +1,4 @@
+import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 /**
  * Practice Queue Test Scenarios
  *
@@ -20,72 +21,14 @@ function getRetryJitter(maxExclusive: number): number {
   return randomInt(maxExclusive);
 }
 
-// ============================================================================
-// TAB NAVIGATION HELPER (MOBILE + DESKTOP COMPATIBLE)
-// ============================================================================
-
-/**
- * Navigate to a specific main tab on both mobile (Kobalte Select dropdown)
- * and desktop (tab buttons) layouts.
- *
- * On mobile (< 768px) the TabBar renders a Kobalte Select instead of tab
- * buttons. This helper detects which layout is active and uses the correct
- * interaction so tests work across all viewport sizes.
- */
-export async function navigateToTabForTest(
+/** Navigate without waiting for tab content; each scenario verifies its own ready state. */
+export function navigateToTabForTest(
   page: Page,
-  tabId: "practice" | "repertoire" | "catalog" | "analysis" | "setlists"
+  tabId: Parameters<TuneTreesPage["navigateToTab"]>[0]
 ): Promise<void> {
-  const tabLabels: Record<string, string> = {
-    practice: "Practice",
-    repertoire: "Repertoire",
-    catalog: "Catalog",
-    analysis: "Analysis",
-    setlists: "Setlists",
-  };
-
-  // Check for mobile Select trigger (visible only when viewport < 768px)
-  const selectTrigger = page.getByTestId("tab-nav-select");
-  const isSelectVisible = await selectTrigger.isVisible().catch(() => false);
-
-  if (isSelectVisible) {
-    // Mobile: navigate via the Select dropdown
-    const currentUrl = page.url();
-    const currentTab =
-      new URL(currentUrl).searchParams.get("tab") || "practice";
-    if (currentTab === tabId) return; // Already on target tab
-
-    await expect(selectTrigger).toBeEnabled({ timeout: 20_000 });
-    await selectTrigger.click({ timeout: 10_000 });
-
-    // Kobalte Select items have role="option"; match by visible label text.
-    // These labels must match the `label` field in the TABS constant in TabBar.tsx.
-    const option = page.getByRole("option", {
-      name: new RegExp(tabLabels[tabId], "i"),
-    });
-    await expect(option).toBeVisible({ timeout: 5_000 });
-    await option.click({ timeout: 5_000 });
-
-    // Wait for the URL to reflect the newly selected tab
-    await expect(page).toHaveURL(new RegExp(`[?&]tab=${tabId}`), {
-      timeout: 10_000,
-    });
-  } else {
-    // Desktop: navigate via the visible tab buttons
-    const tabBtn = page.getByTestId(`tab-${tabId}`);
-    await tabBtn.waitFor({ state: "visible", timeout: 20_000 });
-
-    const ariaCurrent = await tabBtn.getAttribute("aria-current");
-    if (ariaCurrent === "page") return; // Already active
-
-    await tabBtn.click();
-    await expect
-      .poll(async () => await tabBtn.getAttribute("aria-current"), {
-        timeout: 10_000,
-        intervals: [100, 250, 500, 1000],
-      })
-      .toBe("page");
-  }
+  return new TuneTreesPage(page).navigateToTab(tabId, {
+    waitForContent: false,
+  });
 }
 
 // ============================================================================
@@ -1667,8 +1610,19 @@ export async function setupForPracticeTestsParallel(
     if (repertoireTunes.length > 0) {
       // For practice-driven scenarios we expect at least one scheduled tune row (and thus at least
       // one recall-eval control) to exist.
-      const practiceGrid = page.getByTestId("tunes-grid-scheduled");
+      const { practiceGrid, practiceStartQueue } = new TuneTreesPage(page);
       const waitForPracticeQueueReady = async (timeoutMs: number) => {
+        await expect(practiceStartQueue.or(practiceGrid).first()).toBeVisible({
+          timeout: timeoutMs,
+        });
+        if (await practiceStartQueue.isVisible()) {
+          try {
+            await practiceStartQueue.click({ timeout: 2000 });
+          } catch (error) {
+            if (!(await practiceGrid.isVisible())) throw error;
+          }
+          await page.waitForLoadState("networkidle", { timeout: 15000 });
+        }
         await expect(practiceGrid).toBeVisible({ timeout: timeoutMs });
 
         // Wait for at least one recall-eval control to appear

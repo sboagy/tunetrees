@@ -51,6 +51,7 @@ export const dailyPracticeQueue = sqliteTable(
     allocationGoalId: text("allocation_goal_id").references(() => goal.id),
     selectionReason: text("selection_reason"),
     displayedPracticeRecordId: text("displayed_practice_record_id"),
+    queueTimeZone: text("queue_time_zone"),
     ...sqliteSyncColumns,
   },
   (t) => [

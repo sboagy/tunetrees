@@ -1,297 +1,214 @@
 import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
-import { runGoalQueueCommand } from "@/lib/goals/queue-commands";
-import { offerGoalQueueSaveRecovery } from "@/lib/goals/queue-feedback";
-import { getLatestActiveQueueWindow } from "@/lib/services/practice-queue";
+import { createQueueWindow } from "@/lib/utils/practice-day";
+import { recordQueueResult } from "@/lib/utils/queue-date-storage";
 import { usePracticeQueueDate } from "@/routes/practice/usePracticeQueueDate";
 
-vi.mock("@/lib/services/practice-queue", () => ({
-  getLatestActiveQueueWindow: vi.fn(),
-  getRecentActiveQueueWindows: vi.fn(async () => []),
-}));
-
-vi.mock("@/lib/goals/queue-commands", () => ({
-  runGoalQueueCommand: vi.fn(async () => ({
-    rows: [],
-    addedTuneIds: [],
-    shortfalls: [],
-    notices: [],
-  })),
-}));
-
-vi.mock("@/lib/goals/queue-feedback", () => ({
-  offerGoalQueueSaveRecovery: vi.fn(),
-  reportGoalQueueNotices: vi.fn(),
-}));
-
-let dispose: () => void;
-beforeEach(() => {
-  localStorage.clear();
-  vi.clearAllMocks();
+const date = new Date("2026-01-12T18:00:00Z");
+const make = (label: string, zone: string, created: Date = date) => ({
+  ...createQueueWindow(label, zone, created),
+  id: zone,
+  generatedAt: created.toISOString(),
+  active: 1,
+  completedAt: null,
 });
-afterEach(() => dispose());
-
-function setup(initialSync = false, existingRows = [{ one: 1 }]) {
+const tuesday = make("2026-01-13", "Australia/Sydney");
+const monday = make(
+  "2026-01-12",
+  "America/Los_Angeles",
+  new Date("2026-01-13T00:00:00Z")
+);
+let dispose: () => void;
+beforeEach(() => localStorage.clear());
+afterEach(() => dispose?.());
+function setup(initial = [tuesday], syncVersion = 1) {
+  let rows = initial;
+  const read = vi.fn(() => rows);
+  const db = { all: read } as unknown as SqliteDatabase;
   return createRoot((cleanup) => {
     dispose = cleanup;
-    const [localDb, setDb] = createSignal({
-      all: () => existingRows,
-    } as unknown as SqliteDatabase);
-    const [userId, setUser] = createSignal("user");
-    const [currentRepertoireId, setRepertoire] = createSignal("rep");
-    const [syncVersion, setSyncVersion] = createSignal(1);
-    const dates = usePracticeQueueDate({
-      localDb,
-      userId,
-      currentRepertoireId,
-      // Exercise navigation independently of the initial-sync resource.
-      initialSyncComplete: () => initialSync,
-      remoteSyncDownCompletionVersion: syncVersion,
+    const [rep, setRep] = createSignal("rep");
+    const [ready, setReady] = createSignal(true);
+    const [sync, setSync] = createSignal(syncVersion);
+    const state = usePracticeQueueDate({
+      localDb: () => db,
+      userId: () => "owner",
+      currentRepertoireId: rep,
+      initialSyncComplete: ready,
+      remoteSyncDownCompletionVersion: sync,
     });
-    return { dates, setDb, setUser, setRepertoire, setSyncVersion };
+    return {
+      state,
+      read,
+      setSync,
+      setRep,
+      setReady,
+      pull(next: typeof rows) {
+        rows = next;
+        setSync((v) => v + 1);
+      },
+    };
   });
 }
-
-it("preserves a historical selection made while refresh is awaiting persistence", async () => {
-  const { dates } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  await dates.setManualDate(new Date("2020-01-02T12:00:00"));
-  expect(isCurrent()).toBe(false);
-  expect(dates.queueDate()).toEqual(new Date("2020-01-02T12:00:00"));
-  expect(dates.isManual()).toBe(true);
-  expect(localStorage.getItem("TT_PRACTICE_QUEUE_DATE_MANUAL")).toBe("true");
-});
-
-it("invalidates refresh even when the user navigates away and back to the same date", async () => {
-  const { dates } = setup();
-  const original = new Date("2020-01-02T12:00:00");
-  await dates.setManualDate(original);
-  const isCurrent = dates.captureQueueSelection();
-  await dates.setManualDate(new Date("2020-01-03T12:00:00"));
-  await dates.setManualDate(original);
-  expect(dates.queueDate()).toEqual(original);
-  expect(isCurrent()).toBe(false);
-});
-
-it("invalidates refresh when Latest is selected", async () => {
-  const { dates } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  await dates.selectLatestQueueDate();
-  expect(isCurrent()).toBe(false);
-});
-
-it("invalidates refresh when today is explicitly selected", async () => {
-  const { dates } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  await dates.setManualDate(new Date());
-  expect(isCurrent()).toBe(false);
-});
-
-it("retains refresh ownership when only queue metadata is refreshed", async () => {
-  const { dates } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  await dates.refreshQueueWindowState();
-  expect(isCurrent()).toBe(true);
-});
-
-it("invalidates refresh after changing repertoire", () => {
-  const { dates, setRepertoire } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  setRepertoire("other");
-  expect(isCurrent()).toBe(false);
-});
-
-it("invalidates refresh after changing database", () => {
-  const { dates, setDb } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  setDb({} as SqliteDatabase);
-  expect(isCurrent()).toBe(false);
-});
-
-it("invalidates refresh after changing user", () => {
-  const { dates, setUser } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  setUser("other");
-  expect(isCurrent()).toBe(false);
-});
-
-it("invalidates refresh after leaving the page", () => {
-  const { dates } = setup();
-  const isCurrent = dates.captureQueueSelection();
-  dispose();
-  expect(isCurrent()).toBe(false);
-});
-
-it("retains an explicitly refreshed empty day on reload instead of reopening yesterday", async () => {
-  localStorage.setItem(
-    "TT_EMPTY_QUEUE_WINDOW:user:rep",
-    "2020-01-03T12:00:00.000Z"
-  );
-  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
-    windowStartUtc: "2020-01-02T00:00:00",
-    hasIncompleteRows: true,
-    rowCount: 1,
-  });
-  const { dates } = setup(true);
-  await vi.waitFor(() => expect(dates.queueReady()).toBe(true));
-  expect(dates.queueDate()).toEqual(new Date("2020-01-03T12:00:00.000Z"));
-  expect(runGoalQueueCommand).not.toHaveBeenCalled();
-});
-
-it("publishes the generated refresh date rather than reading a later clock", () => {
-  const { dates } = setup();
-  const generatedDate = new Date("2020-01-02T12:00:00");
-  dates.clearManualAndSetToday(generatedDate, true);
-  expect(dates.queueDate()).toEqual(generatedDate);
-  expect(localStorage.getItem("TT_EMPTY_QUEUE_WINDOW:user:rep")).toBe(
-    generatedDate.toISOString()
-  );
-});
-
-it("does not publish an automatic lookup over a newer historical selection", async () => {
-  let resolve!: (
-    value: Awaited<ReturnType<typeof getLatestActiveQueueWindow>>
-  ) => void;
-  vi.mocked(getLatestActiveQueueWindow).mockImplementationOnce(
-    () =>
-      new Promise((done) => {
-        resolve = done;
-      })
-  );
-  const { dates } = setup(true);
+it("opens an ahead-dated saved window, pins a deliberately started earlier day across reload, and resolves Latest separately", async () => {
+  const { state, pull } = setup();
   await vi.waitFor(() =>
-    expect(getLatestActiveQueueWindow).toHaveBeenCalledTimes(1)
+    expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate)
   );
-  await dates.setManualDate(new Date("2020-01-02T12:00:00"));
-  resolve({
-    windowStartUtc: "2020-01-03T00:00:00",
-    hasIncompleteRows: true,
-    rowCount: 1,
+  expect(state.destination()?.windowStartUtc).toBe(tuesday.windowStartUtc);
+  pull([tuesday, monday]);
+  state.selectStarted(monday);
+  dispose();
+  const reloaded = setup([tuesday, monday]).state;
+  await vi.waitFor(() =>
+    expect(reloaded.selectedWindow()?.queueDate).toBe(monday.queueDate)
+  );
+  await reloaded.selectLatestQueueDate();
+  expect(reloaded.selectedWindow()?.queueDate).toBe(tuesday.queueDate);
+});
+it("keeps the open duplicate through sync while additions target the newest creation", async () => {
+  const { state, pull } = setup();
+  await vi.waitFor(() => expect(state.selectedWindow()).toBeTruthy());
+  const later = make(
+    tuesday.queueDate,
+    "Pacific/Auckland",
+    new Date("2026-01-15T12:00:00Z")
+  );
+  const owns = state.captureQueueSelection();
+  pull([later, tuesday]);
+  await vi.waitFor(() => expect(state.recentWindows()).toHaveLength(2));
+  expect(state.selectedWindow()?.queueTimeZone).toBe(tuesday.queueTimeZone);
+  expect(state.destination()?.queueTimeZone).toBe(later.queueTimeZone);
+  expect(owns()).toBe(true);
+  await state.setManualDate(
+    new Date("2026-01-13T12:00:00"),
+    later.windowStartUtc
+  );
+  expect(owns()).toBe(false);
+  expect(state.selectedWindow()?.windowStartUtc).toBe(later.windowStartUtc);
+});
+it("promotes a matching preview on sync and leaves other absent dates read-only", async () => {
+  const { state, pull } = setup([]);
+  await vi.waitFor(() => expect(state.queueReady()).toBe(true));
+  expect(state.selection().kind).toBe("none");
+  await state.setManualDate(new Date("2026-01-13T12:00:00"));
+  expect(state.destination()).toBeUndefined();
+  pull([monday]);
+  await vi.waitFor(() => expect(state.recentWindows()).toHaveLength(1));
+  expect(state.selection().kind).toBe("preview");
+  pull([monday, tuesday]);
+  await vi.waitFor(() => expect(state.selection().kind).toBe("saved"));
+  await state.setManualDate(new Date("2020-01-01T12:00:00"));
+  expect(state.destination()).toBeUndefined();
+});
+it("keeps empty-window bounds across travel and isolates storage by repertoire", async () => {
+  localStorage.setItem("TT_PRACTICE_QUEUE_DATE", monday.createdAt);
+  recordQueueResult("owner", "rep", tuesday, true);
+  const { state, setRep } = setup([]);
+  await vi.waitFor(() => expect(state.selection().kind).toBe("empty"));
+  expect(state.selectedWindow()).toMatchObject({
+    queueDate: tuesday.queueDate,
+    queueTimeZone: tuesday.queueTimeZone,
+    windowEndUtc: tuesday.windowEndUtc,
   });
-  await vi.waitFor(() => expect(dates.queueReady()).toBe(true));
-  expect(dates.queueDate()).toEqual(new Date("2020-01-02T12:00:00"));
-  expect(dates.isManual()).toBe(true);
+  const owns = state.captureQueueSelection();
+  setRep("other");
+  expect(owns()).toBe(false);
+  await vi.waitFor(() => expect(state.selection().kind).toBe("none"));
 });
 
-it("does not turn a superseded automatic load into a readiness error", async () => {
-  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
-    windowStartUtc: "2020-01-03T00:00:00",
-    hasIncompleteRows: true,
-    rowCount: 1,
-  });
-  let finish!: (value: Awaited<ReturnType<typeof runGoalQueueCommand>>) => void;
-  vi.mocked(runGoalQueueCommand).mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        finish = resolve;
-      })
-  );
-  const { dates } = setup(true);
-  await vi.waitFor(() => expect(runGoalQueueCommand).toHaveBeenCalledTimes(1));
-  await dates.setManualDate(new Date("2020-01-02T12:00:00"));
-  finish({ rows: [], addedTuneIds: [], shortfalls: [], notices: [] });
-  await vi.waitFor(() => expect(dates.queueReady()).toBe(true));
-  expect(dates.queueReady.error).toBeUndefined();
-  expect(dates.queueDate()).toEqual(new Date("2020-01-02T12:00:00"));
+it("invalidates pending actions when Latest is explicitly selected", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  const owns = state.captureQueueSelection();
+  await state.selectLatestQueueDate();
+  expect(owns()).toBe(false);
 });
-
-it.each(["historical", "latest"] as const)(
-  "recovers readiness after a failed %s navigation and a successful sync refetch",
-  async (selection) => {
-    vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
-      windowStartUtc: "2020-01-03T00:00:00",
-      hasIncompleteRows: true,
-      rowCount: 1,
-    });
-    const { dates, setSyncVersion } = setup(true);
-    await vi.waitFor(() => expect(dates.queueReady()).toBe(true));
-    vi.mocked(runGoalQueueCommand).mockRejectedValueOnce(
-      new Error("Save failed")
+it("keeps ownership through a metadata refresh", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  const owns = state.captureQueueSelection();
+  state.refreshQueueWindowState();
+  expect(owns()).toBe(true);
+});
+it.each([
+  [[], undefined],
+  [[monday], monday.queueDate],
+] as const)(
+  "invalidates ownership and selects the remaining Latest after removal (%#)",
+  async (remaining, label) => {
+    const { state, pull } = setup([monday, tuesday]);
+    await vi.waitFor(() =>
+      expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate)
     );
-    const navigation =
-      selection === "historical"
-        ? dates.setManualDate(new Date("2020-01-02T12:00:00"))
-        : dates.selectLatestQueueDate();
-    await expect(navigation).rejects.toThrow("Save failed");
-
-    setSyncVersion(2);
-    await vi.waitFor(() => expect(dates.queueReady.state).toBe("ready"));
-    expect(dates.queueReady.error).toBeUndefined();
-    expect(dates.queueReady()).toBe(true);
+    const owns = state.captureQueueSelection();
+    pull([...remaining]);
+    await vi.waitFor(() =>
+      expect(state.selectedWindow()?.queueDate).toBe(label)
+    );
+    expect(owns()).toBe(false);
   }
 );
-
-it("recovers readiness through the save-only recovery callback", async () => {
-  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
-    windowStartUtc: "2020-01-03T00:00:00",
-    hasIncompleteRows: true,
-    rowCount: 1,
-  });
-  const { dates } = setup(true);
-  await vi.waitFor(() => expect(dates.queueReady()).toBe(true));
-  vi.mocked(runGoalQueueCommand).mockRejectedValueOnce(
-    new Error("Save failed")
-  );
+it("invalidates ownership on disposal", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  const owns = state.captureQueueSelection();
+  dispose();
+  expect(owns()).toBe(false);
+});
+it("retains the open selection when an exact picker entry disappeared", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
   await expect(
-    dates.setManualDate(new Date("2020-01-02T12:00:00"))
-  ).rejects.toThrow("Save failed");
-  const onRecovered = vi.mocked(offerGoalQueueSaveRecovery).mock.calls[0][3];
-  await onRecovered(undefined);
-  expect(dates.queueReady.error).toBeUndefined();
-  expect(dates.queueReady()).toBe(true);
+    state.setManualDate(date, monday.windowStartUtc)
+  ).rejects.toThrow("no longer available");
+  expect(state.selectedWindow()?.windowStartUtc).toBe(tuesday.windowStartUtc);
 });
-
-it("still exposes a failure from the current readiness load", async () => {
-  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
-    windowStartUtc: "2020-01-03T00:00:00",
-    hasIncompleteRows: true,
-    rowCount: 1,
+it("reports a summary-read failure through the resource and completes Latest after its retry promotes a preview", async () => {
+  const { state, read } = setup([]);
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  await state.setManualDate(new Date("2026-01-12T12:00:00"));
+  read.mockImplementationOnce(() => {
+    throw new Error("read failed");
   });
-  vi.mocked(runGoalQueueCommand).mockRejectedValueOnce(
-    new Error("Current load failed")
-  );
-  const { dates } = setup(true);
+  expect(() => state.refetchQueueWindows()).not.toThrow();
   await vi.waitFor(() =>
-    expect(dates.queueReady.error?.message).toBe("Current load failed")
+    expect(state.queueReady.error?.message).toBe("read failed")
   );
+  expect(state.canStart()).toBe(false);
+  read.mockReturnValue([monday, tuesday]);
+  await state.selectLatestQueueDate();
+  expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate);
+});
+it("allows cached local Start only after the offline snapshot loads", async () => {
+  vi.stubEnv("VITE_DISABLE_SYNC", "false");
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  try {
+    const { state, read, setRep, setReady } = setup([tuesday], 0);
+    expect(read).not.toHaveBeenCalled();
+    expect(state.canStart()).toBe(false);
+    online.mockReturnValue(false);
+    globalThis.dispatchEvent(new Event("offline"));
+    await vi.waitFor(() => expect(state.canStart()).toBe(true));
+    expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate);
+    setReady(false);
+    setRep("other");
+    expect(state.canStart()).toBe(false);
+  } finally {
+    online.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
-it("recovers the most recent stored queue after initialization of a manual date fails", async () => {
-  localStorage.setItem("TT_PRACTICE_QUEUE_DATE", "2020-01-02");
-  localStorage.setItem("TT_PRACTICE_QUEUE_DATE_MANUAL", "true");
-  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
-    windowStartUtc: "2020-01-03T00:00:00",
-    hasIncompleteRows: true,
-    rowCount: 1,
-  });
-  vi.mocked(runGoalQueueCommand).mockRejectedValueOnce(
-    new Error("Manual queue unavailable")
-  );
-  const { dates } = setup(true);
-  await vi.waitFor(() => expect(dates.queueReady.state).toBe("errored"));
-  await dates.selectLatestQueueDate();
-  expect(dates.queueReady()).toBe(true);
-  expect(dates.queueDate()).toEqual(new Date("2020-01-03T12:00:00"));
-  expect(dates.isManual()).toBe(false);
-});
-
-it("keeps an explicitly selected empty date when retrying a failed initialization", async () => {
-  const chosen = new Date("2020-01-04T12:00:00");
-  vi.mocked(getLatestActiveQueueWindow).mockResolvedValue({
-    windowStartUtc: "2020-01-03T00:00:00",
-    hasIncompleteRows: true,
-    rowCount: 1,
-  });
-  vi.mocked(runGoalQueueCommand).mockRejectedValueOnce(
-    new Error("Queue unavailable")
-  );
-  const { dates } = setup(true, []);
-  await vi.waitFor(() => expect(dates.queueReady.state).toBe("errored"));
-  await dates.setManualDate(chosen);
-  expect(dates.queueReady()).toBe(true);
-  expect(dates.queueDate()).toEqual(chosen);
-  expect(
-    vi.mocked(runGoalQueueCommand).mock.lastCall?.[1].practiceDate
-  ).toEqual(chosen);
+it("hides the previous repertoire and cancels old commands even if a scope changes back before hydration", async () => {
+  const { state, setRep, setReady } = setup();
+  await vi.waitFor(() => expect(state.selectedWindow()).toBeTruthy());
+  const owns = state.captureQueueSelection();
+  setReady(false);
+  setRep("other");
+  expect(state.destination()).toBeUndefined();
+  expect(state.recentWindows()).toEqual([]);
+  setRep("rep");
+  expect(owns()).toBe(false);
 });

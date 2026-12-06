@@ -17,11 +17,18 @@
  */
 
 import { and, eq, getTableColumns, sql } from "drizzle-orm";
-import { orderPracticeHistory } from "../../utils/practice-history";
+import { readQueueWindows } from "../../services/practice-queue";
+import {
+  normalizePracticeTimestamp,
+  orderPracticeHistory,
+} from "../../utils/practice-history";
 import { runInOrder } from "../../utils/run-in-order";
 import { generateId } from "../../utils/uuid";
 import type { SqliteDatabase } from "../client-sqlite";
-import { practiceHistoryOrderSql } from "../practice-history-sql";
+import {
+  practiceHistoryOrderSql,
+  practiceTimestampSql,
+} from "../practice-history-sql";
 import {
   practiceRecord,
   prefsSchedulingOptions,
@@ -104,25 +111,9 @@ export function getPracticeList(
     // NOTE: There are TWO window formats in the DB for the same date:
     // 'YYYY-MM-DDTHH:MM:SS' (ISO with T) and 'YYYY-MM-DD HH:MM:SS' (space format).
     // Match BOTH to avoid split-window mismatches.
-    let isoFormat: string | undefined;
-
-    const requestedWindow = windowStartUtc?.trim();
-    if (requestedWindow) {
-      isoFormat = requestedWindow.includes("T")
-        ? requestedWindow
-        : requestedWindow.replace(" ", "T");
-    } else {
-      const maxWindow = db.get<{ max_window: string }>(sql`
-      SELECT MAX(window_start_utc) as max_window
-      FROM daily_practice_queue
-      WHERE user_ref = ${userId}
-        AND repertoire_ref = ${repertoireId}
-        AND active = 1
-    `);
-
-      isoFormat = maxWindow?.max_window; // e.g., '2025-11-08T00:00:00'
-    }
-
+    const isoFormat =
+      windowStartUtc?.trim() ||
+      readQueueWindows(db, userId, repertoireId)[0]?.windowStartUtc;
     // If no window exists, return empty array
     if (!isoFormat) {
       console.log(
@@ -131,7 +122,7 @@ export function getPracticeList(
       return [];
     }
 
-    const windowStartIso19 = isoFormat.replace(" ", "T").substring(0, 19);
+    const windowStart = normalizePracticeTimestamp(isoFormat);
 
     const rows = db.all<PracticeListStagedWithQueue>(sql`
     SELECT 
@@ -145,7 +136,7 @@ export function getPracticeList(
     WHERE dpq.user_ref = ${userId}
       AND dpq.repertoire_ref = ${repertoireId}
       AND dpq.active = 1
-      AND substr(replace(dpq.window_start_utc, ' ', 'T'), 1, 19) = ${windowStartIso19}
+      AND ${sql.raw(practiceTimestampSql("dpq.window_start_utc"))} = ${windowStart}
     ORDER BY dpq.bucket ASC, dpq.order_index ASC
   `);
 

@@ -20,6 +20,15 @@ that goal; missing required goal details must be completed first.
 Shared calendar preferences are editable and saved, but do not yet control queue
 scheduling. That integration is tracked in [#959](https://github.com/sboagy/tunetrees/issues/959).
 
+## Practice days and travel
+
+**New Practice Queue** starts or reopens today’s queue using your device’s local date.
+Each queue keeps the date and timezone where it was created. You can open a queue
+after traveling, even when its date is ahead of you. Ratings keep the time you
+actually practiced. The date selector lists each saved queue separately. When two
+share a date, the most recently created queue receives additions and Refresh. Submit
+saves evaluations against the entries you are viewing.
+
 ## Schedulers
 
 | Scheduler | Evaluation effect | State |
@@ -60,8 +69,8 @@ Plugins may declare which earlier state versions they can read.
 
 Settings belong to the user and apply separately in each repertoire. Each goal
 has its own minimum, maximum, automatic-new-tune option and delinquency window.
-There is one combined queue per repertoire and no configurable combined minimum
-or maximum. Sub-queues are intermediate selections, not additional persisted entities.
+Each saved queue window combines the repertoire’s goal allocations without a combined minimum
+or maximum. A repertoire can have several saved windows for the same date. Sub-queues are intermediate selections, not additional persisted entities.
 
 Automatic allocation considers due-today, recently overdue, then older-overdue
 tunes up to that goal's maximum. If the selection is below its minimum, it can

@@ -21,9 +21,8 @@ function setup() {
         </button>
         <QueueDateSelector
           isOpen={open()}
-          currentDate={new Date()}
-          latestQueueDate={null}
-          recentQueueDates={[]}
+          recentWindows={[]}
+          onStart={async () => {}}
           hasMoreRecentQueues={false}
           onSelectDate={() => {}}
           onReset={() => {}}

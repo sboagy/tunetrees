@@ -1,3 +1,10 @@
+import {
+  calendarBoundary,
+  createQueueWindow,
+  dayLabel,
+  type QueueWindow,
+} from "./practice-day";
+import { normalizePracticeTimestamp } from "./practice-history";
 /**
  * Scheduling window helpers for practice queue generation and queries.
  *
@@ -6,6 +13,8 @@
  */
 
 export interface SchedulingWindows {
+  queueDate: string;
+  queueTimeZone: string | null;
   startOfDayUtc: Date;
   endOfDayUtc: Date;
   windowFloorUtc: Date;
@@ -13,59 +22,65 @@ export interface SchedulingWindows {
   endTs: string;
   windowFloorTs: string;
   tzOffsetMinutes: number | null;
+  overdueFloor: (days: number) => string;
 }
 
-const MS_PER_DAY = 24 * 60 * 60 * 1000;
+export function schedulingFloor(
+  window: Pick<QueueWindow, "queueDate" | "queueTimeZone" | "windowStartUtc">,
+  days: number
+) {
+  return window.queueTimeZone
+    ? new Date(
+        calendarBoundary(window.queueDate, window.queueTimeZone, -days)
+          .epochMilliseconds
+      )
+    : new Date(
+        Date.parse(normalizePracticeTimestamp(window.windowStartUtc)) -
+          days * 86400000
+      );
+}
 
-const addDays = (date: Date, days: number): Date =>
-  new Date(date.getTime() + days * MS_PER_DAY);
+export function schedulingWindows(
+  window: QueueWindow,
+  days = 0
+): SchedulingWindows {
+  const floor = schedulingFloor(window, days);
+  // Goals commonly share a lookback. Convert each civil boundary once per allocation.
+  const floors = new Map([
+    [days, normalizePracticeTimestamp(floor.toISOString())],
+  ]);
+  function overdueFloor(days: number) {
+    const existing = floors.get(days);
+    if (existing) return existing;
+    const value = normalizePracticeTimestamp(
+      schedulingFloor(window, days).toISOString()
+    );
+    floors.set(days, value);
+    return value;
+  }
+  return {
+    overdueFloor,
+    queueDate: window.queueDate,
+    queueTimeZone: window.queueTimeZone,
+    startOfDayUtc: new Date(normalizePracticeTimestamp(window.windowStartUtc)),
+    endOfDayUtc: new Date(normalizePracticeTimestamp(window.windowEndUtc)),
+    windowFloorUtc: floor,
+    startTs: window.windowStartUtc,
+    endTs: window.windowEndUtc,
+    windowFloorTs: floor.toISOString().slice(0, 19),
+    tzOffsetMinutes: window.tzOffsetMinutesSnapshot,
+  };
+}
 
 export function computeSchedulingWindows(
-  reviewSitdownDate: Date,
-  acceptableDelinquencyWindow: number,
-  localTzOffsetMinutes: number | null
-): SchedulingWindows {
-  const sitdownUtc = new Date(reviewSitdownDate.toISOString());
-
-  let startOfDayUtc: Date;
-
-  if (localTzOffsetMinutes === null) {
-    startOfDayUtc = new Date(sitdownUtc);
-    startOfDayUtc.setUTCHours(0, 0, 0, 0);
-  } else {
-    const offsetMs = localTzOffsetMinutes * 60 * 1000;
-    const localDt = new Date(sitdownUtc.getTime() + offsetMs);
-
-    const localStart = new Date(
-      Date.UTC(
-        localDt.getUTCFullYear(),
-        localDt.getUTCMonth(),
-        localDt.getUTCDate(),
-        0,
-        0,
-        0,
-        0
-      )
-    );
-
-    startOfDayUtc = new Date(localStart.getTime() - offsetMs);
-  }
-
-  const endOfDayUtc = addDays(startOfDayUtc, 1);
-  const windowFloorUtc = addDays(startOfDayUtc, -acceptableDelinquencyWindow);
-
-  const formatTs = (dt: Date): string =>
-    dt.toISOString().replace("T", " ").substring(0, 19);
-
-  return {
-    startOfDayUtc,
-    endOfDayUtc,
-    windowFloorUtc,
-    startTs: formatTs(startOfDayUtc),
-    endTs: formatTs(endOfDayUtc),
-    windowFloorTs: formatTs(windowFloorUtc),
-    tzOffsetMinutes: localTzOffsetMinutes,
-  };
+  date: Date,
+  days: number,
+  zone: string
+) {
+  return schedulingWindows(
+    createQueueWindow(dayLabel(date, zone), zone, date),
+    days
+  );
 }
 
 export function classifyQueueBucket(

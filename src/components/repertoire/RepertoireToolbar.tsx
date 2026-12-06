@@ -8,7 +8,6 @@
  */
 
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
-import { sql } from "drizzle-orm";
 import {
   ChevronDown,
   ChevronRight,
@@ -24,6 +23,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  onCleanup,
   Show,
 } from "solid-js";
 import { toast } from "solid-sonner";
@@ -43,15 +43,12 @@ import {
   offerGoalQueueSaveRecovery,
   reportGoalQueueNotices,
 } from "../../lib/goals/queue-feedback";
-import { getLatestActiveQueueWindow } from "../../lib/services/practice-queue";
 import {
-  formatAsWindowStart,
-  getPracticeDate,
-} from "../../lib/utils/practice-date";
-import {
-  getEmptyQueueDate,
-  getPreferredQueueWindowStart,
-} from "../../lib/utils/queue-date-storage";
+  readPreferredQueue,
+  sameQueueDestination,
+} from "../../lib/services/practice-queue";
+import { getPracticeDate } from "../../lib/utils/practice-date";
+import { queueSelectionKey } from "../../lib/utils/queue-date-storage";
 import { ColumnVisibilityMenu } from "../catalog/ColumnVisibilityMenu";
 import { FilterPanel } from "../catalog/FilterPanel";
 import {
@@ -118,6 +115,8 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
   const isMobile = createIsMobile();
   const {
     incrementPracticeListStagedChanged,
+    practiceListStagedChanged,
+    remoteSyncDownCompletionVersion,
     incrementRepertoireListChanged,
     forceSyncUp,
     localDb,
@@ -205,6 +204,36 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
     }
   );
 
+  const [selectionVersion, setSelectionVersion] = createSignal(0);
+  const invalidateSelection = () =>
+    setSelectionVersion((version) => version + 1);
+  const onStorage = (event: StorageEvent) => {
+    if (
+      !event.key ||
+      event.key ===
+        queueSelectionKey(user()?.id ?? "", props.repertoireId ?? "")
+    )
+      invalidateSelection();
+  };
+  globalThis.addEventListener("storage", onStorage);
+  onCleanup(() => globalThis.removeEventListener("storage", onStorage));
+  const reviewTarget = createMemo(() => {
+    const db = localDb(),
+      owner = user()?.id,
+      rep = props.repertoireId;
+    if (!hasSelectedRows() || !db || !owner || !rep) return null;
+    practiceListStagedChanged();
+    remoteSyncDownCompletionVersion();
+    selectionVersion();
+    return readPreferredQueue(db, owner, rep);
+  });
+  const reviewLabel = () => {
+    const target = reviewTarget();
+    if (!target) return "Add To Review";
+    if (!target.destination) return "Start Today’s Queue and Add to Review";
+    return `Add to Review · ${target.destination.queueDate} (${target.destination.queueTimeZone ?? "timezone unknown"})`;
+  };
+
   const handleAddToReview = async () => {
     if (isAddingToReview()) return;
     const currentUserId = user()?.id;
@@ -224,44 +253,28 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
         localDb() === db &&
         user()?.id === currentUserId &&
         props.repertoireId === repertoireId;
-      // With no explicit date, target the same latest session shown by Practice.
-      const storedPreference = getPreferredQueueWindowStart();
-      // The legacy preference is global, so validate it in this repertoire.
-      // Once chosen, the command stays pinned to this click's window.
-      const preferred =
-        storedPreference &&
-        db.all(sql`
-        SELECT 1 FROM daily_practice_queue
-        WHERE user_ref = ${currentUserId} AND repertoire_ref = ${repertoireId}
-          AND active = 1
-          AND substr(replace(window_start_utc, ' ', 'T'), 1, 19) = ${storedPreference}
-        LIMIT 1
-      `).length > 0
-          ? storedPreference
-          : null;
-      const latest = await getLatestActiveQueueWindow(
+      if (!isCurrent()) return;
+      const { destination: window } = readPreferredQueue(
         db,
         currentUserId,
         repertoireId
       );
-      const emptyDate = getEmptyQueueDate(currentUserId, repertoireId);
-      const emptyStart = emptyDate ? formatAsWindowStart(emptyDate) : null;
-      const useEmpty =
-        !preferred &&
-        emptyStart &&
-        (!latest.windowStartUtc ||
-          emptyStart.slice(0, 10) >= latest.windowStartUtc.slice(0, 10));
-      const windowStart =
-        preferred ?? (useEmpty ? emptyStart : latest.windowStartUtc);
-      if (!isCurrent()) return;
+      if (!sameQueueDestination(reviewTarget()?.destination, window)) {
+        invalidateSelection();
+        toast.info(
+          "The practice queue changed. Check the destination and select Add to Review again."
+        );
+        return;
+      }
       const result = await runGoalQueueCommand(
         db,
         {
           userId: currentUserId,
           repertoireId,
-          practiceDate: useEmpty && emptyDate ? emptyDate : getPracticeDate(),
+          practiceDate: getPracticeDate(),
+          window,
         },
-        { kind: "manual", tuneIds, ...(windowStart ? { windowStart } : {}) },
+        { kind: "manual", tuneIds },
         isCurrent
       );
       if (!isCurrent()) return;
@@ -271,11 +284,11 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
       const messages: string[] = [];
       if (added.length > 0)
         messages.push(
-          `Added ${added.length} tune${added.length === 1 ? "" : "s"} to practice queue.`
+          `Added ${added.length} tune${added.length === 1 ? "" : "s"} to the ${result.window.queueDate} practice queue (${result.window.queueTimeZone ?? "timezone unknown"}).`
         );
       if (alreadyPresent > 0)
         messages.push(
-          `${alreadyPresent} tune${alreadyPresent === 1 ? " is" : "s are"} already in this queue.`
+          `${alreadyPresent} tune${alreadyPresent === 1 ? " is" : "s are"} already in this date’s queues.`
         );
       // Local durability and UI updates must not depend on network availability.
       incrementPracticeListStagedChanged();
@@ -538,7 +551,7 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
                   void handleAddToReview();
                 }}
               >
-                <span>Add To Review</span>
+                <span>{reviewLabel()}</span>
               </button>
 
               <button
@@ -646,7 +659,7 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
                 aria-busy={isAddingToReview()}
               >
                 <Plus class={TOOLBAR_ICON_SIZE} aria-hidden="true" />
-                <span>Add To Review</span>
+                <span>{reviewLabel()}</span>
               </button>
 
               <div class={TOOLBAR_SEARCH_CONTAINER}>
