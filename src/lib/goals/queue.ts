@@ -10,7 +10,11 @@ import {
   practiceRecord,
   tableTransientData,
 } from "../db/schema";
-import { summarizeWindows } from "../services/practice-queue";
+import {
+  defaultQueueForDate,
+  summarizeWindows,
+  visibleQueueWindows,
+} from "../services/practice-queue";
 import {
   createQueueWindow,
   dayLabel,
@@ -106,13 +110,6 @@ function resolveDestination(
 ) {
   const zone = request.timeZone ?? deviceTimeZone();
   const label = dayLabel(request.practiceDate, zone);
-  const marked = new Set(
-    markers.map((w) => normalizePracticeTimestamp(w.windowStartUtc))
-  );
-  const visible = summaries.filter(
-    (w) =>
-      w.rowCount || marked.has(normalizePracticeTimestamp(w.windowStartUtc))
-  );
   const captured =
     request.window?.windowStartUtc ??
     ("windowStart" in action ? action.windowStart : undefined);
@@ -122,7 +119,7 @@ function resolveDestination(
           normalizePracticeTimestamp(w.windowStartUtc) ===
           normalizePracticeTimestamp(captured)
       )
-    : visible.find((w) => w.queueDate === label);
+    : defaultQueueForDate(visibleQueueWindows(summaries, markers), label);
   if (destination?.conflictingMetadata)
     throw new Error("Conflicting creation details for this practice queue");
   if (destination) return destination;

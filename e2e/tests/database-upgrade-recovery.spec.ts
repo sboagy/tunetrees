@@ -232,7 +232,7 @@ test("a version 30 database with a pending draft survives the version 31 check a
   expect(await check()).toEqual(snapshot);
   await expect(
     page.getByText("This device has changes that have not finished syncing.")
-  ).toBeVisible();
+  ).toBeVisible({ timeout: 10_000 });
   await Promise.all([
     page.waitForEvent("load"),
     page

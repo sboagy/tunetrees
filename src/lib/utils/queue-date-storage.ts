@@ -35,8 +35,11 @@ function readJson(key: string): unknown {
     return null;
   }
 }
+export const queueSelectionKey = (owner: string, repertoire: string) =>
+  `TT_QUEUE_SELECTION:${owner}:${repertoire}`;
+
 export function readSelection(owner: string, repertoire: string) {
-  const value = readJson(`TT_QUEUE_SELECTION:${owner}:${repertoire}`);
+  const value = readJson(queueSelectionKey(owner, repertoire));
   if (
     value &&
     typeof value === "object" &&
@@ -56,7 +59,7 @@ export function saveSelection(
   manual: boolean
 ) {
   writePreference(
-    `TT_QUEUE_SELECTION:${owner}:${repertoire}`,
+    queueSelectionKey(owner, repertoire),
     JSON.stringify({ start: utc(window.windowStartUtc), manual })
   );
 }

@@ -83,7 +83,7 @@ test.describe("OFFLINE-011: Extended Offline Session", () => {
 
     // Navigate to Practice tab
     await ttPage.practiceTab.click();
-    await page.getByTestId("practice-start-queue").click();
+    await ttPage.practiceStartQueue.click();
 
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10000 });
 

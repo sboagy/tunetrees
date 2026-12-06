@@ -69,8 +69,8 @@ Plugins may declare which earlier state versions they can read.
 
 Settings belong to the user and apply separately in each repertoire. Each goal
 has its own minimum, maximum, automatic-new-tune option and delinquency window.
-There is one combined queue per repertoire and no configurable combined minimum
-or maximum. Sub-queues are intermediate selections, not additional persisted entities.
+Each saved queue window combines the repertoire’s goal allocations without a combined minimum
+or maximum. A repertoire can have several saved windows for the same date. Sub-queues are intermediate selections, not additional persisted entities.
 
 Automatic allocation considers due-today, recently overdue, then older-overdue
 tunes up to that goal's maximum. If the selection is below its minimum, it can

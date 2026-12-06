@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { CDPSession, Page } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { expect } from "@playwright/test";
 import {
   TEST_TUNE_BANISH_ID,
@@ -32,10 +32,6 @@ const PARIS_START = "2025-07-19T22:00:00.000Z";
 const EXPECTED_DATE = "2025-07-20";
 
 test.describe("SYNC-005: persisted practice date across timezones", () => {
-  // Set browser timezone to EDT/EST. This is the specific timezone where UTC
-  // midnight for a given date resolves to the PREVIOUS local calendar day.
-  let cdp: CDPSession;
-
   if (!process.env.PWDEBUG) {
     test.setTimeout(120_000);
   }
@@ -44,10 +40,6 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
   let currentDate: Date;
 
   test.beforeEach(async ({ page, context, testUser }) => {
-    cdp = await context.newCDPSession(page);
-    await cdp.send("Emulation.setTimezoneOverride", {
-      timezoneId: "America/New_York",
-    });
     currentDate = new Date(STANDARD_TEST_DATE);
     await setStableDate(context, currentDate);
     // Must be called before any navigation so addInitScript survives all reloads.
@@ -68,97 +60,129 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
     });
   });
 
-  for (const [zone, start] of [
-    ["Europe/Paris", PARIS_START],
-    [null, "2025-07-20T00:00:00.000Z"],
-  ] as const) {
-    test(`opens the ${zone ?? "legacy UTC-midnight"} queue on its saved day in New York`, async ({
-      page,
-      testUser,
-      testUserKey,
-    }) => {
-      const { supabase } = await getTestUserClient(testUserKey);
+  test.describe("saved windows in New York", () => {
+    test.use({ timezoneId: "America/New_York" });
+    for (const [zone, start] of [
+      ["Europe/Paris", PARIS_START],
+      [null, "2025-07-20T00:00:00.000Z"],
+    ] as const) {
+      test(`opens the ${zone ?? "legacy UTC-midnight"} queue on its saved day in New York`, async ({
+        page,
+        testUser,
+        testUserKey,
+      }) => {
+        const { supabase } = await getTestUserClient(testUserKey);
 
-      const nowIso = new Date().toISOString();
-      const windowEndIso = new Date(
-        new Date(start).getTime() + 24 * 60 * 60 * 1000
-      ).toISOString();
+        const nowIso = new Date().toISOString();
+        const windowEndIso = new Date(
+          new Date(start).getTime() + 24 * 60 * 60 * 1000
+        ).toISOString();
 
-      const { error: insertError } = await supabase
-        .from("daily_practice_queue")
-        .insert({
-          id: randomUUID(),
-          user_ref: testUser.userId,
-          repertoire_ref: testUser.repertoireId,
-          tune_ref: TEST_TUNE_BANISH_ID,
-          window_start_utc: start,
-          queue_date: EXPECTED_DATE,
-          queue_time_zone: zone,
-          window_end_utc: windowEndIso,
-          bucket: 1,
-          order_index: 0,
-          snapshot_coalesced_ts: start,
-          generated_at: nowIso,
-          active: true,
-          sync_version: 1,
-          last_modified_at: nowIso,
+        const { error: insertError } = await supabase
+          .from("daily_practice_queue")
+          .insert({
+            id: randomUUID(),
+            user_ref: testUser.userId,
+            repertoire_ref: testUser.repertoireId,
+            tune_ref: TEST_TUNE_BANISH_ID,
+            window_start_utc: start,
+            queue_date: EXPECTED_DATE,
+            queue_time_zone: zone,
+            window_end_utc: windowEndIso,
+            bucket: 1,
+            order_index: 0,
+            snapshot_coalesced_ts: start,
+            generated_at: nowIso,
+            active: true,
+            sync_version: 1,
+            last_modified_at: nowIso,
+          });
+        expect(
+          insertError,
+          `Failed to insert Paris queue: ${insertError?.message}`
+        ).toBeNull();
+
+        // Simulate a fresh device pulling the saved window.
+        await resetLocalDbAndResync(page);
+
+        const inventory = () =>
+          page.evaluate(
+            (rep) => window.__ttTestApi!.getAllQueueWindows(rep),
+            testUser.repertoireId
+          );
+        const before = await inventory();
+        expect(before).toHaveLength(1);
+
+        // Navigate to practice tab (setup used "repertoire" to avoid premature queue creation)
+        await navigateToTabForTest(page, "practice");
+
+        // Wait for practice UI to settle after queueReady resolves
+        await expect(page.getByTestId("practice-columns-button")).toBeVisible({
+          timeout: 20_000,
         });
-      expect(
-        insertError,
-        `Failed to insert Paris queue: ${insertError?.message}`
-      ).toBeNull();
 
-      // Simulate a fresh device pulling the saved window.
-      await resetLocalDbAndResync(page);
+        await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
+        await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 10_000 });
 
-      // Navigate to practice tab (setup used "repertoire" to avoid premature queue creation)
-      await navigateToTabForTest(page, "practice");
+        // --- Secondary assertion: resolved queue window date is the correct calendar day ---
+        await page.waitForFunction(
+          () =>
+            !!(globalThis as unknown as { __ttTestApi?: unknown }).__ttTestApi,
+          { timeout: 20_000 }
+        );
 
-      // Wait for practice UI to settle after queueReady resolves
-      await expect(page.getByTestId("practice-columns-button")).toBeVisible({
-        timeout: 20_000,
+        const queueInfo = await page.evaluate(async (rid) => {
+          const api = (
+            globalThis as unknown as {
+              __ttTestApi?: {
+                getQueueInfo: (id: string) => Promise<{
+                  windowStartUtc: string;
+                  queueDate: string;
+                  rowCount: number;
+                  completedCount: number;
+                }>;
+              };
+            }
+          ).__ttTestApi;
+          if (!api?.getQueueInfo)
+            throw new Error("__ttTestApi.getQueueInfo not available");
+          return await api.getQueueInfo(rid);
+        }, testUser.repertoireId);
+
+        expect(queueInfo.queueDate).toBe(EXPECTED_DATE);
+        expect(queueInfo.windowStartUtc).toBe(
+          start.slice(0, 19).replace("T", " ")
+        );
+        expect(queueInfo.rowCount).toBe(1);
+        expect(await inventory()).toEqual(before);
+        const selected = await page.evaluate(
+          ({ owner, rep }) =>
+            JSON.parse(
+              localStorage.getItem(`TT_QUEUE_SELECTION:${owner}:${rep}`) ??
+                "null"
+            )?.start,
+          { owner: testUser.userId, rep: testUser.repertoireId }
+        );
+        expect(selected).toBe(start.replace(".000Z", ".000000Z"));
       });
-
-      await expect(ttPage.practiceGrid).toBeVisible();
-      await expect(ttPage.dateRolloverBanner).toBeHidden({ timeout: 10_000 });
-
-      // --- Secondary assertion: resolved queue window date is the correct calendar day ---
-      await page.waitForFunction(
-        () =>
-          !!(globalThis as unknown as { __ttTestApi?: unknown }).__ttTestApi,
-        { timeout: 20_000 }
-      );
-
-      const queueInfo = await page.evaluate(async (rid) => {
-        const api = (
-          globalThis as unknown as {
-            __ttTestApi?: {
-              getQueueInfo: (id: string) => Promise<{
-                windowStartUtc: string;
-                queueDate: string;
-                rowCount: number;
-                completedCount: number;
-              }>;
-            };
-          }
-        ).__ttTestApi;
-        if (!api?.getQueueInfo)
-          throw new Error("__ttTestApi.getQueueInfo not available");
-        return await api.getQueueInfo(rid);
-      }, testUser.repertoireId);
-
-      expect(queueInfo.queueDate).toBe(EXPECTED_DATE);
-      expect(queueInfo.windowStartUtc).toBe(
-        start.slice(0, 19).replace("T", " ")
-      );
-      expect(queueInfo.rowCount).toBe(1);
-    });
-  }
+    }
+  });
   test("resumes an earlier local day after traveling with two ahead-dated queues", async ({
     page,
     testUser,
     testUserKey,
+    browserName,
+    context,
   }) => {
+    // Only Chromium can switch timezones through CDP while the Practice page stays open.
+    test.skip(
+      browserName !== "chromium",
+      "Changing the running browser’s timezone requires CDP."
+    );
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setTimezoneOverride", {
+      timezoneId: "America/New_York",
+    });
     const { supabase } = await getTestUserClient(testUserKey);
     // Same Monday label on two offline devices. The Sydney queue was started last.
     const row = {
@@ -176,6 +200,7 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
       {
         ...row,
         id: randomUUID(),
+        order_index: 90,
         queue_time_zone: "Australia/Sydney",
         window_start_utc: "2025-07-20T14:00:00Z",
         window_end_utc: "2025-07-21T14:00:00Z",
@@ -193,34 +218,17 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
     expect(error).toBeNull();
     await resetLocalDbAndResync(page);
     await navigateToTabForTest(page, "practice");
-    await expect(ttPage.practiceGrid).toBeVisible();
-    const openPicker = async () => {
-      const desktop = page.getByTitle("Select practice queue date");
-      if (await desktop.isVisible()) await desktop.click();
-      else {
-        await page
-          .getByRole("button", { name: "More options", exact: true })
-          .click();
-        await page
-          .getByRole("button", { name: /Select Practice Queue/ })
-          .click();
-      }
-    };
+    await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
     const picker = page.getByRole("dialog", { name: "Select Practice Queue" });
-    await openPicker();
+    await ttPage.openPracticeQueuePicker();
     await expect(
       picker.getByRole("button", { name: /Most Recent Queue/ })
     ).toContainText("Australia/Sydney");
     const legacy = picker.getByRole("button", { name: /timezone unknown/i });
     await legacy.click();
-    await expect(ttPage.practiceGrid).toBeVisible();
+    await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
     await expect(ttPage.dateRolloverBanner).toBeHidden();
-    const add = page.getByRole("button", { name: "Add More", exact: true });
-    if (!(await add.isVisible()))
-      await page
-        .getByRole("button", { name: "More options", exact: true })
-        .click();
-    await add.click();
+    await ttPage.openPracticeAddMore();
     const addDialog = page.getByRole("dialog");
     await expect(addDialog).toContainText("Australia/Sydney");
     await addDialog.getByRole("spinbutton").fill("1");
@@ -255,12 +263,15 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
       .poll(async () => (await readQueue(sydney)).map((row) => row.tune_ref))
       .toContain(remaining);
     await navigateToTabForTest(page, "practice");
-    await expect(ttPage.practiceGrid).toBeVisible();
+    await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
     await ttPage.setRowEvaluation(
       ttPage.getRowInPracticeGridByTuneId(TEST_TUNE_BANISH_ID),
       "good"
     );
     await expect(ttPage.submitEvaluationsButton).toBeEnabled();
+    const beforeSubmit = await readQueue(sydney);
+    expect(beforeSubmit).toHaveLength(3);
+    expect(beforeSubmit.some((row) => row.order_index === 90)).toBe(true);
     await ttPage.submitEvaluationsButton.click();
     await expect
       .poll(
@@ -268,9 +279,12 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
       )
       .toBeTruthy();
     expect(
-      (await readQueue("2025-07-20T14:00:00")).every((row) => !row.completed_at)
-    ).toBe(true);
-    await openPicker();
+      (await readQueue(sydney)).map(({ id, completed_at }) => ({
+        id,
+        completed_at,
+      }))
+    ).toEqual(beforeSubmit.map(({ id }) => ({ id, completed_at: null })));
+    await ttPage.openPracticeQueuePicker();
     await expect(legacy).toContainText("Selected");
     const refresh = picker.getByTestId("queue-refresh-today");
     await expect(refresh).toBeEnabled();
@@ -282,7 +296,24 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
     await refresh.click();
     expect(await confirmation).toContain("2025-07-21 queue (Australia/Sydney)");
     await expect(picker).toBeHidden();
-    await openPicker();
+    await expect
+      .poll(
+        async () => {
+          const rows = await readQueue(sydney);
+          return (
+            rows.length > 0 &&
+            rows.every(
+              (row) =>
+                row.order_index < 90 &&
+                row.window_start_utc === "2025-07-20 14:00:00" &&
+                row.window_end_utc === "2025-07-21 14:00:00"
+            )
+          );
+        },
+        { timeout: 15_000 }
+      )
+      .toBe(true);
+    await ttPage.openPracticeQueuePicker();
     await expect(legacy).toContainText("Selected");
     // Simulate travel while Practice is still mounted.
     await cdp.send("Emulation.setTimezoneOverride", {
@@ -294,7 +325,7 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
     await picker
       .getByRole("button", { name: "New Practice Queue", exact: true })
       .click();
-    await expect(ttPage.practiceGrid).toBeVisible();
+    await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
     await expect(picker).toBeHidden();
     await expect
       .poll(() =>
@@ -309,8 +340,8 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
       )
       .toMatch(/^2025-07-20T07:00:00/);
     await page.reload();
-    await expect(ttPage.practiceGrid).toBeVisible();
-    await openPicker();
+    await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
+    await ttPage.openPracticeQueuePicker();
     await expect(
       picker.getByRole("button", { name: /Selected/ })
     ).toContainText("July 20");

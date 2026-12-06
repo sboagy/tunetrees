@@ -17,6 +17,10 @@ import {
   tableTransientData,
   tune,
 } from "../db/schema";
+import {
+  readPreferredQueue,
+  sameQueueDestination,
+} from "../services/practice-queue";
 import { getBuiltInGoals } from "./builtins";
 import { canonicalJson, type DailyGoalSettings } from "./config";
 import {
@@ -25,6 +29,7 @@ import {
   persistGoalQueueResult,
   updateGoalPracticeQueue,
 } from "./queue";
+import { runGoalQueueCommand } from "./queue-commands";
 
 vi.mock("../db/client-sqlite", () => ({ persistDb: vi.fn() }));
 let raw: ReturnType<typeof createSqliteWasmDatabase>;
@@ -516,6 +521,23 @@ describe("queue persistence and window safeguards", () => {
 });
 
 describe("empty-day additions", () => {
+  it("starts the first queue from Add to Review when both destination reads are empty", async () => {
+    add("tune");
+    const target = () =>
+      readPreferredQueue(db, request.userId, request.repertoireId).destination;
+    const displayed = target();
+    const atClick = target();
+    expect(displayed).toBeUndefined();
+    expect(sameQueueDestination(displayed, atClick)).toBe(true);
+    const result = await runGoalQueueCommand(
+      db,
+      { ...request, window: atClick },
+      { kind: "manual", tuneIds: ["tune"] },
+      () => true
+    );
+    expect(result.addedTuneIds).toEqual(["tune"]);
+    expect(db.select().from(dailyPracticeQueue).all()).toHaveLength(1);
+  });
   it.each(["add-more", "manual"] as const)(
     "%s targets the requested empty day rather than yesterday",
     async (kind) => {

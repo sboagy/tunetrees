@@ -22,14 +22,15 @@ const monday = make(
 let dispose: () => void;
 beforeEach(() => localStorage.clear());
 afterEach(() => dispose?.());
-function setup(initial = [tuesday]) {
+function setup(initial = [tuesday], syncVersion = 1) {
   let rows = initial;
-  const db = { all: () => rows } as unknown as SqliteDatabase;
+  const read = vi.fn(() => rows);
+  const db = { all: read } as unknown as SqliteDatabase;
   return createRoot((cleanup) => {
     dispose = cleanup;
     const [rep, setRep] = createSignal("rep");
     const [ready, setReady] = createSignal(true);
-    const [sync, setSync] = createSignal(1);
+    const [sync, setSync] = createSignal(syncVersion);
     const state = usePracticeQueueDate({
       localDb: () => db,
       userId: () => "owner",
@@ -39,6 +40,8 @@ function setup(initial = [tuesday]) {
     });
     return {
       state,
+      read,
+      setSync,
       setRep,
       setReady,
       pull(next: typeof rows) {
@@ -92,6 +95,7 @@ it("promotes a matching preview on sync and leaves other absent dates read-only"
   await state.setManualDate(new Date("2026-01-13T12:00:00"));
   expect(state.destination()).toBeUndefined();
   pull([monday]);
+  await vi.waitFor(() => expect(state.recentWindows()).toHaveLength(1));
   expect(state.selection().kind).toBe("preview");
   pull([monday, tuesday]);
   await vi.waitFor(() => expect(state.selection().kind).toBe("saved"));
@@ -114,23 +118,87 @@ it("keeps empty-window bounds across travel and isolates storage by repertoire",
   await vi.waitFor(() => expect(state.selection().kind).toBe("none"));
 });
 
-it("invalidates pending actions on navigation, disposal and scope changes, including a sync that removes the open window", async () => {
-  const { state, pull } = setup([tuesday, monday]);
-  await vi.waitFor(() =>
-    expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate)
-  );
-  const original = state.captureQueueSelection();
+it("invalidates pending actions when Latest is explicitly selected", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  const owns = state.captureQueueSelection();
   await state.selectLatestQueueDate();
-  expect(original()).toBe(false);
-  const same = state.captureQueueSelection();
+  expect(owns()).toBe(false);
+});
+it("keeps ownership through a metadata refresh", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  const owns = state.captureQueueSelection();
   state.refreshQueueWindowState();
-  expect(same()).toBe(true);
-  pull([]);
-  await vi.waitFor(() => expect(state.selection().kind).toBe("none"));
-  expect(same()).toBe(false);
-  const rest = state.captureQueueSelection();
+  expect(owns()).toBe(true);
+});
+it.each([
+  [[], undefined],
+  [[monday], monday.queueDate],
+] as const)(
+  "invalidates ownership and selects the remaining Latest after removal (%#)",
+  async (remaining, label) => {
+    const { state, pull } = setup([monday, tuesday]);
+    await vi.waitFor(() =>
+      expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate)
+    );
+    const owns = state.captureQueueSelection();
+    pull([...remaining]);
+    await vi.waitFor(() =>
+      expect(state.selectedWindow()?.queueDate).toBe(label)
+    );
+    expect(owns()).toBe(false);
+  }
+);
+it("invalidates ownership on disposal", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  const owns = state.captureQueueSelection();
   dispose();
-  expect(rest()).toBe(false);
+  expect(owns()).toBe(false);
+});
+it("retains the open selection when an exact picker entry disappeared", async () => {
+  const { state } = setup();
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  await expect(
+    state.setManualDate(date, monday.windowStartUtc)
+  ).rejects.toThrow("no longer available");
+  expect(state.selectedWindow()?.windowStartUtc).toBe(tuesday.windowStartUtc);
+});
+it("reports a summary-read failure through the resource and completes Latest after its retry promotes a preview", async () => {
+  const { state, read } = setup([]);
+  await vi.waitFor(() => expect(state.canStart()).toBe(true));
+  await state.setManualDate(new Date("2026-01-12T12:00:00"));
+  read.mockImplementationOnce(() => {
+    throw new Error("read failed");
+  });
+  expect(() => state.refetchQueueWindows()).not.toThrow();
+  await vi.waitFor(() =>
+    expect(state.queueReady.error?.message).toBe("read failed")
+  );
+  expect(state.canStart()).toBe(false);
+  read.mockReturnValue([monday, tuesday]);
+  await state.selectLatestQueueDate();
+  expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate);
+});
+it("allows cached local Start only after the offline snapshot loads", async () => {
+  vi.stubEnv("VITE_DISABLE_SYNC", "false");
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+  try {
+    const { state, read, setRep, setReady } = setup([tuesday], 0);
+    expect(read).not.toHaveBeenCalled();
+    expect(state.canStart()).toBe(false);
+    online.mockReturnValue(false);
+    globalThis.dispatchEvent(new Event("offline"));
+    await vi.waitFor(() => expect(state.canStart()).toBe(true));
+    expect(state.selectedWindow()?.queueDate).toBe(tuesday.queueDate);
+    setReady(false);
+    setRep("other");
+    expect(state.canStart()).toBe(false);
+  } finally {
+    online.mockRestore();
+    vi.unstubAllEnvs();
+  }
 });
 
 it("hides the previous repertoire and cancels old commands even if a scope changes back before hydration", async () => {

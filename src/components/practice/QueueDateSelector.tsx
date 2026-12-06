@@ -15,12 +15,16 @@ import { Grip, X } from "lucide-solid";
 import {
   type Component,
   createEffect,
+  createMemo,
   createSignal,
   For,
   onCleanup,
   Show,
 } from "solid-js";
-import type { ActiveQueueWindowSummary } from "../../lib/services/practice-queue";
+import {
+  type ActiveQueueWindowSummary,
+  defaultQueueForDate,
+} from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
 import { normalizePracticeTimestamp } from "../../lib/utils/practice-history";
 
@@ -33,6 +37,7 @@ export interface QueueDateSelectorProps {
   deviceZone?: string;
   onStart: () => Promise<void>;
   starting?: boolean;
+  startUnavailableReason?: string;
   hasMoreRecentQueues: boolean;
   onSelectDate: (date: Date, exact?: string) => void;
   onSelectLatestQueue?: () => void | Promise<void>;
@@ -67,6 +72,15 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   let opener: HTMLElement | undefined;
   let resizeHandleRef: HTMLButtonElement | undefined;
 
+  const windowsByDate = createMemo(() => {
+    const groups = new Map<string, ActiveQueueWindowSummary[]>();
+    for (const window of props.recentWindows) {
+      const group = groups.get(window.queueDate);
+      if (group) group.push(window);
+      else groups.set(window.queueDate, [window]);
+    }
+    return groups;
+  });
   const today = () => props.today ?? getPracticeDate();
   const parseInputDate = (dateStr: string): Date | null => {
     if (!dateStr) return null;
@@ -372,7 +386,8 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
             <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               <Dialog.Description class="text-sm text-gray-600 dark:text-gray-400 mb-4">
                 Open a saved queue by its practice date. New Practice Queue
-                starts or reopens today’s queue in your device’s timezone.
+                reopens today’s saved queue in its original timezone. A new
+                queue uses your device’s timezone.
               </Dialog.Description>
 
               <Show
@@ -396,9 +411,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                           props.selectedWindow?.windowStartUtc ===
                           window.windowStartUtc;
                         const duplicates = () =>
-                          props.recentWindows.filter(
-                            (w) => w.queueDate === window.queueDate
-                          );
+                          windowsByDate().get(window.queueDate) ?? [];
                         return (
                           <button
                             type="button"
@@ -448,7 +461,12 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                               <Show when={duplicates().length > 1}>
                                 {" "}
                                 ·{" "}
-                                {duplicates()[0] === window ? "Default · " : ""}
+                                {defaultQueueForDate(
+                                  duplicates(),
+                                  window.queueDate
+                                ) === window
+                                  ? "Default · "
+                                  : ""}
                                 {new Date(
                                   normalizePracticeTimestamp(window.createdAt)
                                 ).toLocaleString()}
@@ -515,17 +533,22 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
               </Show>
               <button
                 type="button"
-                disabled={props.starting}
+                disabled={!!props.startUnavailableReason || props.starting}
                 aria-busy={props.starting}
                 class="rounded-md border px-4 py-2 text-sm"
                 onClick={async () => {
-                  if (props.starting) return;
+                  if (props.startUnavailableReason || props.starting) return;
                   await props.onStart();
                   props.onClose();
                 }}
               >
                 New Practice Queue
               </button>
+              <Show when={!props.starting && props.startUnavailableReason}>
+                <p class="text-sm text-muted-foreground">
+                  {props.startUnavailableReason}
+                </p>
+              </Show>
               <div class="pt-2 border-t border-gray-200 dark:border-gray-700">
                 <button
                   type="button"

@@ -39,26 +39,21 @@ describe("practice day boundaries", () => {
       ).toISOString()
     ).toBe("2026-03-08T05:00:00.000Z");
   });
-  it.each(["America/Santiago", "Asia/Beirut", "America/Havana"])(
-    "starts at the first valid local hour in %s",
-    (zone) => {
-      const label =
-        zone === "America/Santiago"
-          ? "2024-09-08"
-          : zone === "Asia/Beirut"
-            ? "2024-03-31"
-            : "2024-03-10";
-      const start = createQueueWindow(label, zone, now).windowStartUtc;
-      expect(
-        new Intl.DateTimeFormat("en-GB", {
-          timeZone: zone,
-          hour: "2-digit",
-          minute: "2-digit",
-          hourCycle: "h23",
-        }).format(new Date(`${start}Z`))
-      ).toBe("01:00");
-    }
-  );
+  it.each([
+    ["America/Santiago", "2024-09-08"],
+    ["Asia/Beirut", "2024-03-31"],
+    ["America/Havana", "2024-03-10"],
+  ])("starts at the first valid local hour in %s", (zone, label) => {
+    const start = createQueueWindow(label, zone, now).windowStartUtc;
+    expect(
+      new Intl.DateTimeFormat("en-GB", {
+        timeZone: zone,
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).format(new Date(`${start}Z`))
+    ).toBe("01:00");
+  });
   it("orders same-date queues by creation then exact start, including newer legacy queues", () => {
     const row = (zone: string, generatedAt: string) => ({
       ...createQueueWindow("2026-01-13", zone, now),

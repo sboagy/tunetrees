@@ -443,7 +443,7 @@ test.describe
         scheduleBaseDate: currentDate,
       });
 
-      const startQueue = page.getByTestId("practice-start-queue");
+      const startQueue = ttPage.practiceStartQueue;
       await expect(startQueue).toBeVisible({ timeout: 10000 });
       await expect(ttPage.getRows("scheduled")).toHaveCount(0);
       expect(await ttPage.isFlashcardModeDisabled()).toBe(false);

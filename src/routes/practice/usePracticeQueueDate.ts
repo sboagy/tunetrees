@@ -10,6 +10,7 @@ import { toast } from "solid-sonner";
 import type { SqliteDatabase } from "../../lib/db/client-sqlite";
 import {
   type ActiveQueueWindowSummary,
+  defaultQueueForDate,
   readQueueWindows,
 } from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
@@ -36,6 +37,11 @@ type Selection =
 export function usePracticeQueueDate(props: PracticeQueueDateProps) {
   let version = 0;
   let disposed = false;
+  let navigation = 0;
+  const [online, setOnline] = createSignal(navigator.onLine);
+  const updateConnectivity = () => setOnline(navigator.onLine);
+  globalThis.addEventListener("online", updateConnectivity);
+  globalThis.addEventListener("offline", updateConnectivity);
   const identity = createMemo(() => ({
     db: props.localDb(),
     owner: props.userId(),
@@ -56,11 +62,19 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
   const [limit, setLimit] = createSignal(10);
   onCleanup(() => {
     disposed = true;
+    globalThis.removeEventListener("online", updateConnectivity);
+    globalThis.removeEventListener("offline", updateConnectivity);
   });
   function captureQueueSelection() {
     const captured = version;
     const owner = identity();
     return () => !disposed && captured === version && owner === identity();
+  }
+  function beginNavigation() {
+    const context = identity();
+    const intent = ++navigation;
+    version++;
+    return () => !disposed && navigation === intent && identity() === context;
   }
   const selectedWindow = () => {
     const current = selection();
@@ -102,7 +116,7 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       setWindows(all);
       const s = selection();
       if (!changed && s.kind === "preview") {
-        const arrived = all.find((w) => w.queueDate === s.date);
+        const arrived = defaultQueueForDate(all, s.date);
         if (arrived) {
           version++;
           open(arrived, true);
@@ -128,37 +142,36 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       }
     });
   }
-  const [queueReady, { refetch }] = createResource(
-    () => {
-      const db = props.localDb(),
-        owner = props.userId(),
-        rep = props.currentRepertoireId(),
-        ready = props.initialSyncComplete(),
-        v = props.remoteSyncDownCompletionVersion();
-      return db &&
-        owner &&
-        rep &&
-        ready &&
-        (v > 0 ||
-          !navigator.onLine ||
-          import.meta.env.VITE_DISABLE_SYNC === "true")
-        ? { db, owner, rep, v }
-        : null;
-    },
-    async () => {
-      refreshQueueWindowState();
-      return true as const;
-    }
-  );
+  const snapshotSource = createMemo(() => {
+    const db = props.localDb(),
+      owner = props.userId(),
+      rep = props.currentRepertoireId(),
+      ready = props.initialSyncComplete(),
+      v = props.remoteSyncDownCompletionVersion();
+    return db &&
+      owner &&
+      rep &&
+      ready &&
+      (v > 0 || !online() || import.meta.env.VITE_DISABLE_SYNC === "true")
+      ? { db, owner, rep, v }
+      : null;
+  });
+  const [queueReady, { refetch }] = createResource(snapshotSource, async () => {
+    refreshQueueWindowState();
+    return true as const;
+  });
   async function setManualDate(date: Date, exact?: string) {
-    version++;
-    const owns = captureQueueSelection();
+    const owns = beginNavigation();
     if (queueReady.error) await refetch();
-    if (!owns() || !inScope()) return;
+    if (!owns()) return;
+    if (queueReady.error) throw queueReady.error;
+    if (!inScope()) return;
     const dateLabel = dayLabel(date);
     const target = exact
       ? windows().find((w) => utc(w.windowStartUtc) === utc(exact))
-      : windows().find((w) => w.queueDate === dateLabel);
+      : defaultQueueForDate(windows(), dateLabel);
+    if (exact && !target)
+      throw new Error("This practice queue is no longer available.");
     if (target) open(target, true);
     else {
       setSelection({ kind: "preview", date: dateLabel });
@@ -171,16 +184,20 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       (w) => utc(w.windowStartUtc) === utc(window.windowStartUtc)
     );
     if (found) {
-      version++;
+      beginNavigation();
       open(found, false);
     }
   }
   async function selectLatestQueueDate() {
-    version++;
-    const owns = captureQueueSelection();
-    if (queueReady.error) await refetch();
-    if (!owns() || !inScope()) return;
-    refreshQueueWindowState();
+    const owns = beginNavigation();
+    if (queueReady.error) {
+      await refetch();
+      if (!owns()) return;
+      if (queueReady.error) throw queueReady.error;
+    } else if (inScope()) {
+      refreshQueueWindowState();
+    }
+    if (!inScope()) return;
     const latest = windows()[0];
     if (latest) open(latest, false);
     else {
@@ -200,9 +217,7 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     selectedWindow,
     dateLabel: label,
     destination: () =>
-      selectedWindow()
-        ? windows().find((w) => w.queueDate === label())
-        : undefined,
+      selectedWindow() ? defaultQueueForDate(windows(), label()) : undefined,
     recentWindows: visibleWindows,
     hasMoreRecentQueueDates: () => windows().length > visibleWindows().length,
     loadMoreRecentQueueDates: async () => {
@@ -210,6 +225,10 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     },
     isManual,
     queueReady,
+    canStart: () =>
+      !!snapshotSource() && inScope() && queueReady.state === "ready",
+    // The resource owns summary-read errors and exposes them to the Latest recovery UI.
+    refetchQueueWindows: refetch,
     setManualDate,
     selectStarted,
     captureQueueSelection,

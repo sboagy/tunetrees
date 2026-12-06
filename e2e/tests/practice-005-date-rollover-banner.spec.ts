@@ -150,10 +150,7 @@ function getQueueSignature(
 }
 
 function normalizeWindowStartUtc(value: string) {
-  if (value.includes("T")) {
-    return value;
-  }
-  return `${value.replace(" ", "T")}Z`;
+  return value.replace(" ", "T").replace(/(?:\.0+)?Z?$/, "Z");
 }
 
 function normalizeRepertoireLabel(value: string) {
@@ -380,6 +377,10 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       testUser.userId,
       testUser.repertoireId
     );
+    expect(normalizeWindowStartUtc(initialStorage.queueDate ?? "")).toBe(
+      normalizeWindowStartUtc(initialQueue.windowStartUtc)
+    );
+    expect(initialStorage.manualFlag).toBe("false");
 
     currentDate = await advanceDays(context, 1, currentDate);
     await expect(ttPage.dateRolloverBanner).toBeVisible({ timeout: 10000 });
@@ -433,8 +434,8 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       testUser.userId,
       testUser.repertoireId
     );
-    expect(reloadedStorage.queueDate?.slice(0, 10)).toBe(
-      initialQueue.windowStartUtc.slice(0, 10)
+    expect(normalizeWindowStartUtc(reloadedStorage.queueDate ?? "")).toBe(
+      normalizeWindowStartUtc(initialQueue.windowStartUtc)
     );
     expect(reloadedStorage.manualFlag).toBe("false");
   });
@@ -453,6 +454,10 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       testUser.userId,
       testUser.repertoireId
     );
+    expect(normalizeWindowStartUtc(initialStorage.queueDate ?? "")).toBe(
+      normalizeWindowStartUtc(initialQueue.windowStartUtc)
+    );
+    expect(initialStorage.manualFlag).toBe("false");
 
     // Setting the first row evaluation to "again", will allow us to
     // properly observe if a new queue is generated on date rollover
@@ -502,12 +507,17 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
     expect(refreshedVisibleCount).toBeLessThanOrEqual(refreshedPendingCount);
 
     expect(refreshedQueue.windowStartUtc).not.toBe(initialQueue.windowStartUtc);
-    expect(refreshedQueue.windowStartUtc.slice(0, 10)).toBe(
-      currentDate.toISOString().slice(0, 10)
-    );
+    expect(
+      (
+        await page.evaluate(
+          (rep) => window.__ttTestApi!.getQueueInfo(rep),
+          testUser.repertoireId
+        )
+      ).queueDate
+    ).toBe("2025-07-21");
     expect(refreshedStorage.queueDate).not.toBe(initialStorage.queueDate);
-    expect(refreshedStorage.queueDate?.slice(0, 10)).toBe(
-      currentDate.toISOString().slice(0, 10)
+    expect(normalizeWindowStartUtc(refreshedStorage.queueDate ?? "")).toBe(
+      normalizeWindowStartUtc(refreshedQueue.windowStartUtc)
     );
     expect(refreshedStorage.manualFlag).toBe("false");
   });
@@ -578,8 +588,8 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       testUser.userId,
       testUser.repertoireId
     );
-    expect(refreshedStorage.queueDate?.slice(0, 10)).toBe(
-      currentDate.toISOString().slice(0, 10)
+    expect(normalizeWindowStartUtc(refreshedStorage.queueDate ?? "")).toBe(
+      normalizeWindowStartUtc(refreshedQueue.windowStartUtc)
     );
     expect(refreshedStorage.manualFlag).toBe("false");
 
@@ -714,7 +724,7 @@ test.describe("PRACTICE-005: Date Rollover Banner", () => {
       if (!repertoireBId) {
         throw new Error("Secondary repertoire ID missing after creation");
       }
-      await page.getByTestId("practice-start-queue").click();
+      await ttPage.practiceStartQueue.click();
       await expect(ttPage.practiceGrid).toBeVisible();
       const queueB = await getQueueSnapshot(page, repertoireBId);
       expect(queueB.tuneOrder).not.toEqual(queueA.tuneOrder);

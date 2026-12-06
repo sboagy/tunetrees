@@ -23,6 +23,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  onCleanup,
   Show,
 } from "solid-js";
 import { toast } from "solid-sonner";
@@ -42,8 +43,12 @@ import {
   offerGoalQueueSaveRecovery,
   reportGoalQueueNotices,
 } from "../../lib/goals/queue-feedback";
-import { readPreferredQueue } from "../../lib/services/practice-queue";
+import {
+  readPreferredQueue,
+  sameQueueDestination,
+} from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
+import { queueSelectionKey } from "../../lib/utils/queue-date-storage";
 import { ColumnVisibilityMenu } from "../catalog/ColumnVisibilityMenu";
 import { FilterPanel } from "../catalog/FilterPanel";
 import {
@@ -199,6 +204,19 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
     }
   );
 
+  const [selectionVersion, setSelectionVersion] = createSignal(0);
+  const invalidateSelection = () =>
+    setSelectionVersion((version) => version + 1);
+  const onStorage = (event: StorageEvent) => {
+    if (
+      !event.key ||
+      event.key ===
+        queueSelectionKey(user()?.id ?? "", props.repertoireId ?? "")
+    )
+      invalidateSelection();
+  };
+  globalThis.addEventListener("storage", onStorage);
+  onCleanup(() => globalThis.removeEventListener("storage", onStorage));
   const reviewTarget = createMemo(() => {
     const db = localDb(),
       owner = user()?.id,
@@ -206,16 +224,14 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
     if (!hasSelectedRows() || !db || !owner || !rep) return null;
     practiceListStagedChanged();
     remoteSyncDownCompletionVersion();
-    const { selected, destination } = readPreferredQueue(db, owner, rep);
-    return { window: destination, redirected: destination !== selected };
+    selectionVersion();
+    return readPreferredQueue(db, owner, rep);
   });
   const reviewLabel = () => {
     const target = reviewTarget();
     if (!target) return "Add To Review";
-    if (!target.window) return "Start Today’s Queue and Add to Review";
-    return target.redirected
-      ? `Add to Review · ${target.window.queueDate} (${target.window.queueTimeZone ?? "timezone unknown"})`
-      : "Add To Review";
+    if (!target.destination) return "Start Today’s Queue and Add to Review";
+    return `Add to Review · ${target.destination.queueDate} (${target.destination.queueTimeZone ?? "timezone unknown"})`;
   };
 
   const handleAddToReview = async () => {
@@ -237,8 +253,19 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
         localDb() === db &&
         user()?.id === currentUserId &&
         props.repertoireId === repertoireId;
-      const window = reviewTarget()?.window;
       if (!isCurrent()) return;
+      const { destination: window } = readPreferredQueue(
+        db,
+        currentUserId,
+        repertoireId
+      );
+      if (!sameQueueDestination(reviewTarget()?.destination, window)) {
+        invalidateSelection();
+        toast.info(
+          "The practice queue changed. Check the destination and select Add to Review again."
+        );
+        return;
+      }
       const result = await runGoalQueueCommand(
         db,
         {

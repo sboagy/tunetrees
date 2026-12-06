@@ -163,11 +163,12 @@ const PracticePage: Component = () => {
     hasMoreRecentQueueDates,
     isManual,
     queueReady,
+    canStart,
     setManualDate,
     selectStarted,
     captureQueueSelection,
     selectLatestQueueDate,
-    refreshQueueWindowState,
+    refetchQueueWindows,
     loadMoreRecentQueueDates,
   } = usePracticeQueueDate({
     localDb,
@@ -257,7 +258,7 @@ const PracticePage: Component = () => {
     clearReviewedNotes,
     handleSubmitEvaluations,
     handleAddTunes,
-    handleQueueReset: resetQueue,
+    handleQueueReset,
   } = usePracticeSubmit({
     userId,
     localDb,
@@ -272,8 +273,8 @@ const PracticePage: Component = () => {
     onSubmittingChange: setSubmissionPending,
     prepareClearEvaluations,
     incrementPracticeListStagedChanged: () => {
-      refreshQueueWindowState();
       incrementPracticeListStagedChanged();
+      return refetchQueueWindows();
     },
     syncPracticeScope,
   });
@@ -310,8 +311,12 @@ const PracticePage: Component = () => {
           ? `Opened practice queue for ${date.toLocaleDateString()}`
           : "No practice queue for this date."
       );
-    } catch {
-      toast.error("Could not open the selected queue.");
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not open the selected queue."
+      );
     }
   };
 
@@ -331,7 +336,14 @@ const PracticePage: Component = () => {
     }
   };
 
+  const startUnavailableReason = () => {
+    if (canStart()) return undefined;
+    if (queueReady.error)
+      return "Open Most Recent Queue to retry loading your saved queues.";
+    return "Waiting for your saved queues to load.";
+  };
   const handlePracticeDateRefresh = async () => {
+    if (!canStart()) return;
     const isCurrentSelection = captureQueueSelection();
     const timeZone = deviceTimeZone();
     const practiceDate = getPracticeDate();
@@ -339,7 +351,7 @@ const PracticePage: Component = () => {
     const repertoireId = currentRepertoireId();
     const userIdValue = await getUserId();
 
-    if (!isCurrentSelection()) return;
+    if (!isCurrentSelection() || !canStart()) return;
 
     if (!db || !repertoireId || !userIdValue) {
       console.warn(
@@ -358,7 +370,7 @@ const PracticePage: Component = () => {
         db,
         { userId: userIdValue, repertoireId, practiceDate, timeZone },
         { kind: "load" },
-        isCurrentSelection
+        () => canStart() && isCurrentSelection()
       );
       if (!isCurrentSelection()) return;
       selectStarted(result.window);
@@ -379,7 +391,6 @@ const PracticePage: Component = () => {
             return;
           selectStarted(saved.result.window);
           incrementPracticeListStagedChanged();
-          refreshQueueWindowState();
         }
       );
       console.warn(
@@ -394,11 +405,6 @@ const PracticePage: Component = () => {
         );
       return;
     }
-  };
-
-  const handleQueueReset = async () => {
-    await resetQueue();
-    refreshQueueWindowState();
   };
 
   const { rolloverStatus, deviceZone } = useRolloverStateMachine({
@@ -420,6 +426,8 @@ const PracticePage: Component = () => {
         isStaging={isStaging() || submissionPending()}
         onSubmitEvaluations={handleSubmitEvaluations}
         onAddTunes={handleAddTunes}
+        captureQueueSelection={captureQueueSelection}
+        startUnavailableReason={startUnavailableReason()}
         queueDate={new Date(`${dateLabel()}T12:00:00`)}
         recentWindows={recentWindows()}
         selectedWindow={selectedWindow()}
@@ -493,6 +501,7 @@ const PracticePage: Component = () => {
                     : "Start a practice queue for today."}
                 </p>
                 <Button
+                  disabled={!canStart()}
                   onClick={handlePracticeDateRefresh}
                   data-testid="practice-start-queue"
                 >

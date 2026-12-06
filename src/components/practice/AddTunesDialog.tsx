@@ -54,7 +54,8 @@ export const AddTunesDialog: Component<AddTunesDialogProps> = (props) => {
         class="relative max-h-full w-full max-w-md overflow-y-auto rounded-lg border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-700 dark:bg-gray-900"
         onSubmit={(event) => {
           event.preventDefault();
-          props.onConfirm(countInput.valueAsNumber);
+          if (countInput.reportValidity())
+            props.onConfirm(countInput.valueAsNumber);
         }}
       >
         {/* Header */}

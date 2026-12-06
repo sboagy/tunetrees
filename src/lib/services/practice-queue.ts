@@ -86,8 +86,36 @@ export function summarizeWindows(
   return [...summaries.values()].sort(compareWindows);
 }
 
+export function sameQueueDestination(a?: QueueWindow, b?: QueueWindow) {
+  if (!a || !b) return a === b;
+  return (
+    a.queueDate === b.queueDate &&
+    a.queueTimeZone === b.queueTimeZone &&
+    utc(a.windowStartUtc) === utc(b.windowStartUtc) &&
+    utc(a.windowEndUtc) === utc(b.windowEndUtc)
+  );
+}
+
+/** Summaries arrive in canonical Latest order, including same-date tie breaks. */
+export function defaultQueueForDate(
+  windows: readonly ActiveQueueWindowSummary[],
+  date: string
+) {
+  return windows.find((window) => window.queueDate === date);
+}
+
+export function visibleQueueWindows(
+  summaries: readonly ActiveQueueWindowSummary[],
+  markers: readonly QueueWindow[]
+) {
+  const marked = new Set(markers.map((w) => utc(w.windowStartUtc)));
+  return summaries.filter(
+    (w) => w.rowCount > 0 || marked.has(utc(w.windowStartUtc))
+  );
+}
+
 type Database = SqliteDatabase | BetterSQLite3Database;
-export function readQueueWindows(
+export function readQueueInventory(
   db: Database,
   owner: string,
   repertoire: string
@@ -98,10 +126,15 @@ export function readQueueWindows(
     tz_offset_minutes_snapshot AS tzOffsetMinutesSnapshot, active, completed_at AS completedAt
     FROM daily_practice_queue WHERE user_ref=${owner} AND repertoire_ref=${repertoire}`);
   const markers = readEmptyWindows(owner, repertoire);
-  const marked = new Set(markers.map((w) => utc(w.windowStartUtc)));
-  return summarizeWindows(rows, markers).filter(
-    (w) => w.rowCount || marked.has(utc(w.windowStartUtc))
-  );
+  const summaries = summarizeWindows(rows, markers);
+  return { summaries, visible: visibleQueueWindows(summaries, markers) };
+}
+export function readQueueWindows(
+  db: Database,
+  owner: string,
+  repertoire: string
+) {
+  return readQueueInventory(db, owner, repertoire).visible;
 }
 /** Other tabs resume the same exact selection as Practice. Mutations use the default for that date. */
 export function readPreferredQueue(
@@ -115,7 +148,7 @@ export function readPreferredQueue(
     windows.find((w) => utc(w.windowStartUtc) === preference?.start) ??
     windows[0];
   const destination =
-    selected && windows.find((w) => w.queueDate === selected.queueDate);
+    selected && defaultQueueForDate(windows, selected.queueDate);
   return { selected, destination };
 }
 

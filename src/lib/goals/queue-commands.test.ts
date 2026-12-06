@@ -18,6 +18,7 @@ vi.mock("./queue", async (original) => ({
 }));
 const request = {
   userId: "owner",
+  timeZone: "UTC",
   repertoireId: "rep",
   practiceDate: new Date("2026-11-18T12:00:00Z"),
 };
@@ -32,6 +33,7 @@ const receipt: GoalQueueResult = {
 let db: SqliteDatabase;
 beforeEach(() => {
   vi.resetAllMocks();
+  localStorage.clear();
   db = { all: () => [] } as unknown as SqliteDatabase;
   vi.mocked(updateGoalPracticeQueue).mockResolvedValue(receipt);
   vi.mocked(persistGoalQueueResult).mockResolvedValue(receipt);
@@ -49,6 +51,38 @@ it("retries the saved allocation without adding another batch", async () => {
   );
   expect(updateGoalPracticeQueue).toHaveBeenCalledTimes(1);
   expect(persistGoalQueueResult).toHaveBeenCalledWith(receipt);
+});
+
+it("inherits an inactive legacy window on first allocation and retries only its save", async () => {
+  const legacy = {
+    ...receipt.window,
+    queueTimeZone: null,
+    tzOffsetMinutesSnapshot: null,
+  };
+  const row = {
+    ...legacy,
+    generatedAt: legacy.createdAt,
+    id: "archived",
+    active: 0,
+    completedAt: null,
+  };
+  db = { all: () => [row] } as unknown as SqliteDatabase;
+  const result = { ...receipt, window: legacy };
+  vi.mocked(updateGoalPracticeQueue).mockImplementationOnce(
+    async (_db, captured) => {
+      expect(captured.window).toMatchObject(legacy);
+      row.active = 1;
+      throw new GoalQueuePersistenceError(result, new Error("disk"));
+    }
+  );
+  await expect(
+    runGoalQueueCommand(db, request, action, () => true)
+  ).rejects.toThrow("saving");
+  expect(await runGoalQueueCommand(db, request, action, () => true)).toEqual(
+    result
+  );
+  expect(updateGoalPracticeQueue).toHaveBeenCalledOnce();
+  expect(persistGoalQueueResult).toHaveBeenCalledWith(result);
 });
 
 it("retains the receipt when retrying persistence also fails", async () => {

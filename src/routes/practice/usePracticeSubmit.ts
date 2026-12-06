@@ -43,7 +43,7 @@ export interface PracticeSubmitState {
   recovery: Accessor<GoalPracticeRecoveryError | null>;
   clearReviewedNotes: () => Promise<void>;
   handleSubmitEvaluations: () => Promise<void>;
-  handleAddTunes: (count: number) => Promise<void>;
+  handleAddTunes: (count: number, window: QueueWindow) => Promise<void>;
   handleQueueReset: () => Promise<void>;
 }
 
@@ -276,10 +276,8 @@ export function usePracticeSubmit(
     }
   };
 
-  const handleAddTunes = async (count: number) => {
+  const handleAddTunes = async (count: number, window: QueueWindow) => {
     const isCurrent = props.captureQueueSelection();
-    const window = props.destination();
-    if (!window) return;
     const practiceDate = getPracticeDate();
     const db = props.localDb();
     const repertoireId = props.currentRepertoireId();

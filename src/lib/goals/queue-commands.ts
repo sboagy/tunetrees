@@ -1,9 +1,13 @@
 import type { SqliteDatabase } from "../db/client-sqlite";
-import { readQueueWindows } from "../services/practice-queue";
+import {
+  defaultQueueForDate,
+  readQueueInventory,
+} from "../services/practice-queue";
 import {
   createQueueWindow,
   dayLabel,
   deviceTimeZone,
+  type QueueWindow,
 } from "../utils/practice-day";
 import { normalizePracticeTimestamp as utc } from "../utils/practice-history";
 import { recordQueueResult } from "../utils/queue-date-storage";
@@ -48,15 +52,30 @@ export async function runGoalQueueCommand(
   const label = dayLabel(request.practiceDate, timeZone);
   const requestedStart =
     "windowStart" in action ? action.windowStart : undefined;
-  const existing =
-    request.window ??
-    readQueueWindows(db, request.userId, request.repertoireId).find((w) =>
-      requestedStart
-        ? utc(w.windowStartUtc) === utc(requestedStart)
-        : w.queueDate === label
+  function resolveExisting() {
+    if (request.window) return request.window;
+    const { visible, summaries } = readQueueInventory(
+      db,
+      request.userId,
+      request.repertoireId
     );
-  const target =
-    existing ?? createQueueWindow(label, timeZone, request.now ?? new Date());
+    const existing = requestedStart
+      ? visible.find((w) => utc(w.windowStartUtc) === utc(requestedStart))
+      : defaultQueueForDate(visible, label);
+    if (existing) return existing;
+    const proposed = createQueueWindow(
+      label,
+      timeZone,
+      request.now ?? new Date()
+    );
+    // Reactivating rows at the proposed start inherits their original creation metadata.
+    return (
+      summaries.find(
+        (w) => utc(w.windowStartUtc) === utc(proposed.windowStartUtc)
+      ) ?? proposed
+    );
+  }
+  const target = resolveExisting();
   if (requestedStart && utc(target.windowStartUtc) !== utc(requestedStart))
     throw new Error(
       "Selected practice window is unavailable; reload the queue"
@@ -68,18 +87,20 @@ export async function runGoalQueueCommand(
     practiceDate: new Date(request.practiceDate),
   };
   const command = structuredClone(action);
-  const key = canonicalJson(
-    {
-      userId: captured.userId,
-      repertoireId: captured.repertoireId,
-      queueDate: target.queueDate,
-      zone: target.queueTimeZone,
-      start: utc(target.windowStartUtc),
-      end: utc(target.windowEndUtc),
-      action: command,
-    },
-    Number.MAX_SAFE_INTEGER
-  );
+  const commandKey = (window: QueueWindow) =>
+    canonicalJson(
+      {
+        userId: captured.userId,
+        repertoireId: captured.repertoireId,
+        queueDate: window.queueDate,
+        zone: window.queueTimeZone,
+        start: utc(window.windowStartUtc),
+        end: utc(window.windowEndUtc),
+        action: command,
+      },
+      Number.MAX_SAFE_INTEGER
+    );
+  const key = commandKey(target);
   let session = sessions.get(db);
   if (!session) {
     session = { tail: Promise.resolve(), inFlight: new Map() };
@@ -132,7 +153,7 @@ export async function runGoalQueueCommand(
             userId: captured.userId,
             repertoireId: captured.repertoireId,
             kind: command.kind,
-            key,
+            key: commandKey(error.result.window),
             result: error.result,
           };
         }

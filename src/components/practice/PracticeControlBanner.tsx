@@ -29,9 +29,13 @@ import {
 } from "lucide-solid";
 import type { Component } from "solid-js";
 import { createEffect, createSignal, Show } from "solid-js";
+import { toast } from "solid-sonner";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { createIsMobile } from "@/lib/hooks/useIsMobile";
-import type { ActiveQueueWindowSummary } from "../../lib/services/practice-queue";
+import {
+  type ActiveQueueWindowSummary,
+  sameQueueDestination,
+} from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
 import { ColumnVisibilityMenu } from "../catalog/ColumnVisibilityMenu";
 import {
@@ -82,7 +86,9 @@ export interface PracticeControlBannerProps {
     visibility: FlashcardFieldVisibilityByFace
   ) => void;
   /** Handler for add tunes action */
-  onAddTunes?: (count: number) => void;
+  onAddTunes?: (count: number, window: ActiveQueueWindowSummary) => void;
+  captureQueueSelection?: () => () => boolean;
+  startUnavailableReason?: string;
   /** Current queue date */
   queueDate?: Date;
   /** Recent non-preview queue dates for selector history */
@@ -116,7 +122,10 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
   const isMobile = createIsMobile();
   const [showColumnsDropdown, setShowColumnsDropdown] = createSignal(false);
   const [showQueueSelector, setShowQueueSelector] = createSignal(false);
-  const [showAddTunesDialog, setShowAddTunesDialog] = createSignal(false);
+  const [addTarget, setAddTarget] = createSignal<{
+    window: ActiveQueueWindowSummary;
+    owns?: () => boolean;
+  }>();
   const [showTuneSetFilterDialog, setShowTuneSetFilterDialog] =
     createSignal(false);
   const [isSubmitting, setIsSubmitting] = createSignal(false);
@@ -165,18 +174,31 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
   };
 
   const handleAddTunes = () => {
-    setShowAddTunesDialog(true);
+    if (props.destination)
+      setAddTarget({
+        window: props.destination,
+        owns: props.captureQueueSelection?.(),
+      });
   };
 
   const handleAddTunesConfirm = (count: number) => {
-    setShowAddTunesDialog(false);
-    if (props.onAddTunes) {
-      props.onAddTunes(count);
+    const target = addTarget();
+    setAddTarget(undefined);
+    if (!target) return;
+    if (
+      target.owns?.() === false ||
+      !sameQueueDestination(target.window, props.destination)
+    ) {
+      toast.info(
+        "The practice queue changed. Open Add More again to confirm the destination."
+      );
+      return;
     }
+    props.onAddTunes?.(count, target.window);
   };
 
   const handleAddTunesCancel = () => {
-    setShowAddTunesDialog(false);
+    setAddTarget(undefined);
   };
 
   const handleQueueDateSelect = (date: Date, exact?: string) => {
@@ -198,7 +220,12 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
   };
 
   const handlePracticeDateRefresh = async () => {
-    if (isRefreshingQueue() || !props.onPracticeDateRefresh) return;
+    if (
+      props.startUnavailableReason ||
+      isRefreshingQueue() ||
+      !props.onPracticeDateRefresh
+    )
+      return;
 
     setIsRefreshingQueue(true);
     try {
@@ -286,7 +313,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
               type="button"
               data-testid="date-rollover-refresh-button"
               onClick={handlePracticeDateRefresh}
-              disabled={isRefreshingQueue()}
+              disabled={!!props.startUnavailableReason || isRefreshingQueue()}
               title={
                 isRefreshingQueue()
                   ? "Building a new practice queue..."
@@ -530,7 +557,9 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
                   type="button"
                   data-testid="date-rollover-refresh-button"
                   onClick={handlePracticeDateRefresh}
-                  disabled={isRefreshingQueue()}
+                  disabled={
+                    !!props.startUnavailableReason || isRefreshingQueue()
+                  }
                   title={
                     isRefreshingQueue()
                       ? "Building a new practice queue..."
@@ -659,8 +688,8 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
 
       {/* Add Tunes Dialog */}
       <AddTunesDialog
-        isOpen={showAddTunesDialog()}
-        destination={props.destination}
+        isOpen={!!addTarget()}
+        destination={addTarget()?.window}
         onConfirm={handleAddTunesConfirm}
         onClose={handleAddTunesCancel}
       />
@@ -674,6 +703,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
         deviceZone={props.deviceZone}
         today={props.rolloverDate}
         onStart={handlePracticeDateRefresh}
+        startUnavailableReason={props.startUnavailableReason}
         starting={isRefreshingQueue()}
         hasMoreRecentQueues={props.hasMoreRecentQueues ?? false}
         onSelectDate={handleQueueDateSelect}
