@@ -5,6 +5,7 @@ import {
   type GoalCommitItem,
   GoalPracticePersistenceError,
 } from "@/lib/goals/commit";
+import { createQueueWindow } from "@/lib/utils/practice-day";
 import { usePracticeSubmit } from "@/routes/practice/usePracticeSubmit";
 
 const mocks = vi.hoisted(() => ({
@@ -42,7 +43,8 @@ function setup() {
       userId: () => "owner",
       getUserId: async () => "owner",
       currentRepertoireId: () => "rep",
-      queueDate: () => new Date("2026-11-18T12:00:00Z"),
+      selectedWindow: () => createQueueWindow("2026-11-18", "UTC", new Date()),
+      destination: () => undefined,
       captureQueueSelection: () => () => true,
       evaluationsCount: () => 1,
       isStaging: () => false,

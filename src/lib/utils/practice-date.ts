@@ -28,19 +28,15 @@
  */
 export function getPracticeDate(): Date {
   // Check for URL override (testing mode only in development/test)
-  if (globalThis !== undefined && globalThis.location !== undefined) {
+  if (globalThis.location?.search) {
     const params = new URLSearchParams(globalThis.location.search);
-    const testDate = params.get("practiceDate");
+    const testDate = params.get("practiceDate")?.trim();
 
     if (testDate) {
-      const parsed = new Date(testDate);
+      const parsed = new Date(
+        /^\d{4}-\d{2}-\d{2}$/.test(testDate) ? `${testDate}T12:00:00` : testDate
+      );
       if (!Number.isNaN(parsed.getTime())) {
-        // Date-only overrides are normalized to local noon to avoid timezone drift.
-        // Datetime overrides preserve the provided timestamp for time-sensitive E2E flows.
-        const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(testDate.trim());
-        if (isDateOnly) {
-          parsed.setHours(12, 0, 0, 0);
-        }
         console.log(
           `🧪 [PracticeDate] Using URL override: ${testDate} (${parsed.toISOString()})`
         );
@@ -56,35 +52,6 @@ export function getPracticeDate(): Date {
   const now = new Date();
   now.setHours(12, 0, 0, 0);
   return now;
-}
-
-/**
- * Format date as window start timestamp
- *
- * Returns ISO 8601 format without timezone/milliseconds for consistency
- * with SQLite WASM's date handling. Format: "YYYY-MM-DDTHH:MM:SS"
- *
- * NOTE: SQLite TEXT columns store dates as-is. We use ISO format (with T)
- * because SQLite WASM prefers this format and converts space-separated
- * formats to ISO internally, causing query mismatches.
- *
- * Uses UTC methods to avoid local timezone issues in tests.
- *
- * @param date - Date to format
- * @returns ISO timestamp string (e.g., "2025-11-10T00:00:00")
- *
- * @example
- * ```typescript
- * const date = new Date('2025-11-05T12:00:00Z');
- * const formatted = formatAsWindowStart(date);
- * // Returns: "2025-11-05T00:00:00"
- * ```
- */
-export function formatAsWindowStart(date: Date): string {
-  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(
-    2,
-    "0"
-  )}-${String(date.getUTCDate()).padStart(2, "0")}T00:00:00`;
 }
 
 /**

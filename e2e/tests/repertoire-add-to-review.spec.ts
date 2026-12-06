@@ -71,7 +71,9 @@ test.describe("Repertoire: Add To Review", () => {
     await ttPage.clickRepertoireAddToReview();
 
     await expect(
-      page.getByText(/Added \d+ tunes? to practice queue/)
+      page.getByText(
+        /Added \d+ tunes? to the \d{4}-\d{2}-\d{2} practice queue \([^)]+\)/
+      )
     ).toBeVisible({ timeout: 10000 });
 
     // Verify selection was cleared by checking selection count disappeared
@@ -98,7 +100,9 @@ test.describe("Repertoire: Add To Review", () => {
     await ttPage.clickRepertoireAddToReview();
 
     await expect(
-      page.getByText(/Added \d+ tunes? to practice queue/)
+      page.getByText(
+        /Added \d+ tunes? to the \d{4}-\d{2}-\d{2} practice queue \([^)]+\)/
+      )
     ).toBeVisible({ timeout: 10000 });
   });
 
@@ -113,7 +117,9 @@ test.describe("Repertoire: Add To Review", () => {
     // Wait for the durable result before selecting the same tune again.
     await ttPage.clickRepertoireAddToReview();
     await expect(
-      page.getByText("Added 1 tune to practice queue.", { exact: true })
+      page.getByText(
+        /^Added 1 tune to the \d{4}-\d{2}-\d{2} practice queue \([^)]+\)\.$/
+      )
     ).toBeVisible({ timeout: 10000 });
 
     // Select the same tune again
@@ -124,7 +130,9 @@ test.describe("Repertoire: Add To Review", () => {
     await page.waitForTimeout(500);
 
     await expect(
-      page.getByText("1 tune is already in this queue.", { exact: true })
+      page.getByText("1 tune is already in this date’s queues.", {
+        exact: true,
+      })
     ).toBeVisible({ timeout: 10000 });
   });
 });

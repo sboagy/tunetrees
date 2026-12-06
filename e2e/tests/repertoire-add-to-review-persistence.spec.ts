@@ -90,7 +90,9 @@ test.describe("Add To Review persistence", () => {
     );
     await ttPage.clickRepertoireAddToReview();
     await expect(
-      page.getByText("Added 1 tune to practice queue.", { exact: true })
+      page.getByText(
+        /^Added 1 tune to the \d{4}-\d{2}-\d{2} practice queue \([^)]+\)\.$/
+      )
     ).toBeVisible({ timeout: 10000 });
     await page.reload();
     await ttPage.navigateToTab("practice");
@@ -120,7 +122,9 @@ test.describe("Add To Review persistence", () => {
     await setOfflineForTest(context, true);
     await ttPage.clickRepertoireAddToReview();
     await expect(
-      page.getByText("Added 1 tune to practice queue.", { exact: true })
+      page.getByText(
+        /^Added 1 tune to the \d{4}-\d{2}-\d{2} practice queue \([^)]+\)\.$/
+      )
     ).toBeVisible({ timeout: 10000 });
     // The dev server must be reachable to reload its assets; sync stays blocked.
     await setOfflineForTest(context, false);
@@ -148,7 +152,9 @@ test.describe("Add To Review persistence", () => {
     );
     await ttPage.clickRepertoireAddToReview();
     await expect(
-      page.getByText("Added 1 tune to practice queue.", { exact: true })
+      page.getByText(
+        /^Added 1 tune to the \d{4}-\d{2}-\d{2} practice queue \([^)]+\)\.$/
+      )
     ).toBeVisible({ timeout: 10000 });
     const before = await queryPracticeQueue(page, testUser.repertoireId);
     await setStableDate(context, "2025-07-21T14:00:00.000Z");

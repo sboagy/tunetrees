@@ -49,3 +49,7 @@ Repository-specific architecture, tech stack details, and patterns (including sy
 - **Validate Changes:** When making code changes, run the smallest relevant checks (typecheck/lint/tests) when practical and report results.
 - **Generated-Output Validation:** If your work touches schema/codegen sources or any generated artifact, run the corresponding generator and its check command before handoff. A failing generator check is a blocker, not a warning.
 - **Keep Architecture Docs Current:** If a task changes architecture, sync boundaries, codegen outputs, runtime wiring, or repository responsibilities, read `ARCHITECTURE.md` before editing and update it in the same change unless the architecture document remains accurate without modification.
+
+# 6. Developer-user Alerts
+
+- **User Alerts:** Make audible alert sound whenever a permission request is made that requires user attention. This includes doing operations that will require 1Password authorization for injected credentials, ensuring the user is aware and can take appropriate action.

@@ -14,6 +14,7 @@ import {
   persistDb,
   type SqliteDatabase,
 } from "@/lib/db/client-sqlite";
+import { practiceTimestampSql } from "@/lib/db/practice-history-sql";
 import { createGroup } from "@/lib/db/queries/groups";
 import { getMediaAssetByReferenceId } from "@/lib/db/queries/media-assets";
 import { getPracticeList } from "@/lib/db/queries/practice";
@@ -40,7 +41,7 @@ import {
   setSyncBaselineDiagnosticsEnabled,
 } from "@/lib/diagnostics/sync-baseline";
 import { inspectGoalPlugin } from "@/lib/goals/plugin-settings";
-import { updateGoalPracticeQueue } from "@/lib/goals/queue";
+import { runGoalQueueCommand } from "@/lib/goals/queue-commands";
 import {
   readGoalSettingsCatalog,
   saveGoalSettings,
@@ -48,7 +49,13 @@ import {
 import { serializeCapabilities } from "@/lib/plugins/capabilities";
 import { GOAL_PLUGIN_SCRIPT } from "@/lib/plugins/scheduling-template";
 import { supabase } from "@/lib/supabase/client";
+import { normalizePracticeTimestamp } from "@/lib/utils/practice-history";
 import { generateId } from "@/lib/utils/uuid";
+import {
+  readPreferredQueue,
+  readQueueWindows,
+} from "../lib/services/practice-queue";
+import { getPracticeDate } from "../lib/utils/practice-date";
 import { runInOrder } from "../lib/utils/run-in-order";
 import { isTransientRemoteRead } from "./remote-read";
 
@@ -129,10 +136,18 @@ async function resolveUserId(_db: SqliteDatabase): Promise<string> {
 async function refreshPracticeQueue(repertoireId: string) {
   const db = await ensureDb();
   const userId = await resolveUserId(db);
-  const result = await updateGoalPracticeQueue(
+  const { destination } = readPreferredQueue(db, userId, repertoireId);
+  if (!destination) return { queueCount: 0 };
+  const result = await runGoalQueueCommand(
     db,
-    { userId, repertoireId, practiceDate: new Date() },
-    { kind: "refresh" }
+    {
+      userId,
+      repertoireId,
+      practiceDate: getPracticeDate(),
+      window: destination,
+    },
+    { kind: "refresh" },
+    () => true
   );
   return { queueCount: result.rows.length };
 }
@@ -206,19 +221,7 @@ async function getPracticeCount(repertoireId: string) {
   const db = await ensureDb();
   // Resolve userId
   const userRef = await resolveUserId(db);
-  const rows = db.all<{ count: number }>(sql`
-    SELECT COUNT(*) as count
-    FROM daily_practice_queue dpq
-    WHERE dpq.user_ref = ${userRef}
-      AND dpq.repertoire_ref = ${repertoireId}
-      AND dpq.active = 1
-      AND dpq.window_start_utc = (
-        SELECT MAX(window_start_utc)
-        FROM daily_practice_queue
-        WHERE user_ref = ${userRef} AND repertoire_ref = ${repertoireId} AND active = 1
-      )
-  `);
-  return rows[0]?.count ?? 0;
+  return readPreferredQueue(db, userRef, repertoireId).selected?.rowCount ?? 0;
 }
 
 async function getRepertoireTuneCount(repertoireId: string) {
@@ -569,13 +572,13 @@ async function updateScheduledDates(
 async function getPracticeQueue(repertoireId: string, windowStartUtc?: string) {
   const db = await ensureDb();
   const userRef = await resolveUserId(db);
-  const normalizedWindowStartUtc = windowStartUtc
-    ? windowStartUtc.replace(" ", "T").substring(0, 19)
-    : undefined;
-
-  let query: any;
-  if (windowStartUtc) {
-    query = sql`
+  const start =
+    windowStartUtc ??
+    readPreferredQueue(db, userRef, repertoireId).selected?.windowStartUtc;
+  const normalizedWindowStartUtc = start
+    ? normalizePracticeTimestamp(start)
+    : "";
+  const query = sql`
       SELECT id, tune_ref, bucket, order_index,
              REPLACE(SUBSTR(window_start_utc, 1, 19), 'T', ' ') AS window_start_utc,
              REPLACE(SUBSTR(window_end_utc, 1, 19), 'T', ' ') AS window_end_utc,
@@ -584,41 +587,10 @@ async function getPracticeQueue(repertoireId: string, windowStartUtc?: string) {
       FROM daily_practice_queue
       WHERE user_ref = ${userRef}
         AND repertoire_ref = ${repertoireId}
-        AND substr(replace(window_start_utc, ' ', 'T'), 1, 19) = ${normalizedWindowStartUtc}
+        AND ${sql.raw(practiceTimestampSql("daily_practice_queue.window_start_utc"))} = ${normalizedWindowStartUtc}
         AND active = 1
       ORDER BY bucket ASC, order_index ASC
     `;
-  } else {
-    // When no explicit windowStartUtc is provided, select the chronologically
-    // latest queue window. UUIDv7 insertion order is not a valid proxy because
-    // an older window can be inserted later during sync/regression scenarios.
-    query = sql`
-          SELECT id, tune_ref, bucket, order_index,
-            REPLACE(SUBSTR(window_start_utc, 1, 19), 'T', ' ') AS window_start_utc,
-            REPLACE(SUBSTR(window_end_utc, 1, 19), 'T', ' ') AS window_end_utc,
-            completed_at,
-            snapshot_coalesced_ts
-      FROM daily_practice_queue
-      WHERE user_ref = ${userRef}
-        AND repertoire_ref = ${repertoireId}
-        AND active = 1
-        AND substr(replace(window_start_utc, ' ', 'T'), 1, 19) = (
-          SELECT latest_window.normalized_window_start_utc
-          FROM (
-            SELECT REPLACE(SUBSTR(window_start_utc, 1, 19), ' ', 'T') AS normalized_window_start_utc
-            FROM daily_practice_queue
-            WHERE user_ref = ${userRef}
-              AND repertoire_ref = ${repertoireId}
-              AND active = 1
-            GROUP BY REPLACE(SUBSTR(window_start_utc, 1, 19), 'T', ' ')
-            ORDER BY REPLACE(SUBSTR(window_start_utc, 1, 19), 'T', ' ') DESC
-            LIMIT 1
-          ) latest_window
-        )
-      ORDER BY bucket ASC, order_index ASC
-    `;
-  }
-
   const rows = db.all<{
     id: string;
     tune_ref: string;
@@ -941,35 +913,22 @@ async function getSelectedGenres(): Promise<string[]> {
  * Useful in sync tests to verify which window the app resolved to.
  */
 async function getQueueInfo(repertoireId: string): Promise<{
+  queueDate: string;
   windowStartUtc: string;
   rowCount: number;
   completedCount: number;
 }> {
   const db = await ensureDb();
   const userRef = await resolveUserId(db);
-  const rows = db.all<{
-    windowStartUtc: string;
-    rowCount: number;
-    completedCount: number;
-  }>(sql`
-    SELECT
-      REPLACE(SUBSTR(window_start_utc, 1, 19), 'T', ' ') AS windowStartUtc,
-      COUNT(*)                                            AS rowCount,
-      COUNT(completed_at)                                 AS completedCount
-    FROM daily_practice_queue
-    WHERE user_ref        = ${userRef}
-      AND repertoire_ref  = ${repertoireId}
-      AND active          = 1
-    GROUP BY REPLACE(SUBSTR(window_start_utc, 1, 19), 'T', ' ')
-    ORDER BY windowStartUtc DESC
-    LIMIT 1
-  `);
-  const raw = rows[0];
-  if (!raw) return { windowStartUtc: "", rowCount: 0, completedCount: 0 };
+  const window = readQueueWindows(db, userRef, repertoireId)[0];
+  const rows = window
+    ? await getPracticeQueue(repertoireId, window.windowStartUtc)
+    : [];
   return {
-    windowStartUtc: raw.windowStartUtc ?? "",
-    rowCount: Number(raw.rowCount),
-    completedCount: Number(raw.completedCount),
+    windowStartUtc: window?.windowStartUtc.replace("T", " ").slice(0, 19) ?? "",
+    queueDate: window?.queueDate ?? "",
+    rowCount: rows.length,
+    completedCount: rows.filter((r) => r.completed_at).length,
   };
 }
 
@@ -1369,11 +1328,7 @@ declare global {
         recordId: string | number
       ) => Promise<any>;
       readMediaAssetRegions: (referenceRef: string) => Promise<string | null>;
-      getQueueInfo: (repertoireId: string) => Promise<{
-        windowStartUtc: string;
-        rowCount: number;
-        completedCount: number;
-      }>;
+      getQueueInfo: typeof getQueueInfo;
       getSelectedGenres: () => Promise<string[]>;
       getTuneIdByGenre: (genre: string) => Promise<string | null>;
       seedSetlistsScenario: (input: SeedSetlistsScenarioInput) => Promise<{

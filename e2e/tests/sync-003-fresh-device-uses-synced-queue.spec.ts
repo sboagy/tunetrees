@@ -98,7 +98,7 @@ test.describe("SYNC-003: Fresh device picks up synced queue window from Supabase
     // we will insert one manually below with yesterday's window.
     await setupForPracticeTestsParallel(page, testUser, {
       repertoireTunes: [TEST_TUNE_BANISH_ID],
-      startTab: "practice",
+      startTab: "repertoire",
       // No scheduleDaysAgo → repertoire_tune.scheduled defaults/none; queue
       // table is cleared by setupForPracticeTestsParallel. We build the custom
       // Supabase row below.
@@ -110,10 +110,7 @@ test.describe("SYNC-003: Fresh device picks up synced queue window from Supabase
     testUser,
     testUserKey,
   }) => {
-    // --- Build the "yesterday" window timestamps (UTC midnight boundaries) ---
-    // Use UTC midnight so the seeded window_start_utc matches the convention
-    // used by formatAsWindowStart() in production, avoiding a mismatch where
-    // ensureDailyQueue misidentifies the window date and creates a duplicate.
+    // Seed yesterday using the exact UTC-midnight bounds of a legacy queue.
     const yesterdayUtc = new Date(currentDate);
     yesterdayUtc.setUTCDate(yesterdayUtc.getUTCDate() - 1);
     const windowStartUtcDate = new Date(

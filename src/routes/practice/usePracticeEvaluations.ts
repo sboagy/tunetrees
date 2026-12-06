@@ -70,7 +70,7 @@ export function usePracticeEvaluations(
     const db = props.localDb(),
       userId = props.userId(),
       repertoireId = props.currentRepertoireId();
-    if (!db || !userId || !repertoireId)
+    if (!db || !userId || !repertoireId || !props.windowStart())
       return { rows: new Map(), error: "Practice data is not ready" };
     try {
       return {

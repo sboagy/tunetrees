@@ -83,6 +83,7 @@ export class TuneTreesPage {
 
   // Grids
   readonly practiceGrid: Locator;
+  readonly practiceStartQueue: Locator;
   readonly repertoireGrid: Locator;
   readonly catalogGrid: Locator;
   readonly setlistsViewGrid: Locator;
@@ -357,6 +358,7 @@ export class TuneTreesPage {
     this.aboutCloseButton = page.getByTestId("about-close-button");
 
     // Grids - using data-testid matching tablePurpose prop
+    this.practiceStartQueue = page.getByTestId("practice-start-queue");
     this.practiceGrid = page.getByTestId("tunes-grid-scheduled");
     this.repertoireGrid = page.getByTestId("tunes-grid-repertoire");
     this.catalogGrid = page.getByTestId("tunes-grid-catalog");
@@ -3655,6 +3657,20 @@ export class TuneTreesPage {
 
   async clickCatalogDelete() {
     await this.clickToolbarAction("catalog", this.catalogDeleteButton);
+  }
+
+  async openPracticeQueuePicker() {
+    const picker = this.page
+      .getByTitle("Select practice queue date")
+      .or(this.page.getByRole("button", { name: /Select Practice Queue/ }));
+    await this.clickToolbarAction("practice", picker);
+  }
+
+  async openPracticeAddMore() {
+    await this.clickToolbarAction(
+      "practice",
+      this.page.getByRole("button", { name: "Add More", exact: true })
+    );
   }
 
   async clickRepertoireAddToReview() {

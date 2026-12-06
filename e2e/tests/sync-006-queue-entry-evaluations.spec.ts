@@ -18,17 +18,17 @@ import { getSyncOutboxCount, waitForSync } from "../helpers/sync-verification";
 import { test } from "../helpers/test-fixture";
 import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
-function draftAt(page: Page, repertoireId: string, date: string) {
+function draftAt(page: Page, repertoireId: string, windowStart: string) {
   return page.evaluate(
     async (args) => {
       if (!window.__ttTestApi) throw new Error("Practice test API unavailable");
       return window.__ttTestApi.getPracticeDraft(
         args.repertoireId,
         args.tuneId,
-        `${args.date}T00:00:00`
+        args.windowStart
       );
     },
-    { repertoireId, tuneId, date }
+    { repertoireId, tuneId, windowStart }
   );
 }
 
@@ -77,7 +77,7 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       .single();
     if (error) throw error;
     // Use the saved queue window even if setup crossed UTC midnight.
-    const queueDate = current.window_start_utc.slice(0, 10);
+    const queueDate = current.queue_date.slice(0, 10);
     const queueStart = Date.parse(`${queueDate}T00:00:00Z`);
     const dateDaysAgo = (days: number) =>
       new Date(queueStart - days * 86_400_000).toISOString().slice(0, 10);
@@ -87,6 +87,7 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       ...current,
       id: earlierId,
       last_modified_at: new Date().toISOString(),
+      queue_date: earlier,
       window_start_utc: earlier,
       window_end_utc: dateDaysAgo(2),
     });
@@ -126,7 +127,9 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       await setOfflineForTest(peerContext, true);
       await rate(peer, "hard");
       await expect
-        .poll(() => draftAt(peer, repertoireId, earlier), { timeout: 15000 })
+        .poll(() => draftAt(peer, repertoireId, `${earlier}T00:00:00`), {
+          timeout: 15000,
+        })
         .toMatchObject({ queueEntryId: earlierId, evaluationId: "hard" });
       const offlineDraft = await supabase
         .from("table_transient_data")
@@ -136,7 +139,9 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       expect(offlineDraft.data).toEqual([]);
       await rate(page, "good");
       await expect
-        .poll(() => draftAt(page, repertoireId, queueDate), { timeout: 15000 })
+        .poll(() => draftAt(page, repertoireId, current.window_start_utc), {
+          timeout: 15000,
+        })
         .toMatchObject({ queueEntryId: current.id, evaluationId: "good" });
       await waitForSync(page);
       await setOfflineForTest(peerContext, false);
@@ -144,18 +149,22 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       await waitForSync(peer);
       await runTestHook(page, "__forceSyncUpForTest");
       await expect
-        .poll(() => draftAt(peer, repertoireId, queueDate), { timeout: 15000 })
+        .poll(() => draftAt(peer, repertoireId, current.window_start_utc), {
+          timeout: 15000,
+        })
         .toMatchObject({ queueEntryId: current.id, evaluationId: "good" });
       await test.step
         .skip("oosync#96: incremental pull delivers a delayed offline draft", async () => {
-          expect(await draftAt(page, repertoireId, earlier)).toMatchObject({
+          expect(
+            await draftAt(page, repertoireId, `${earlier}T00:00:00`)
+          ).toMatchObject({
             queueEntryId: earlierId,
             evaluationId: "hard",
           });
         });
       // A full download lets this test verify Submit with both drafts present.
       await runTestHook(page, "__forceSyncDownForTest");
-      const retained = await draftAt(page, repertoireId, earlier);
+      const retained = await draftAt(page, repertoireId, `${earlier}T00:00:00`);
       expect(retained).toMatchObject({
         queueEntryId: earlierId,
         evaluationId: "hard",
@@ -169,8 +178,12 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       await expect(page.getByText(/Successfully submitted/i)).toBeVisible({
         timeout: 15000,
       });
-      expect(await draftAt(page, repertoireId, queueDate)).toBeNull();
-      expect(await draftAt(page, repertoireId, earlier)).toEqual(retained);
+      expect(
+        await draftAt(page, repertoireId, current.window_start_utc)
+      ).toBeNull();
+      expect(await draftAt(page, repertoireId, `${earlier}T00:00:00`)).toEqual(
+        retained
+      );
       await waitForSync(page);
       const remote = await supabase
         .from("table_transient_data")
@@ -208,7 +221,7 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       .single();
     if (parent.error) throw parent.error;
     const localId = parent.data.id;
-    const date = parent.data.window_start_utc.slice(0, 10);
+    const date = parent.data.window_start_utc;
     await page.evaluate((userId) => {
       window.__ttTestUserId = userId;
     }, testUser.userId);
@@ -286,14 +299,23 @@ test.describe("Sydney early-morning queue reads", () => {
         scheduleBaseDate: clock,
         startTab: "practice",
       });
+      const info = await page.evaluate(
+        (rid) => window.__ttTestApi!.getQueueInfo(rid),
+        testUser.repertoireId
+      );
+      expect(info.queueDate).toBe(date);
       await rate(page, "good");
       await expect
-        .poll(() => draftAt(page, testUser.repertoireId, date), {
+        .poll(() => draftAt(page, testUser.repertoireId, info.windowStartUtc), {
           timeout: 15000,
         })
         .toMatchObject({ evaluationId: "good" });
       await waitForSync(page);
-      const before = await draftAt(page, testUser.repertoireId, date);
+      const before = await draftAt(
+        page,
+        testUser.repertoireId,
+        info.windowStartUtc
+      );
       if (!before?.practiced) throw new Error("Missing staged practice time");
       expect(Date.parse(before.practiced)).toBeLessThan(
         Date.parse(`${date}T00:00:00Z`)
@@ -303,7 +325,9 @@ test.describe("Sydney early-morning queue reads", () => {
         /Good/i,
         { timeout: 20000 }
       );
-      expect(await draftAt(page, testUser.repertoireId, date)).toEqual(before);
+      expect(
+        await draftAt(page, testUser.repertoireId, info.windowStartUtc)
+      ).toEqual(before);
     });
   }
 });

@@ -1,5 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { expectConsole } from "../../../tests/helpers/expected-console";
 import type { SqliteDatabase } from "../db/client-sqlite";
+import { createQueueWindow } from "../utils/practice-day";
+import { readEmptyWindows } from "../utils/queue-date-storage";
 import {
   GoalQueuePersistenceError,
   type GoalQueueResult,
@@ -15,11 +18,13 @@ vi.mock("./queue", async (original) => ({
 }));
 const request = {
   userId: "owner",
+  timeZone: "UTC",
   repertoireId: "rep",
   practiceDate: new Date("2026-11-18T12:00:00Z"),
 };
 const action = { kind: "add-more", count: 2 } as const;
 const receipt: GoalQueueResult = {
+  window: createQueueWindow("2026-11-18", "UTC", request.practiceDate),
   rows: [],
   addedTuneIds: ["a", "b"],
   notices: [],
@@ -28,7 +33,8 @@ const receipt: GoalQueueResult = {
 let db: SqliteDatabase;
 beforeEach(() => {
   vi.resetAllMocks();
-  db = {} as SqliteDatabase;
+  localStorage.clear();
+  db = { all: () => [] } as unknown as SqliteDatabase;
   vi.mocked(updateGoalPracticeQueue).mockResolvedValue(receipt);
   vi.mocked(persistGoalQueueResult).mockResolvedValue(receipt);
 });
@@ -45,6 +51,38 @@ it("retries the saved allocation without adding another batch", async () => {
   );
   expect(updateGoalPracticeQueue).toHaveBeenCalledTimes(1);
   expect(persistGoalQueueResult).toHaveBeenCalledWith(receipt);
+});
+
+it("inherits an inactive legacy window on first allocation and retries only its save", async () => {
+  const legacy = {
+    ...receipt.window,
+    queueTimeZone: null,
+    tzOffsetMinutesSnapshot: null,
+  };
+  const row = {
+    ...legacy,
+    generatedAt: legacy.createdAt,
+    id: "archived",
+    active: 0,
+    completedAt: null,
+  };
+  db = { all: () => [row] } as unknown as SqliteDatabase;
+  const result = { ...receipt, window: legacy };
+  vi.mocked(updateGoalPracticeQueue).mockImplementationOnce(
+    async (_db, captured) => {
+      expect(captured.window).toMatchObject(legacy);
+      row.active = 1;
+      throw new GoalQueuePersistenceError(result, new Error("disk"));
+    }
+  );
+  await expect(
+    runGoalQueueCommand(db, request, action, () => true)
+  ).rejects.toThrow("saving");
+  expect(await runGoalQueueCommand(db, request, action, () => true)).toEqual(
+    result
+  );
+  expect(updateGoalPracticeQueue).toHaveBeenCalledOnce();
+  expect(persistGoalQueueResult).toHaveBeenCalledWith(result);
 });
 
 it("retains the receipt when retrying persistence also fails", async () => {
@@ -199,9 +237,7 @@ it("remembers an empty refreshed day after save-only recovery", async () => {
     runGoalQueueCommand(db, request, { kind: "refresh" }, () => true)
   ).rejects.toThrow();
   await retryGoalQueueSave(db, request.userId, () => true);
-  expect(localStorage.getItem("TT_EMPTY_QUEUE_WINDOW:owner:rep")).toBe(
-    request.practiceDate.toISOString()
-  );
+  expect(readEmptyWindows("owner", "rep")).toEqual([empty.window]);
   expect(updateGoalPracticeQueue).toHaveBeenCalledTimes(1);
 });
 
@@ -227,4 +263,27 @@ it("does not coalesce identical additions separated by another accepted command"
   finish(receipt);
   await Promise.all([first, second, third]);
   expect(updateGoalPracticeQueue).toHaveBeenCalledTimes(3);
+});
+
+it("does not repeat a persisted queue command when only saving its preference fails", async () => {
+  expectConsole(
+    "warn",
+    "Queue preference is available for this session. Saving it will be retried when it is next read."
+  );
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new DOMException("quota", "QuotaExceededError");
+    });
+  try {
+    expect(
+      await runGoalQueueCommand(db, request, { kind: "refresh" }, () => true)
+    ).toEqual(receipt);
+  } finally {
+    write.mockRestore();
+  }
+  expect(readEmptyWindows(request.userId, request.repertoireId)).toEqual([
+    receipt.window,
+  ]);
+  expect(updateGoalPracticeQueue).toHaveBeenCalledTimes(1);
 });

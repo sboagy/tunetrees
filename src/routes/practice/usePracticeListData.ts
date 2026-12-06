@@ -9,7 +9,6 @@ import {
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
 import { filterRowsBySelectedTuneIds } from "@/lib/tune-sets/filter";
 import type { ITuneOverview } from "../../components/grids/types";
-import { formatAsWindowStart } from "../../lib/utils/practice-date";
 
 export interface PracticeListDataProps {
   localDb: Accessor<SqliteDatabase | null>;
@@ -17,7 +16,7 @@ export interface PracticeListDataProps {
   currentRepertoireId: Accessor<string | null>;
   practiceListStagedChanged: Accessor<number>;
   queueReady: Resource<true>;
-  queueDate: Accessor<Date>;
+  windowStart: Accessor<string | null>;
   showSubmitted: Accessor<boolean>;
   selectedTuneIds: Accessor<string[] | undefined>;
 }
@@ -39,7 +38,7 @@ export function usePracticeListData(
     db: props.localDb(),
     userId: props.userId(),
     repertoireId: props.currentRepertoireId(),
-    windowStartUtc: formatAsWindowStart(props.queueDate()),
+    windowStartUtc: props.windowStart(),
   }));
   const [practiceListData] = createResource(
     () => {
@@ -47,19 +46,21 @@ export function usePracticeListData(
       const resolvedUserId = props.userId();
       const repertoireId = props.currentRepertoireId();
       const version = props.practiceListStagedChanged();
-      const initialized = props.queueReady.state === "ready";
+      const initialized =
+        props.queueReady.state === "ready" ||
+        props.queueReady.state === "refreshing";
       const isQueueLoading = props.queueReady.loading;
-      const windowStartUtc = formatAsWindowStart(props.queueDate());
+      const windowStartUtc = props.windowStart();
 
       console.log(
         `[PracticePage] practiceListData deps: db=${!!db}, userId=${resolvedUserId}, repertoire=${repertoireId}, version=${version}, queueInit=${initialized}, queueLoading=${isQueueLoading}, window=${windowStartUtc}`
       );
 
-      return db &&
+      return windowStartUtc &&
+        db &&
         resolvedUserId &&
         repertoireId &&
-        initialized &&
-        !isQueueLoading
+        initialized
         ? {
             generation: generation(),
             db,

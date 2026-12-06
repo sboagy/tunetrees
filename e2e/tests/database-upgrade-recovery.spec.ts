@@ -1,5 +1,5 @@
 /** #426: isolated recovery UI and real IndexedDB; no auth or server data mutations. */
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 // Load the real components through the running Vite server in a fresh browser context.
 // Intercept only the document to avoid initializing auth/sync for this storage test.
@@ -124,4 +124,120 @@ test("blocked upgrade requires confirmation and discards only the current accoun
     otherWatermark: "other watermark",
     preference: "keep me",
   });
+});
+
+async function seedVersion30(page: Page, pending: boolean) {
+  const { default: Database } = await import("better-sqlite3");
+  const old = new Database(":memory:");
+  old.exec(
+    "CREATE TABLE sync_push_queue (id TEXT); CREATE TABLE table_transient_data (note_private TEXT)"
+  );
+  if (pending)
+    old.exec(
+      "INSERT INTO sync_push_queue VALUES ('upload'); INSERT INTO table_transient_data VALUES ('unsent draft')"
+    );
+  const snapshot = [...old.serialize()];
+  old.close();
+  await page.route("**/upgrade-check", (route) =>
+    route.fulfill({ contentType: "text/html", body: '<div id="root"></div>' })
+  );
+  await page.goto("http://localhost:5173/upgrade-check");
+  await page.evaluate(async (bytes) => {
+    const req = indexedDB.open("tunetrees-storage");
+    req.onupgradeneeded = () => req.result.createObjectStore("databases");
+    const store = await new Promise<IDBDatabase>((resolve, reject) => {
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    const tx = store.transaction("databases", "readwrite");
+    tx.objectStore("databases").put(
+      new Uint8Array(bytes),
+      "tunetrees-db-upgrading"
+    );
+    tx.objectStore("databases").put(
+      Uint8Array.of(30),
+      "tunetrees-db-version-upgrading"
+    );
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    store.close();
+  }, snapshot);
+  return snapshot;
+}
+
+test("a clean version 30 database upgrades to the schema with queue timezones", async ({
+  page,
+}) => {
+  await seedVersion30(page, false);
+  const hasZone = await page.evaluate(async () => {
+    const path = "/src/lib/db/client-sqlite.ts";
+    const { initializeDb, getSqliteInstance } = await import(path);
+    await initializeDb("upgrading");
+    const raw = await getSqliteInstance();
+    const columns = raw.exec("PRAGMA table_info(daily_practice_queue)")[0];
+    return columns.values.some(
+      (row: unknown[]) => row[1] === "queue_time_zone"
+    );
+  });
+  expect(hasZone).toBe(true);
+});
+
+test("a version 30 database with a pending draft survives the version 31 check and Retry", async ({
+  page,
+}) => {
+  const snapshot = await seedVersion30(page, true);
+  const check = () =>
+    page.evaluate(async () => {
+      const clientPath = "/src/lib/db/client-sqlite.ts";
+      const uiPath = "/src/components/auth/DatabaseUpgradeBlocked.tsx";
+      const renderPath = "/node_modules/.vite/deps/solid-js_web.js";
+      const { initializeDb } = await import(clientPath);
+      try {
+        await initializeDb("upgrading");
+        throw new Error("Unexpected successful version upgrade");
+      } catch (error) {
+        if (
+          !error ||
+          typeof error !== "object" ||
+          !("reason" in error) ||
+          error.reason !== "outbox"
+        )
+          throw error;
+        const { DatabaseUpgradeBlocked } = await import(uiPath);
+        const { render } = await import(renderPath);
+        render(
+          () =>
+            DatabaseUpgradeBlocked({ reason: "outbox", userId: "upgrading" }),
+          document.getElementById("root")
+        );
+      }
+      const req = indexedDB.open("tunetrees-storage");
+      const store = await new Promise<IDBDatabase>((resolve, reject) => {
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      const data = store
+        .transaction("databases")
+        .objectStore("databases")
+        .get("tunetrees-db-upgrading");
+      const bytes = await new Promise<number[]>((resolve, reject) => {
+        data.onsuccess = () => resolve(Array.from(data.result));
+        data.onerror = () => reject(data.error);
+      });
+      store.close();
+      return bytes;
+    });
+  expect(await check()).toEqual(snapshot);
+  await expect(
+    page.getByText("This device has changes that have not finished syncing.")
+  ).toBeVisible({ timeout: 10_000 });
+  await Promise.all([
+    page.waitForEvent("load"),
+    page
+      .getByRole("button", { name: "Retry After Preserving Local Work" })
+      .click(),
+  ]);
+  expect(await check()).toEqual(snapshot);
 });

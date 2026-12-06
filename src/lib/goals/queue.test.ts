@@ -17,6 +17,10 @@ import {
   tableTransientData,
   tune,
 } from "../db/schema";
+import {
+  readPreferredQueue,
+  sameQueueDestination,
+} from "../services/practice-queue";
 import { getBuiltInGoals } from "./builtins";
 import { canonicalJson, type DailyGoalSettings } from "./config";
 import {
@@ -25,6 +29,7 @@ import {
   persistGoalQueueResult,
   updateGoalPracticeQueue,
 } from "./queue";
+import { runGoalQueueCommand } from "./queue-commands";
 
 vi.mock("../db/client-sqlite", () => ({ persistDb: vi.fn() }));
 let raw: ReturnType<typeof createSqliteWasmDatabase>;
@@ -36,6 +41,7 @@ const request = {
   userId: "owner",
   repertoireId: "rep",
   practiceDate: new Date(stamp),
+  timeZone: "UTC",
   now: new Date(stamp),
 };
 const run = (action: GoalQueueAction = { kind: "load" }) =>
@@ -504,7 +510,7 @@ describe("queue persistence and window safeguards", () => {
     add("end", "2026-11-17T05:00:00Z");
     const result = await updateGoalPracticeQueue(db, {
       ...request,
-      localTzOffsetMinutes: -300,
+      timeZone: "America/New_York",
     });
     expect(ids(result)).toEqual(["start", "before"]);
     expect(result.rows.map((row) => row.selectionReason)).toEqual([
@@ -515,6 +521,23 @@ describe("queue persistence and window safeguards", () => {
 });
 
 describe("empty-day additions", () => {
+  it("starts the first queue from Add to Review when both destination reads are empty", async () => {
+    add("tune");
+    const target = () =>
+      readPreferredQueue(db, request.userId, request.repertoireId).destination;
+    const displayed = target();
+    const atClick = target();
+    expect(displayed).toBeUndefined();
+    expect(sameQueueDestination(displayed, atClick)).toBe(true);
+    const result = await runGoalQueueCommand(
+      db,
+      { ...request, window: atClick },
+      { kind: "manual", tuneIds: ["tune"] },
+      () => true
+    );
+    expect(result.addedTuneIds).toEqual(["tune"]);
+    expect(db.select().from(dailyPracticeQueue).all()).toHaveLength(1);
+  });
   it.each(["add-more", "manual"] as const)(
     "%s targets the requested empty day rather than yesterday",
     async (kind) => {
@@ -531,7 +554,7 @@ describe("empty-day additions", () => {
       } satisfies Record<string, GoalQueueAction>;
       const result = await run(actions[kind]);
       expect(ids(result)).toEqual(["future"]);
-      expect(result.rows[0].windowStartUtc).toBe("2026-11-16 00:00:00");
+      expect(result.rows[0].windowStartUtc).toBe("2026-11-16T00:00:00");
     }
   );
   it("rejects an explicitly selected missing old window instead of redirecting", async () => {
@@ -574,7 +597,7 @@ it("loads an existing UTC window with fractional seconds without replacing compl
   });
   const result = await updateGoalPracticeQueue(db, {
     ...request,
-    localTzOffsetMinutes: 0,
+    timeZone: "UTC",
   });
   expect(result.rows).toHaveLength(1);
   expect(result.rows[0]).toMatchObject({
@@ -603,3 +626,143 @@ it("adds to the selected historical window with fractional UTC timestamps", asyn
     "2026-11-14 00:00:00.000Z",
   ]);
 });
+
+describe("creation metadata and same-date sibling allocation", () => {
+  const paris = {
+    queueDate: "2026-11-16 00:00:00",
+    queueTimeZone: "Europe/Paris",
+    windowStartUtc: "2026-11-15T23:00:00",
+    windowEndUtc: "2026-11-16T23:00:00",
+    tzOffsetMinutesSnapshot: 60,
+    generatedAt: "2026-11-16T08:00:00Z",
+  };
+  it.each([
+    { kind: "refresh" },
+    { kind: "add-more", count: 8 },
+    { kind: "manual", tuneIds: ["active", "done", "draft", "free"] },
+  ] as const)("reserves known sibling entries for $kind", async (action) => {
+    for (const id of ["target", "active", "done", "draft", "free"]) add(id);
+    queue("target", {
+      generatedAt: "2026-11-16T09:00:00Z",
+      queueDate: "2026-11-16",
+    });
+    queue("active", paris);
+    queue("done", { ...paris, active: 0, completedAt: stamp });
+    queue("draft", { ...paris, active: 0 });
+    db.insert(tableTransientData)
+      .values({
+        queueEntryId: "q-draft",
+        userId: "owner",
+        repertoireId: "rep",
+        tuneId: "draft",
+        notePrivate: "keep",
+      })
+      .run();
+    const result = await run(action);
+    expect(result.rows.map((r) => r.tuneRef).sort()).toEqual([
+      "free",
+      "target",
+    ]);
+    expect(result.window.queueTimeZone).toBeNull();
+    expect(db.select().from(tableTransientData).get()?.notePrivate).toBe(
+      "keep"
+    );
+  });
+  it("inherits a Paris window when adding from another zone and preserves insert-only fields on reactivation", async () => {
+    for (const id of ["anchor", "revived", "new"]) add(id);
+    queue("anchor", paris);
+    queue("revived", {
+      ...paris,
+      active: 0,
+      queueDate: "2026-11-15",
+      queueTimeZone: null,
+      tzOffsetMinutesSnapshot: null,
+      generatedAt: "2026-11-16T09:00:00Z",
+    });
+    const result = await run({ kind: "manual", tuneIds: ["new", "revived"] });
+    expect(result.rows.find((r) => r.tuneRef === "new")).toMatchObject({
+      ...paris,
+      queueDate: "2026-11-16",
+    });
+    expect(result.rows.find((r) => r.tuneRef === "revived")).toMatchObject({
+      id: "q-revived",
+      active: 1,
+      queueDate: "2026-11-15",
+      queueTimeZone: null,
+      tzOffsetMinutesSnapshot: null,
+      generatedAt: "2026-11-16T09:00:00Z",
+    });
+  });
+});
+
+it("counts a Monday Boston practice in Tuesday's Paris window without changing the Boston entry", async () => {
+  const monday = "2026-01-13T00:30:00.000001Z";
+  const paris = {
+    ...request,
+    practiceDate: new Date("2026-01-13T12:00:00Z"),
+    timeZone: "Europe/Paris",
+  };
+  const due = "2026-01-13T18:00:00Z";
+  settings(recall, { minimum: 0 });
+  for (const [id, practiced] of [
+    ["boston", monday],
+    ["before", "2026-01-12T22:59:59.999999Z"],
+    ["start", "2026-01-12T23:00:00.000000Z"],
+    ["last", "2026-01-13T22:59:59.999999Z"],
+    ["end", "2026-01-13T23:00:00.000000Z"],
+  ]) {
+    add(id, due);
+    history(id, due, practiced);
+  }
+  queue("boston", {
+    queueDate: "2026-01-12",
+    queueTimeZone: "America/New_York",
+    windowStartUtc: "2026-01-12T05:00:00",
+    windowEndUtc: "2026-01-13T05:00:00",
+    completedAt: monday,
+    displayedPracticeRecordId: "event-boston",
+  });
+  const tuesday = await updateGoalPracticeQueue(db, paris);
+  expect(ids(tuesday).sort()).toEqual(["before", "end"]);
+  expect(tuesday.window.queueDate).toBe("2026-01-13");
+  expect(
+    db
+      .select()
+      .from(dailyPracticeQueue)
+      .all()
+      .find((r) => r.id === "q-boston")
+  ).toMatchObject({
+    completedAt: monday,
+    displayedPracticeRecordId: "event-boston",
+  });
+});
+
+it.each(["Pacific/Kiritimati", "Pacific/Auckland"])(
+  "keeps both transition labels when legacy midnight precedes local today in %s",
+  async (timeZone) => {
+    add("legacy");
+    add("eligible");
+    queue("legacy", { queueDate: "2026-11-16", queueTimeZone: null });
+    const next = await updateGoalPracticeQueue(db, { ...request, timeZone });
+    expect(next.window).toMatchObject({
+      queueDate: "2026-11-17",
+      queueTimeZone: timeZone,
+    });
+    const reopened = await updateGoalPracticeQueue(db, {
+      ...request,
+      timeZone,
+    });
+    expect(reopened.window.windowStartUtc).toBe(next.window.windowStartUtc);
+    expect(
+      db
+        .select()
+        .from(dailyPracticeQueue)
+        .all()
+        .find((r) => r.id === "q-legacy")
+    ).toMatchObject({
+      queueDate: "2026-11-16",
+      queueTimeZone: null,
+      windowStartUtc: "2026-11-16 00:00:00",
+    });
+  }
+);

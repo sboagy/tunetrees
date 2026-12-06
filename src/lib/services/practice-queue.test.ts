@@ -98,17 +98,17 @@ function insertQueueRow(
 describe("computeSchedulingWindows", () => {
   it("should compute correct UTC windows without timezone offset", () => {
     const sitdown = new Date("2025-10-16T14:30:00Z");
-    const windows = computeSchedulingWindows(sitdown, 7, null);
+    const windows = computeSchedulingWindows(sitdown, 7, "UTC");
 
     expect(windows.startOfDayUtc).toEqual(new Date("2025-10-16T00:00:00Z"));
     expect(windows.endOfDayUtc).toEqual(new Date("2025-10-17T00:00:00Z"));
     expect(windows.windowFloorUtc).toEqual(new Date("2025-10-09T00:00:00Z"));
-    expect(windows.tzOffsetMinutes).toBeNull();
+    expect(windows.tzOffsetMinutes).toBe(0);
   });
 
   it("should compute correct UTC windows with EDT timezone (-240 minutes)", () => {
     const sitdown = new Date("2025-10-16T14:30:00Z"); // 10:30 AM EDT
-    const windows = computeSchedulingWindows(sitdown, 7, -240);
+    const windows = computeSchedulingWindows(sitdown, 7, "America/New_York");
 
     // Midnight EDT = 4 AM UTC
     expect(windows.startOfDayUtc).toEqual(new Date("2025-10-16T04:00:00Z"));
@@ -119,17 +119,17 @@ describe("computeSchedulingWindows", () => {
 
   it("should format timestamps correctly", () => {
     const sitdown = new Date("2025-10-16T14:30:00Z");
-    const windows = computeSchedulingWindows(sitdown, 7, null);
+    const windows = computeSchedulingWindows(sitdown, 7, "UTC");
 
-    expect(windows.startTs).toBe("2025-10-16 00:00:00");
-    expect(windows.endTs).toBe("2025-10-17 00:00:00");
-    expect(windows.windowFloorTs).toBe("2025-10-09 00:00:00");
+    expect(windows.startTs).toBe("2025-10-16T00:00:00");
+    expect(windows.endTs).toBe("2025-10-17T00:00:00");
+    expect(windows.windowFloorTs).toBe("2025-10-09T00:00:00");
   });
 });
 
 describe("classifyQueueBucket", () => {
   const sitdown = new Date("2025-10-16T12:00:00Z");
-  const windows = computeSchedulingWindows(sitdown, 7, null);
+  const windows = computeSchedulingWindows(sitdown, 7, "UTC");
 
   it("should classify today's timestamp as bucket 1", () => {
     expect(classifyQueueBucket("2025-10-16 08:00:00", windows)).toBe(1);
@@ -329,7 +329,7 @@ describe("getRecentActiveQueueWindows", () => {
       5
     );
 
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       {
         queueDate: "2026-03-07",
         windowStartUtc: "2026-03-07 00:00:00",
@@ -364,7 +364,7 @@ describe("getRecentActiveQueueWindows", () => {
     ]);
   });
 
-  it("should normalize T-separator queue windows", async () => {
+  it("should preserve the stored start of a T-separator queue window", async () => {
     insertQueueRow("q1", tuneId(1), "2026-03-07T00:00:00", null);
 
     const result = await getRecentActiveQueueWindows(
@@ -374,10 +374,10 @@ describe("getRecentActiveQueueWindows", () => {
       5
     );
 
-    expect(result).toEqual([
+    expect(result).toMatchObject([
       {
         queueDate: "2026-03-07",
-        windowStartUtc: "2026-03-07 00:00:00",
+        windowStartUtc: "2026-03-07T00:00:00",
         hasIncompleteRows: true,
         rowCount: 1,
       },
@@ -427,7 +427,7 @@ describe("getRecentActiveQueueWindows", () => {
     expect(result[0]?.windowStartUtc).toBe("2026-03-07 00:00:00");
   });
 
-  it("should collapse duplicate queue dates stored in different string formats", async () => {
+  it("keeps both exact windows for a calendar label after a timestamp round-trip", async () => {
     db.run(sql`
       INSERT INTO daily_practice_queue (
         id, user_ref, repertoire_ref, tune_ref, bucket, order_index,
@@ -458,11 +458,11 @@ describe("getRecentActiveQueueWindows", () => {
       5
     );
 
-    expect(result).toHaveLength(1);
-    expect(result[0]).toMatchObject({
-      queueDate: "2026-03-07",
-      rowCount: 2,
-      hasIncompleteRows: true,
-    });
+    expect(
+      result.map((w) => [w.queueDate, w.windowStartUtc, w.rowCount])
+    ).toEqual([
+      ["2026-03-07", "2026-03-07 12:00:00", 1],
+      ["2026-03-07", "2026-03-07 00:00:00", 1],
+    ]);
   });
 });

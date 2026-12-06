@@ -42,10 +42,9 @@ import {
   reportGoalQueueNotices,
 } from "../lib/goals/queue-feedback";
 import { useStarterRepertoire } from "../lib/hooks/useStarterRepertoire";
-import {
-  formatAsWindowStart,
-  getPracticeDate,
-} from "../lib/utils/practice-date";
+import { getPracticeDate } from "../lib/utils/practice-date";
+import { dayLabel, deviceTimeZone } from "../lib/utils/practice-day";
+import { normalizePracticeTimestamp } from "../lib/utils/practice-history";
 import { useFlashcardPersistence } from "./practice/useFlashcardPersistence";
 import { usePracticeEvaluations } from "./practice/usePracticeEvaluations";
 import { usePracticeListData } from "./practice/usePracticeListData";
@@ -156,17 +155,20 @@ const PracticePage: Component = () => {
   });
 
   const {
-    queueDate,
-    latestQueueDate,
-    recentQueueDates,
+    dateLabel,
+    recentWindows,
+    selection,
+    selectedWindow,
+    destination,
     hasMoreRecentQueueDates,
     isManual,
     queueReady,
+    canStart,
     setManualDate,
-    clearManualAndSetToday,
+    selectStarted,
     captureQueueSelection,
     selectLatestQueueDate,
-    refreshQueueWindowState,
+    refetchQueueWindows,
     loadMoreRecentQueueDates,
   } = usePracticeQueueDate({
     localDb,
@@ -174,6 +176,11 @@ const PracticePage: Component = () => {
     currentRepertoireId,
     initialSyncComplete,
     remoteSyncDownCompletionVersion,
+  });
+
+  const windowStart = createMemo(() => {
+    const window = selectedWindow();
+    return window ? normalizePracticeTimestamp(window.windowStartUtc) : null;
   });
 
   const {
@@ -210,7 +217,7 @@ const PracticePage: Component = () => {
     currentRepertoireId,
     practiceListStagedChanged,
     queueReady,
-    queueDate,
+    windowStart,
     showSubmitted,
     selectedTuneIds: () =>
       selectedTuneSetId()
@@ -237,7 +244,7 @@ const PracticePage: Component = () => {
     practiceListData: practiceRows,
     filteredPracticeList,
     userId,
-    windowStart: () => formatAsWindowStart(queueDate()),
+    windowStart: () => windowStart() ?? "",
     isSubmitting: submissionPending,
     settingsVersion: () =>
       `${repertoireListChanged()}:${remoteSyncDownCompletionVersion()}`,
@@ -251,20 +258,24 @@ const PracticePage: Component = () => {
     clearReviewedNotes,
     handleSubmitEvaluations,
     handleAddTunes,
-    handleQueueReset: resetQueue,
+    handleQueueReset,
   } = usePracticeSubmit({
     userId,
     localDb,
     getUserId,
     currentRepertoireId,
-    queueDate,
+    selectedWindow,
+    destination,
     captureQueueSelection,
     evaluationsCount,
     isStaging,
     hasEvaluationErrors,
     onSubmittingChange: setSubmissionPending,
     prepareClearEvaluations,
-    incrementPracticeListStagedChanged,
+    incrementPracticeListStagedChanged: () => {
+      incrementPracticeListStagedChanged();
+      return refetchQueueWindows();
+    },
     syncPracticeScope,
   });
 
@@ -291,28 +302,21 @@ const PracticePage: Component = () => {
     }
   };
 
-  const handleQueueDateChange = async (date: Date, isPreview: boolean) => {
-    console.log(
-      `Queue date changed to: ${date.toISOString()}, preview: ${isPreview}`
-    );
-
+  const handleQueueDateChange = async (date: Date, exact?: string) => {
     try {
-      await setManualDate(date);
+      await setManualDate(date, exact);
+      incrementPracticeListStagedChanged();
+      toast.info(
+        selectedWindow()
+          ? `Opened practice queue for ${date.toLocaleDateString()}`
+          : "No practice queue for this date."
+      );
     } catch (error) {
-      console.error("[PracticePage] Failed to open selected queue", error);
-      toast.error("Could not open the selected queue. Try again.");
-      return;
-    }
-    if (queueReady.error) return;
-    incrementPracticeListStagedChanged();
-
-    const dateStr = queueDate().toLocaleDateString();
-    if (isPreview) {
-      toast.info(`Previewing queue for ${dateStr} (changes won't be saved)`, {
-        duration: 4000,
-      });
-    } else {
-      toast.success(`Switched to queue for ${dateStr}`);
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not open the selected queue."
+      );
     }
   };
 
@@ -332,14 +336,22 @@ const PracticePage: Component = () => {
     }
   };
 
+  const startUnavailableReason = () => {
+    if (canStart()) return undefined;
+    if (queueReady.error)
+      return "Open Most Recent Queue to retry loading your saved queues.";
+    return "Waiting for your saved queues to load.";
+  };
   const handlePracticeDateRefresh = async () => {
+    if (!canStart()) return;
     const isCurrentSelection = captureQueueSelection();
+    const timeZone = deviceTimeZone();
     const practiceDate = getPracticeDate();
     const db = localDb();
     const repertoireId = currentRepertoireId();
     const userIdValue = await getUserId();
 
-    if (!isCurrentSelection()) return;
+    if (!isCurrentSelection() || !canStart()) return;
 
     if (!db || !repertoireId || !userIdValue) {
       console.warn(
@@ -353,31 +365,32 @@ const PracticePage: Component = () => {
       return;
     }
 
-    let refreshedEmpty = false;
     try {
       const result = await runGoalQueueCommand(
         db,
-        { userId: userIdValue, repertoireId, practiceDate },
-        { kind: "refresh" },
-        isCurrentSelection
+        { userId: userIdValue, repertoireId, practiceDate, timeZone },
+        { kind: "load" },
+        () => canStart() && isCurrentSelection()
       );
       if (!isCurrentSelection()) return;
-      refreshedEmpty = result.rows.length === 0;
+      selectStarted(result.window);
       reportGoalQueueNotices(result);
-      await refreshQueueWindowState();
+      incrementPracticeListStagedChanged();
     } catch (error) {
       offerGoalQueueSaveRecovery(
         db,
         userIdValue,
         () => localDb() === db && userId() === userIdValue,
-        async (saved) => {
-          if (!isCurrentSelection() || !saved?.refreshDate) return;
-          clearManualAndSetToday(
-            saved.refreshDate,
-            saved.result.rows.length === 0
-          );
+        (saved) => {
+          if (
+            !isCurrentSelection() ||
+            saved?.kind !== "load" ||
+            saved.repertoireId !== repertoireId ||
+            saved.result.window.queueDate !== dayLabel(practiceDate, timeZone)
+          )
+            return;
+          selectStarted(saved.result.window);
           incrementPracticeListStagedChanged();
-          await refreshQueueWindowState();
         }
       );
       console.warn(
@@ -392,28 +405,13 @@ const PracticePage: Component = () => {
         );
       return;
     }
-
-    // A newer calendar/Latest selection owns the view even if this refresh saved.
-    if (!isCurrentSelection()) return;
-    // Generation awaits IndexedDB persistence. Keep the rollover button visible
-    // and busy until that completes so hiding it means a reload is safe.
-    clearManualAndSetToday(practiceDate, refreshedEmpty);
-    console.log(
-      `[PracticePage] Refreshing queue for ${practiceDate.toLocaleDateString()}`
-    );
-    incrementPracticeListStagedChanged();
   };
 
-  const handleQueueReset = async () => {
-    await resetQueue();
-    await refreshQueueWindowState();
-  };
-
-  const { rolloverStatus } = useRolloverStateMachine({
-    queueDate,
+  const { rolloverStatus, deviceZone } = useRolloverStateMachine({
+    dateLabel,
     isManual,
     queueReady,
-    onClearManual: clearManualAndSetToday,
+    hasWindow: () => !!selectedWindow(),
   });
 
   const handleTuneSelect = (tune: ITuneOverview) => {
@@ -428,9 +426,13 @@ const PracticePage: Component = () => {
         isStaging={isStaging() || submissionPending()}
         onSubmitEvaluations={handleSubmitEvaluations}
         onAddTunes={handleAddTunes}
-        queueDate={queueDate()}
-        latestQueueDate={latestQueueDate()}
-        recentQueueDates={recentQueueDates()}
+        captureQueueSelection={captureQueueSelection}
+        startUnavailableReason={startUnavailableReason()}
+        queueDate={new Date(`${dateLabel()}T12:00:00`)}
+        recentWindows={recentWindows()}
+        selectedWindow={selectedWindow()}
+        destination={destination()}
+        deviceZone={deviceZone()}
         hasMoreRecentQueues={hasMoreRecentQueueDates()}
         onQueueDateChange={handleQueueDateChange}
         onSelectLatestQueue={openLatestQueue}
@@ -488,6 +490,22 @@ const PracticePage: Component = () => {
                   data-testid="practice-recover-latest-queue"
                 >
                   Most Recent Queue
+                </Button>
+              </div>
+            </Match>
+            <Match when={queueReady.state === "ready" && !selectedWindow()}>
+              <div class="space-y-3 p-4">
+                <p>
+                  {selection().kind === "preview"
+                    ? "No practice queue for this date. Start today’s queue to add tunes."
+                    : "Start a practice queue for today."}
+                </p>
+                <Button
+                  disabled={!canStart()}
+                  onClick={handlePracticeDateRefresh}
+                  data-testid="practice-start-queue"
+                >
+                  New Practice Queue
                 </Button>
               </div>
             </Match>
