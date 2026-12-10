@@ -145,7 +145,7 @@
     "@tanstack/solid-table": "^9.3.1",
     "@tanstack/solid-virtual": "^3.13.53",
     "abcjs": "^6.7.3",
-    "chart.js": "^4.6.1",
+    "chart.js": "^4.6.3",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.2",
