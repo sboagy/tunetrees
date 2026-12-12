@@ -109,5 +109,6 @@
     "sonarlint.connectedMode.project": {
         "connectionId": "sboagy",
         "projectKey": "sboagy_tunetrees"
-    }
+    },
+    "chat.restoreLastPanelSession": true
 }

@@ -188,7 +188,7 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       open(found, false);
     }
   }
-  async function selectLatestQueueDate() {
+  async function selectLatestQueueDate(reviewedStart?: string) {
     const owns = beginNavigation();
     if (queueReady.error) {
       await refetch();
@@ -198,7 +198,12 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       refreshQueueWindowState();
     }
     if (!inScope()) return;
-    const latest = windows()[0];
+    // A visible picker row names an exact window, even if sync has just added a newer one.
+    const latest = reviewedStart
+      ? windows().find((w) => utc(w.windowStartUtc) === utc(reviewedStart))
+      : windows()[0];
+    if (reviewedStart && !latest)
+      throw new Error("This practice queue is no longer available.");
     if (latest) open(latest, false);
     else {
       setSelection({ kind: "none" });
@@ -218,6 +223,7 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     dateLabel: label,
     destination: () =>
       selectedWindow() ? defaultQueueForDate(windows(), label()) : undefined,
+    windowForDate: (date: string) => defaultQueueForDate(windows(), date),
     recentWindows: visibleWindows,
     hasMoreRecentQueueDates: () => windows().length > visibleWindows().length,
     loadMoreRecentQueueDates: async () => {

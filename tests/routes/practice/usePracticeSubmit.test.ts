@@ -133,3 +133,21 @@ it("refreshes visible previews when restaging fails after partial progress", asy
   expect(state.clear).not.toHaveBeenCalled();
   expect(state.submitError()).toBe("Plugin unavailable");
 });
+
+it.each([
+  ["recall", true],
+  ["custom", false],
+])(
+  "only explains a successfully committed Recall Again (%s)",
+  async (goal, expected) => {
+    const state = setup();
+    mocks.capture.mockReturnValue([
+      { ...receipt, draft: { ...receipt.draft, goal, evaluationId: "again" } },
+    ]);
+    mocks.commit.mockRejectedValueOnce(new Error("Save failed"));
+    await state.handleSubmitEvaluations();
+    expect(state.againNotice()).toBe("");
+    await state.handleSubmitEvaluations();
+    expect(Boolean(state.againNotice())).toBe(expected);
+  }
+);

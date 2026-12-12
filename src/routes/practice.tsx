@@ -36,22 +36,33 @@ import { getUserRepertoires } from "../lib/db/queries/repertoires";
 import { getTuneIdsForTuneSet } from "../lib/db/queries/tune-sets";
 import { updateRepertoireTuneFields } from "../lib/db/queries/tune-user-data";
 import type { RepertoireWithSummary } from "../lib/db/types";
-import { runGoalQueueCommand } from "../lib/goals/queue-commands";
 import {
-  offerGoalQueueSaveRecovery,
-  reportGoalQueueNotices,
-} from "../lib/goals/queue-feedback";
+  hasPendingGoalQueueSave,
+  retryGoalQueueSave,
+  runGoalQueueCommand,
+} from "../lib/goals/queue-commands";
+import { reportGoalQueueNotices } from "../lib/goals/queue-feedback";
 import { useStarterRepertoire } from "../lib/hooks/useStarterRepertoire";
+import {
+  defaultQueueForDate,
+  readQueueWindows,
+  readUnfinishedPractice,
+  sameQueueDestination,
+} from "../lib/services/practice-queue";
 import { getPracticeDate } from "../lib/utils/practice-date";
-import { dayLabel, deviceTimeZone } from "../lib/utils/practice-day";
+import {
+  createQueueWindow,
+  dayLabel,
+  deviceTimeZone,
+} from "../lib/utils/practice-day";
 import { normalizePracticeTimestamp } from "../lib/utils/practice-history";
 import { useFlashcardPersistence } from "./practice/useFlashcardPersistence";
+import { usePracticeClock } from "./practice/usePracticeClock";
 import { usePracticeEvaluations } from "./practice/usePracticeEvaluations";
 import { usePracticeListData } from "./practice/usePracticeListData";
 import { usePracticePageGate } from "./practice/usePracticePageGate";
 import { usePracticeQueueDate } from "./practice/usePracticeQueueDate";
 import { usePracticeSubmit } from "./practice/usePracticeSubmit";
-import { useRolloverStateMachine } from "./practice/useRolloverStateMachine";
 
 const PracticePage: Component = () => {
   const PRACTICE_GATE_DIAGNOSTICS =
@@ -155,13 +166,12 @@ const PracticePage: Component = () => {
   });
 
   const {
-    dateLabel,
     recentWindows,
     selection,
     selectedWindow,
     destination,
     hasMoreRecentQueueDates,
-    isManual,
+    windowForDate,
     queueReady,
     canStart,
     setManualDate,
@@ -254,6 +264,7 @@ const PracticePage: Component = () => {
 
   const {
     submitError,
+    againNotice,
     recovery,
     clearReviewedNotes,
     handleSubmitEvaluations,
@@ -303,32 +314,25 @@ const PracticePage: Component = () => {
   };
 
   const handleQueueDateChange = async (date: Date, exact?: string) => {
-    try {
-      await setManualDate(date, exact);
-      incrementPracticeListStagedChanged();
-      toast.info(
-        selectedWindow()
-          ? `Opened practice queue for ${date.toLocaleDateString()}`
-          : "No practice queue for this date."
-      );
-    } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not open the selected queue."
-      );
-    }
+    await setManualDate(date, exact);
+    incrementPracticeListStagedChanged();
+    toast.info(
+      selectedWindow()
+        ? `Opened practice queue for ${date.toLocaleDateString()}`
+        : "No practice queue for this date."
+    );
   };
 
   const [openingLatest, setOpeningLatest] = createSignal(false);
-  const openLatestQueue = async () => {
+  const openLatestQueue = async (reviewedStart?: string) => {
     if (openingLatest()) return;
     setOpeningLatest(true);
     try {
-      await selectLatestQueueDate();
+      await selectLatestQueueDate(reviewedStart);
       // The latest date can already be selected when its list read failed.
       incrementPracticeListStagedChanged();
     } catch (error) {
+      if (reviewedStart) throw error;
       console.error("[PracticePage] Failed to open most recent queue", error);
       toast.error("Could not open the most recent queue. Try again.");
     } finally {
@@ -336,83 +340,128 @@ const PracticePage: Component = () => {
     }
   };
 
+  const { wallClockDate, deviceZone, checkClock } = usePracticeClock();
+  const todayWindow = () =>
+    windowForDate(dayLabel(wallClockDate(), deviceZone()));
   const startUnavailableReason = () => {
+    if (submissionPending() || isStaging())
+      return "Finishing your practice changes…";
+    if (hasEvaluationErrors())
+      return "Retry the failed rating before changing queues.";
     if (canStart()) return undefined;
-    if (queueReady.error)
-      return "Open Most Recent Queue to retry loading your saved queues.";
-    return "Waiting for your saved queues to load.";
+    return queueReady.error
+      ? "Open Most Recent Queue to retry loading your saved queues."
+      : "Waiting for your saved queues to load.";
   };
-  const handlePracticeDateRefresh = async () => {
-    if (!canStart()) return;
-    const isCurrentSelection = captureQueueSelection();
-    const timeZone = deviceTimeZone();
-    const practiceDate = getPracticeDate();
-    const db = localDb();
-    const repertoireId = currentRepertoireId();
-    const userIdValue = await getUserId();
 
-    if (!isCurrentSelection() || !canStart()) return;
+  let onRecoveredStart:
+    | ((saved: Awaited<ReturnType<typeof retryGoalQueueSave>>) => void)
+    | undefined;
 
-    if (!db || !repertoireId || !userIdValue) {
-      console.warn(
-        "[PracticePage] Skipping refresh: missing db/repertoire/userId",
-        {
-          hasDb: !!db,
-          repertoireId,
-          userIdValue,
-        }
-      );
-      return;
-    }
-
-    try {
-      const result = await runGoalQueueCommand(
-        db,
-        { userId: userIdValue, repertoireId, practiceDate, timeZone },
-        { kind: "load" },
-        () => canStart() && isCurrentSelection()
-      );
-      if (!isCurrentSelection()) return;
-      selectStarted(result.window);
-      reportGoalQueueNotices(result);
+  function getSaveRecovery() {
+    const db = localDb(),
+      owner = userId();
+    if (!db || !owner || !hasPendingGoalQueueSave(db, owner)) return;
+    const current = () => localDb() === db && userId() === owner;
+    return async () => {
+      const saved = await retryGoalQueueSave(db, owner, current);
+      if (!current()) return;
+      onRecoveredStart?.(saved);
+      onRecoveredStart = undefined;
       incrementPracticeListStagedChanged();
-    } catch (error) {
-      offerGoalQueueSaveRecovery(
-        db,
-        userIdValue,
-        () => localDb() === db && userId() === userIdValue,
-        (saved) => {
-          if (
-            !isCurrentSelection() ||
-            saved?.kind !== "load" ||
-            saved.repertoireId !== repertoireId ||
-            saved.result.window.queueDate !== dayLabel(practiceDate, timeZone)
-          )
-            return;
-          selectStarted(saved.result.window);
-          incrementPracticeListStagedChanged();
-        }
-      );
-      console.warn(
-        "[PracticePage] Failed to regenerate queue during refresh:",
-        error
-      );
-      if (isCurrentSelection())
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : "Could not refresh the practice queue. Please try again."
-        );
-      return;
-    }
-  };
+      await refetchQueueWindows();
+    };
+  }
 
-  const { rolloverStatus, deviceZone } = useRolloverStateMachine({
-    dateLabel,
-    isManual,
-    queueReady,
-    hasWindow: () => !!selectedWindow(),
-  });
+  function refreshAfterStartError() {
+    checkClock();
+    // Keep the original Start error visible while refreshing the picker.
+    Promise.resolve(refetchQueueWindows()).catch((error: unknown) => {
+      console.error("[PracticePage] Failed to refresh saved queues", error);
+    });
+  }
+
+  function prepareStart() {
+    const owns = captureQueueSelection();
+    const db = localDb(),
+      owner = userId(),
+      repertoire = currentRepertoireId();
+    if (!db || !owner || !repertoire || startUnavailableReason())
+      throw new Error("Practice data is not ready.");
+    const date = wallClockDate(),
+      zone = deviceZone(),
+      label = dayLabel(date, zone);
+    const source = selectedWindow(),
+      target = todayWindow();
+    const expectedStart = normalizePracticeTimestamp(
+      (target ?? createQueueWindow(label, zone, date)).windowStartUtc
+    );
+    const readWork = () =>
+      source
+        ? readUnfinishedPractice(db, owner, repertoire, source.windowStartUtc)
+        : { unrated: 0, ratings: 0 };
+    const work = readWork();
+    const matchesReview = () => {
+      if (
+        !owns() ||
+        startUnavailableReason() ||
+        deviceTimeZone() !== zone ||
+        dayLabel(getPracticeDate(), zone) !== label
+      )
+        return false;
+      const windows = readQueueWindows(db, owner, repertoire);
+      if (!sameQueueDestination(defaultQueueForDate(windows, label), target))
+        return false;
+      if (source && !windows.some((w) => sameQueueDestination(w, source)))
+        return false;
+      const now = readWork();
+      return now.ratings === work.ratings && now.unrated === work.unrated;
+    };
+    const changed = () => {
+      refreshAfterStartError();
+      return new Error(
+        "The queue changed. Review today’s destination and try again."
+      );
+    };
+    if (!matchesReview()) throw changed();
+    return {
+      ...work,
+      proceed: async () => {
+        if (!matchesReview()) throw changed();
+        if (target && sameQueueDestination(source ?? undefined, target)) return;
+        try {
+          const result = await runGoalQueueCommand(
+            db,
+            {
+              userId: owner,
+              repertoireId: repertoire,
+              practiceDate: date,
+              timeZone: zone,
+            },
+            { kind: "load" },
+            matchesReview
+          );
+          if (!owns()) throw changed();
+          selectStarted(result.window);
+          reportGoalQueueNotices(result);
+          incrementPracticeListStagedChanged();
+        } catch (error) {
+          onRecoveredStart = (saved) => {
+            if (
+              owns() &&
+              saved?.kind === "load" &&
+              saved.repertoireId === repertoire &&
+              normalizePracticeTimestamp(saved.result.window.windowStartUtc) ===
+                expectedStart
+            )
+              selectStarted(saved.result.window);
+          };
+          refreshAfterStartError();
+          throw error;
+        }
+      },
+    };
+  }
 
   const handleTuneSelect = (tune: ITuneOverview) => {
     const fullPath = location.pathname + location.search;
@@ -428,7 +477,7 @@ const PracticePage: Component = () => {
         onAddTunes={handleAddTunes}
         captureQueueSelection={captureQueueSelection}
         startUnavailableReason={startUnavailableReason()}
-        queueDate={new Date(`${dateLabel()}T12:00:00`)}
+        todayWindow={todayWindow()}
         recentWindows={recentWindows()}
         selectedWindow={selectedWindow()}
         destination={destination()}
@@ -447,11 +496,19 @@ const PracticePage: Component = () => {
         onSelectedTuneSetChange={setSelectedTuneSetId}
         flashcardFieldVisibility={flashcardFieldVisibility()}
         onFlashcardFieldVisibilityChange={setFlashcardFieldVisibility}
-        rolloverPending={rolloverStatus().showBanner}
-        rolloverDate={rolloverStatus().wallClockDate}
-        onPracticeDateRefresh={handlePracticeDateRefresh}
+        today={wallClockDate()}
+        getSaveRecovery={getSaveRecovery}
+        prepareStart={prepareStart}
       />
 
+      <Show when={againNotice()}>
+        <output class="border-b border-border px-4 py-2 text-sm">
+          {againNotice()}{" "}
+          {showSubmitted()
+            ? "To repeat a tune you rated Again, choose Practice Again on its row."
+            : "To repeat a tune you rated Again, turn on Show Submitted and choose Practice Again on its row."}
+        </output>
+      </Show>
       <Show when={submitError()}>
         <div
           role="alert"
@@ -486,7 +543,7 @@ const PracticePage: Component = () => {
                 <Button
                   variant="outline"
                   disabled={openingLatest()}
-                  onClick={openLatestQueue}
+                  onClick={() => void openLatestQueue()}
                   data-testid="practice-recover-latest-queue"
                 >
                   Most Recent Queue
@@ -494,20 +551,12 @@ const PracticePage: Component = () => {
               </div>
             </Match>
             <Match when={queueReady.state === "ready" && !selectedWindow()}>
-              <div class="space-y-3 p-4">
-                <p>
-                  {selection().kind === "preview"
-                    ? "No practice queue for this date. Start today’s queue to add tunes."
-                    : "Start a practice queue for today."}
-                </p>
-                <Button
-                  disabled={!canStart()}
-                  onClick={handlePracticeDateRefresh}
-                  data-testid="practice-start-queue"
-                >
-                  New Practice Queue
-                </Button>
-              </div>
+              <p class="p-4 text-sm" data-testid="practice-no-queue">
+                {selection().kind === "preview"
+                  ? "No practice queue for this date."
+                  : "No practice queues yet."}{" "}
+                Choose Select Practice Queue to open or start a queue.
+              </p>
             </Match>
             <Match when={flashcardMode()}>
               <FlashcardView

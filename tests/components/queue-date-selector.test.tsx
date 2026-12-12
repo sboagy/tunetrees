@@ -1,8 +1,18 @@
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
 import { createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { QueueDateSelector } from "@/components/practice/QueueDateSelector";
+import {
+  QueueDateSelector,
+  type QueueDateSelectorProps,
+} from "@/components/practice/QueueDateSelector";
+import { createQueueWindow } from "@/lib/utils/practice-day";
 
 // Kobalte restores scroll position when releasing its modal scroll lock.
 beforeEach(() => vi.spyOn(window, "scrollTo").mockImplementation(() => {}));
@@ -11,7 +21,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function setup() {
+function setup(props: Partial<QueueDateSelectorProps> = {}) {
   render(() => {
     const [open, setOpen] = createSignal(false);
     return (
@@ -22,11 +32,11 @@ function setup() {
         <QueueDateSelector
           isOpen={open()}
           recentWindows={[]}
-          onStart={async () => {}}
           hasMoreRecentQueues={false}
           onSelectDate={() => {}}
           onReset={() => {}}
           onClose={() => setOpen(false)}
+          {...props}
         />
       </>
     );
@@ -65,4 +75,125 @@ it("dismisses from the backdrop and restores focus", async () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
+});
+
+const saved = (zone: string) => ({
+  ...createQueueWindow("2026-11-16", zone, new Date("2026-11-16T12:00:00Z")),
+  rowCount: 3,
+  hasIncompleteRows: true,
+  conflictingMetadata: false,
+});
+
+it("lets the musician cancel leaving an older same-date queue and confirms only the reviewed action", async () => {
+  const user = userEvent.setup(),
+    older = saved("Europe/Paris"),
+    newer = saved("America/New_York");
+  const proceed = vi.fn(async () => {});
+  const prepare = vi.fn(() => ({ ratings: 1, unrated: 2, proceed }));
+  setup({
+    selectedWindow: older,
+    todayWindow: newer,
+    recentWindows: [newer, older],
+    prepareStart: prepare,
+  });
+  await user.click(screen.getByRole("button", { name: "Choose queue" }));
+  expect(prepare).not.toHaveBeenCalled();
+  const open = screen.getByRole("button", { name: "Open Today’s Queue" });
+  await user.click(open);
+  const modal = screen.getByRole("alertdialog");
+  expect(modal.textContent).toContain("2 tunes are still to practice");
+  expect(modal.textContent).toContain("1 rating is waiting for Submit");
+  expect(modal.textContent).toContain("Europe/Paris");
+  expect(modal.textContent).toContain("America/New_York");
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Cancel" })
+    )
+  );
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.activeElement).toBe(open));
+  expect(proceed).not.toHaveBeenCalled();
+  await user.click(open);
+  await user.click(
+    within(screen.getByRole("alertdialog")).getByRole("button", {
+      name: "Open Today’s Queue",
+    })
+  );
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(proceed).toHaveBeenCalledOnce();
+});
+
+it("keeps the exact current queue quiet even when it contains unfinished work", async () => {
+  const current = saved("Europe/Paris"),
+    prepareStart = vi.fn();
+  setup({
+    selectedWindow: current,
+    todayWindow: current,
+    recentWindows: [current],
+    prepareStart,
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Choose queue" }));
+  expect(screen.getByText("Today’s Queue Is Open")).toBeTruthy();
+  expect(screen.queryByTestId("practice-start-queue")).toBeNull();
+  expect(prepareStart).not.toHaveBeenCalled();
+});
+
+it("retries a failed save inside the picker without allocating a second queue", async () => {
+  const user = userEvent.setup();
+  let pending = false;
+  const proceed = vi.fn(async () => {
+    pending = true;
+    throw new Error("Disk full");
+  });
+  const save = vi.fn(async () => {
+    pending = false;
+  });
+  setup({
+    getSaveRecovery: () => (pending ? save : undefined),
+    prepareStart: () => ({
+      unrated: 0,
+      ratings: 0,
+      proceed,
+    }),
+  });
+  await user.click(screen.getByRole("button", { name: "Choose queue" }));
+  await user.click(screen.getByRole("button", { name: "Start Today’s Queue" }));
+  expect(screen.getByRole("alert").textContent).toBe("Disk full");
+  await user.click(
+    within(screen.getByRole("dialog")).getByRole("button", {
+      name: "Retry Saving",
+    })
+  );
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(proceed).toHaveBeenCalledOnce();
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it("refreshes the default queue and leaves the picker open on the older selection", async () => {
+  const user = userEvent.setup();
+  const older = saved("Europe/Paris");
+  const target = saved("America/New_York");
+  const onReset = vi.fn();
+  setup({
+    selectedWindow: older,
+    destination: target,
+    recentWindows: [target, older],
+    onReset,
+  });
+  await user.click(screen.getByRole("button", { name: "Choose queue" }));
+  const refresh = screen.getByRole("button", { name: "Refresh Queue" });
+  await user.click(refresh);
+  const prompt = screen.getByRole("alertdialog");
+  expect(prompt.textContent).toContain("America/New_York");
+  await user.click(
+    within(prompt).getByRole("button", { name: "Refresh Queue" })
+  );
+  expect(onReset).toHaveBeenCalledOnce();
+  const picker = await screen.findByRole("dialog", {
+    name: "Select Practice Queue",
+  });
+  expect(
+    within(picker).getByRole("button", { current: true }).textContent
+  ).toContain("Europe/Paris");
+  await vi.waitFor(() => expect(document.activeElement).toBe(refresh));
 });

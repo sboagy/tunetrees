@@ -92,7 +92,7 @@ test.describe("SCHEDULING-001: Basic FSRS Progression", () => {
   }) => {
     // Ensure practice view is ready (single overdue tune seeded)
     await ttPage.navigateToTab("practice");
-    await ttPage.refreshDateRolloverIfVisible();
+    await ttPage.openTodaysQueue();
     await expect(ttPage.practiceColumnsButton).toBeVisible({ timeout: 20000 });
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 20000 });
 
@@ -147,7 +147,7 @@ test.describe("SCHEDULING-001: Basic FSRS Progression", () => {
         await runTestHook(page, "__forceSyncDownForTest");
         await page.waitForLoadState("networkidle", { timeout: 15000 });
         await ttPage.navigateToTab("practice");
-        await ttPage.refreshDateRolloverIfVisible();
+        await ttPage.openTodaysQueue();
         await waitForPracticeViewSettled(page, ttPage, {
           expectRows: true,
           timeoutMs: 20000,
@@ -227,7 +227,7 @@ test.describe("SCHEDULING-001: Basic FSRS Progression", () => {
         await page.waitForLoadState("networkidle", { timeout: 15000 });
 
         await ttPage.navigateToTab("practice");
-        await ttPage.refreshDateRolloverIfVisible();
+        await ttPage.openTodaysQueue();
         await waitForDueTuneAfterReload();
 
         // DEBUG: Log practice record and queue state after time advance

@@ -5,13 +5,14 @@
  * - Most recent queue
  * - Recent queue history
  * - Custom Date picker
- * - Reset today's queue
+ * - Start or open today's queue
+ * - Refresh the selected date's default queue
  *
  * @module components/practice/QueueDateSelector
  */
 
 import { Dialog } from "@kobalte/core/dialog";
-import { Grip, X } from "lucide-solid";
+import { Grip, RefreshCw, X } from "lucide-solid";
 import {
   type Component,
   createEffect,
@@ -24,23 +25,61 @@ import {
 import {
   type ActiveQueueWindowSummary,
   defaultQueueForDate,
+  sameQueueDestination,
 } from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
 import { normalizePracticeTimestamp } from "../../lib/utils/practice-history";
+
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Button } from "../ui/button";
+
+interface StartReview {
+  unrated: number;
+  ratings: number;
+  proceed: () => Promise<void>;
+}
+
+function creationTime(window: ActiveQueueWindowSummary) {
+  return new Date(normalizePracticeTimestamp(window.createdAt)).toLocaleString(
+    undefined,
+    {
+      timeZone: window.queueTimeZone ?? "UTC",
+      timeZoneName: "short",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }
+  );
+}
+function queueDescription(window: ActiveQueueWindowSummary) {
+  const date = new Date(`${window.queueDate}T12:00:00`).toLocaleDateString(
+    undefined,
+    { dateStyle: "medium" }
+  );
+  return `${date} · ${window.queueTimeZone ?? "creation timezone unknown"} · created ${creationTime(window)}`;
+}
 
 export interface QueueDateSelectorProps {
   isOpen: boolean;
   recentWindows: ActiveQueueWindowSummary[];
   selectedWindow?: ActiveQueueWindowSummary | null;
   destination?: ActiveQueueWindowSummary;
+  captureQueueSelection?: () => () => boolean;
   today?: Date;
   deviceZone?: string;
-  onStart: () => Promise<void>;
-  starting?: boolean;
+  todayWindow?: ActiveQueueWindowSummary;
+  getSaveRecovery?: () => (() => Promise<void>) | undefined;
+  prepareStart?: () => StartReview;
   startUnavailableReason?: string;
   hasMoreRecentQueues: boolean;
-  onSelectDate: (date: Date, exact?: string) => void;
-  onSelectLatestQueue?: () => void | Promise<void>;
+  onSelectDate: (date: Date, exact?: string) => void | Promise<void>;
+  onSelectLatestQueue?: (start: string) => void | Promise<void>;
   onLoadMoreRecentQueues?: () => void | Promise<void>;
   onReset: () => void | Promise<void>;
   onClose: () => void;
@@ -82,6 +121,21 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
     return groups;
   });
   const today = () => props.today ?? getPracticeDate();
+  const ambiguousCreation = (window: ActiveQueueWindowSummary) =>
+    windowsByDate()
+      .get(window.queueDate)
+      ?.some(
+        (other) =>
+          !sameQueueDestination(window, other) &&
+          window.queueTimeZone === other.queueTimeZone &&
+          creationTime(window) === creationTime(other)
+      );
+  function describeQueue(window: ActiveQueueWindowSummary) {
+    const description = queueDescription(window);
+    return ambiguousCreation(window)
+      ? `${description} · ${normalizePracticeTimestamp(window.windowStartUtc)}`
+      : description;
+  }
   const parseInputDate = (dateStr: string): Date | null => {
     if (!dateStr) return null;
     const [year, month, day] = dateStr.split("-").map(Number);
@@ -126,21 +180,113 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   const handleCustomDate = async () => {
     const date = parseInputDate(customDate());
     if (date) {
-      props.onSelectDate(date);
-      props.onClose();
+      await execute(() => props.onSelectDate(date));
     }
   };
 
-  const handleReset = async () => {
-    if (
-      confirm(
-        `Refresh the ${props.destination?.queueDate} queue (${props.destination?.queueTimeZone ?? "timezone unknown"})? Completed practice and drafts will be preserved.`
-      )
-    ) {
-      await props.onReset();
-      props.onClose();
+  const [confirmation, setConfirmation] = createSignal<{
+    keepPickerOpen?: boolean;
+    title: string;
+    message: string;
+    label: string;
+    proceed: () => Promise<void>;
+  }>();
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal("");
+  const todayOpen = () =>
+    !!props.todayWindow &&
+    sameQueueDestination(props.todayWindow, props.selectedWindow ?? undefined);
+  const startLabel = () =>
+    props.todayWindow ? "Open Today’s Queue" : "Start Today’s Queue";
+  let actionOpener: HTMLElement | undefined;
+  let keepOpenOnSaveRetry = false;
+  async function execute(
+    action: () => void | Promise<void>,
+    keepPickerOpen = false
+  ) {
+    if (busy()) return;
+    setBusy(true);
+    keepOpenOnSaveRetry = keepPickerOpen;
+    setError("");
+    try {
+      await action();
+      setConfirmation(undefined);
+      if (!keepPickerOpen) props.onClose();
+    } catch (err) {
+      setConfirmation(undefined);
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not change queues. Try again."
+      );
+    } finally {
+      setBusy(false);
     }
-  };
+  }
+  function start(opener: HTMLElement) {
+    if (
+      !props.prepareStart ||
+      busy() ||
+      props.startUnavailableReason ||
+      todayOpen()
+    )
+      return;
+    setError("");
+    try {
+      const review = props.prepareStart();
+      const source = props.selectedWindow;
+      if (!source || !(review.ratings || review.unrated)) {
+        void execute(review.proceed);
+        return;
+      }
+      const counts = [
+        review.unrated &&
+          `${review.unrated} ${review.unrated === 1 ? "tune is" : "tunes are"} still to practice.`,
+        review.ratings &&
+          `${review.ratings} ${review.ratings === 1 ? "rating is" : "ratings are"} waiting for Submit.`,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const destination = props.todayWindow
+        ? `Open the saved queue for ${describeQueue(props.todayWindow)}?`
+        : `Start a queue for ${today().toLocaleDateString(undefined, { dateStyle: "medium" })} in ${props.deviceZone}?`;
+      actionOpener = opener;
+      setConfirmation({
+        title: "Leave This Practice Queue?",
+        label: startLabel(),
+        message: `${describeQueue(source)}. ${counts} You can return to this queue to continue. ${destination}`,
+        proceed: review.proceed,
+      });
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : "Could not read this queue. Try again."
+      );
+    }
+  }
+  function requestRefresh(opener: HTMLElement) {
+    const destination = props.destination;
+    if (!destination || busy()) return;
+    actionOpener = opener;
+    const owns = props.captureQueueSelection?.();
+    setConfirmation({
+      title: "Refresh Queue?",
+      keepPickerOpen: true,
+      label: "Refresh Queue",
+      message: `Rebuild the list of tunes for ${describeQueue(destination)} using your current goals? Unplayed tunes may change. Completed practice and unsubmitted ratings are kept.`,
+      proceed: async () => {
+        if (
+          owns?.() === false ||
+          !sameQueueDestination(destination, props.destination)
+        )
+          throw new Error(
+            "The destination changed. Review the queue and try again."
+          );
+        await props.onReset();
+      },
+    });
+  }
 
   const clampOffset = (x: number, y: number) => {
     if (!dialogRef) return { x, y };
@@ -294,6 +440,8 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
 
   createEffect(() => {
     if (props.isOpen) {
+      setError("");
+      setConfirmation(undefined);
       setDragOffset({ x: 0, y: 0 });
       setDialogSize({ width: null, height: null });
       if (measureFrame !== undefined) {
@@ -326,10 +474,12 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   return (
     <Dialog
       open={props.isOpen}
-      onOpenChange={(open) => !open && props.onClose()}
+      onOpenChange={(open) =>
+        !open && !busy() && !confirmation() && props.onClose()
+      }
     >
       <Dialog.Portal>
-        <div class="fixed inset-0 flex items-center justify-center z-[100] pointer-events-none">
+        <div class="fixed inset-0 flex items-center justify-center z-40 pointer-events-none">
           <Dialog.Overlay
             class="absolute inset-0 bg-black/50 pointer-events-auto"
             data-testid="queue-date-selector-backdrop"
@@ -347,7 +497,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
               event.preventDefault();
               if (opener?.isConnected) opener.focus();
             }}
-            class="relative mx-4 flex flex-col overflow-hidden rounded-lg bg-white shadow-xl dark:bg-gray-800 pointer-events-auto"
+            class="practice-queue-dialog relative mx-4 max-sm:!h-[calc(100dvh-2rem)] max-sm:!w-[calc(100vw-2rem)] flex flex-col overflow-hidden rounded-lg bg-white shadow-xl dark:bg-gray-800 pointer-events-auto"
             style={{
               width:
                 dialogSize().width === null
@@ -373,9 +523,21 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
               </Dialog.Title>
               <button
                 type="button"
+                class="ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
+                onClick={(event) => requestRefresh(event.currentTarget)}
+                disabled={!props.destination || busy()}
+                data-testid="queue-refresh-today"
+                aria-label="Refresh Queue"
+                title="Rebuild this date’s default practice queue using your current goals"
+              >
+                <RefreshCw size={18} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={busy()}
                 onClick={props.onClose}
                 onPointerDown={(e) => e.stopPropagation()}
-                class="text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"
+                class="flex min-h-11 min-w-11 items-center justify-center text-muted-foreground hover:text-foreground"
                 aria-label="Close dialog"
               >
                 <X size={20} />
@@ -383,18 +545,23 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
             </div>
 
             {/* Content */}
-            <div class="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+            <fieldset
+              disabled={busy()}
+              class="min-w-0 min-h-0 flex-1 space-y-3 overflow-y-auto p-4"
+            >
               <Dialog.Description class="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                Open a saved queue by its practice date. New Practice Queue
-                reopens today’s saved queue in its original timezone. A new
-                queue uses your device’s timezone.
+                <Show
+                  when={props.selectedWindow}
+                  fallback="Choose a saved queue or start one for today."
+                >
+                  {(current) => <>Current queue: {describeQueue(current())}.</>}
+                </Show>
               </Dialog.Description>
-
               <Show
                 when={props.recentWindows.length > 0}
                 fallback={
                   <div class="rounded-md border border-dashed border-gray-300 px-4 py-3 text-sm text-gray-500 dark:border-gray-600 dark:text-gray-400">
-                    No recent queues available yet.
+                    No saved queues on this device.
                   </div>
                 }
               >
@@ -408,8 +575,10 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                         const date = new Date(`${window.queueDate}T12:00:00`);
                         const isLatestQueue = () => index() === 0;
                         const isSelected = () =>
-                          props.selectedWindow?.windowStartUtc ===
-                          window.windowStartUtc;
+                          sameQueueDestination(
+                            props.selectedWindow ?? undefined,
+                            window
+                          );
                         const duplicates = () =>
                           windowsByDate().get(window.queueDate) ?? [];
                         return (
@@ -420,13 +589,19 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                                 ? "queue-latest-option"
                                 : undefined
                             }
-                            onClick={() => {
-                              if (isLatestQueue() && props.onSelectLatestQueue)
-                                void props.onSelectLatestQueue();
-                              else
-                                props.onSelectDate(date, window.windowStartUtc);
-                              props.onClose();
-                            }}
+                            aria-current={isSelected() ? "true" : undefined}
+                            onClick={() =>
+                              void execute(() =>
+                                isLatestQueue() && props.onSelectLatestQueue
+                                  ? props.onSelectLatestQueue(
+                                      window.windowStartUtc
+                                    )
+                                  : props.onSelectDate(
+                                      date,
+                                      window.windowStartUtc
+                                    )
+                              )
+                            }
                             class="w-full text-left px-4 py-3 rounded-md border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-700 text-sm"
                             classList={{
                               "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-700":
@@ -441,7 +616,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                               </div>
                               <Show when={isSelected()}>
                                 <span class="text-[11px] font-semibold uppercase tracking-wide text-blue-700 dark:text-blue-300">
-                                  Selected
+                                  Current Queue
                                 </span>
                               </Show>
                             </div>
@@ -458,6 +633,10 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                                 {" "}
                                 · {window.queueTimeZone ?? "timezone unknown"}
                               </Show>
+                              <Show when={window.rowCount === 0}>
+                                {" "}
+                                · 0 tunes
+                              </Show>
                               <Show when={duplicates().length > 1}>
                                 {" "}
                                 ·{" "}
@@ -465,11 +644,16 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                                   duplicates(),
                                   window.queueDate
                                 ) === window
-                                  ? "Default · "
+                                  ? "Default for This Date · "
                                   : ""}
-                                {new Date(
-                                  normalizePracticeTimestamp(window.createdAt)
-                                ).toLocaleString()}
+                                Created {creationTime(window)}
+                                <Show when={ambiguousCreation(window)}>
+                                  {" "}
+                                  ·{" "}
+                                  {normalizePracticeTimestamp(
+                                    window.windowStartUtc
+                                  )}
+                                </Show>
                               </Show>
                             </div>
                           </button>
@@ -497,6 +681,76 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 </div>
               </Show>
 
+              <section class="space-y-2 border-t border-border pt-3">
+                <p class="text-sm">
+                  Today is{" "}
+                  {today().toLocaleDateString(undefined, { dateStyle: "full" })}{" "}
+                  ({props.deviceZone}).
+                </p>
+                <Show
+                  when={!todayOpen()}
+                  fallback={
+                    <p
+                      class="text-sm font-medium"
+                      data-testid="practice-today-open"
+                    >
+                      Today’s Queue Is Open
+                    </p>
+                  }
+                >
+                  <p class="text-sm text-muted-foreground">
+                    {props.todayWindow
+                      ? `Open the saved queue for ${describeQueue(props.todayWindow)} with its existing tunes.`
+                      : "A new queue selects tunes using their schedules and your practice goals."}
+                  </p>
+                  <Button
+                    variant="outline"
+                    class="min-h-11"
+                    data-testid="practice-start-queue"
+                    disabled={busy() || !!props.startUnavailableReason}
+                    aria-busy={busy()}
+                    onClick={(e) => start(e.currentTarget)}
+                  >
+                    {startLabel()}
+                  </Button>
+                </Show>
+                <Show when={props.startUnavailableReason}>
+                  <p class="text-sm">{props.startUnavailableReason}</p>
+                </Show>
+                <details class="text-sm">
+                  <summary class="min-h-11 cursor-pointer content-center">
+                    Looking for a Tune You Rated Again?
+                  </summary>
+                  <p>
+                    A tune rated Again may come due later. To play it now, open
+                    its original queue, turn on Show Submitted and choose
+                    Practice Again on the tune.
+                  </p>
+                </details>
+                <Show when={!busy() && props.getSaveRecovery?.()}>
+                  {(retry) => (
+                    <div>
+                      <p class="text-sm">
+                        Queue changes are waiting to be saved to this device.
+                      </p>
+                      <Button
+                        variant="outline"
+                        class="min-h-11"
+                        onClick={() =>
+                          void execute(retry(), keepOpenOnSaveRetry)
+                        }
+                      >
+                        Retry Saving
+                      </Button>
+                    </div>
+                  )}
+                </Show>
+                <Show when={error()}>
+                  <p role="alert" class="text-sm text-destructive">
+                    {error()}
+                  </p>
+                </Show>
+              </section>
               {/* Custom date picker */}
               <div class="pt-2 border-t border-gray-200 dark:border-gray-700">
                 <div class="flex items-end gap-2">
@@ -509,72 +763,63 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                       type="date"
                       value={customDate()}
                       onInput={(e) => setCustomDate(e.currentTarget.value)}
-                      class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                      class="min-h-11 w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
                     />
                   </label>
                   <button
                     type="button"
                     onClick={handleCustomDate}
                     disabled={!customDate()}
-                    class="px-4 py-2 bg-blue-600 text-white rounded-md text-sm hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed dark:disabled:bg-gray-600"
+                    class="min-h-11 px-4 py-2 bg-blue-600 text-white rounded-md text-sm hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed dark:disabled:bg-gray-600"
                   >
                     Go
                   </button>
                 </div>
               </div>
+            </fieldset>
 
-              <Show when={props.selectedWindow}>
-                {(w) => (
-                  <p class="text-sm">
-                    This queue was created in{" "}
-                    {w().queueTimeZone ?? "an unknown timezone"}.
-                  </p>
-                )}
-              </Show>
-              <button
-                type="button"
-                disabled={!!props.startUnavailableReason || props.starting}
-                aria-busy={props.starting}
-                class="rounded-md border px-4 py-2 text-sm"
-                onClick={async () => {
-                  if (props.startUnavailableReason || props.starting) return;
-                  await props.onStart();
-                  props.onClose();
+            <AlertDialog
+              open={!!confirmation()}
+              onOpenChange={(open) => {
+                if (!open && !busy()) setConfirmation(undefined);
+              }}
+            >
+              <AlertDialogContent
+                role="alertdialog"
+                class="max-w-[min(28rem,calc(100vw-2rem))]"
+                onPointerDownOutside={(e) => e.preventDefault()}
+                onCloseAutoFocus={(e) => {
+                  e.preventDefault();
+                  if (props.isOpen) actionOpener?.focus();
                 }}
               >
-                New Practice Queue
-              </button>
-              <Show when={!props.starting && props.startUnavailableReason}>
-                <p class="text-sm text-muted-foreground">
-                  {props.startUnavailableReason}
-                </p>
-              </Show>
-              <div class="pt-2 border-t border-gray-200 dark:border-gray-700">
-                <button
-                  type="button"
-                  onClick={() => void handleReset()}
-                  disabled={!props.destination}
-                  data-testid="queue-refresh-today"
-                  class="w-full text-left px-4 py-2 rounded-md text-sm text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 disabled:text-gray-400 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-                >
-                  <div class="font-medium">Refresh Queue</div>
-                  <div class="text-xs opacity-75">
-                    <Show
-                      when={
-                        props.destination &&
-                        props.destination.windowStartUtc !==
-                          props.selectedWindow?.windowStartUtc
-                      }
-                    >
-                      Refresh the default queue (
-                      {props.destination?.queueTimeZone ?? "timezone unknown"}).{" "}
-                    </Show>
-                    Keep completed practice and drafts.
-                  </div>
-                </button>
-              </div>
-            </div>
-
+                <AlertDialogTitle>{confirmation()?.title}</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {confirmation()?.message}
+                </AlertDialogDescription>
+                <div class="flex flex-wrap justify-end gap-2">
+                  <Button
+                    variant="outline"
+                    class="min-h-11"
+                    disabled={busy()}
+                    onClick={() => setConfirmation(undefined)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    class="min-h-11"
+                    disabled={busy()}
+                    onClick={() => {
+                      const action = confirmation();
+                      if (action)
+                        void execute(action.proceed, action.keepPickerOpen);
+                    }}
+                  >
+                    {confirmation()?.label}
+                  </Button>
+                </div>
+              </AlertDialogContent>
+            </AlertDialog>
             <button
               type="button"
               ref={resizeHandleRef}

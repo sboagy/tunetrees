@@ -384,7 +384,7 @@ test.describe("SCHEDULING-004: Mixed Evaluation Patterns", () => {
 
     // Navigate to practice tab
     await ttPage.navigateToTab("practice");
-    await ttPage.refreshDateRolloverIfVisible();
+    await ttPage.openTodaysQueue();
 
     // Check queue composition
     const day2RowCount = await waitForPracticeViewSettled(page, ttPage, {

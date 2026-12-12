@@ -212,3 +212,18 @@ it("hides the previous repertoire and cancels old commands even if a scope chang
   setRep("rep");
   expect(owns()).toBe(false);
 });
+
+it("opens the exact row chosen as Most Recent when a newer window arrives", async () => {
+  const { state, pull } = setup([monday]);
+  await vi.waitFor(() =>
+    expect(state.selectedWindow()?.queueDate).toBe(monday.queueDate)
+  );
+  pull([tuesday, monday]);
+  await vi.waitFor(() =>
+    expect(state.recentWindows()[0]?.windowStartUtc).toBe(
+      tuesday.windowStartUtc
+    )
+  );
+  await state.selectLatestQueueDate(monday.windowStartUtc);
+  expect(state.selectedWindow()?.windowStartUtc).toBe(monday.windowStartUtc);
+});
