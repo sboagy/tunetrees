@@ -9,12 +9,19 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+      day: "monday"
     groups:
       vitest:
         patterns:
           - "vitest"
           - "@vitest/*"
+    ignore:
+      - dependency-name: "solid-js"
+        update-types: ["version-update:semver-major"]
+    cooldown: { default-days: 3 }
   - package-ecosystem: "npm"
     directory: "/worker"
     schedule:
       interval: "weekly"
+      day: "monday"
+    cooldown: { default-days: 3 }
