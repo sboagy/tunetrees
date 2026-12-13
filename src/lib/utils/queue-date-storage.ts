@@ -136,3 +136,29 @@ export function recordQueueResult(
     JSON.stringify(rest)
   );
 }
+
+/** An empty queue's marker is its only copy. A session-only preference write
+ * would incorrectly report success and bring the queue back on reload. */
+export function forgetQueue(owner: string, repertoire: string, start: string) {
+  const selection = readSelection(owner, repertoire);
+  const markers = readEmptyWindows(owner, repertoire);
+  const remaining = markers.filter((w) => utc(w.windowStartUtc) !== utc(start));
+  try {
+    if (selection?.start === utc(start)) {
+      const key = queueSelectionKey(owner, repertoire);
+      globalThis.localStorage.removeItem(key);
+      pendingPreferences.delete(key);
+    }
+    if (remaining.length !== markers.length) {
+      // Keep [] to suppress the legacy single-window fallback.
+      const key = `TT_EMPTY_WINDOWS:${owner}:${repertoire}`;
+      globalThis.localStorage.setItem(key, JSON.stringify(remaining));
+      pendingPreferences.delete(key);
+    }
+  } catch (cause) {
+    throw new Error(
+      "Could not remove the saved queue from this device. Check browser storage and try again.",
+      { cause }
+    );
+  }
+}

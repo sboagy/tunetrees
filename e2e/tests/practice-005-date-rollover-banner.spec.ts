@@ -419,7 +419,9 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
       ttPage.getRowInPracticeGridByTuneId(tune),
       "again"
     );
-    await expect(ttPage.submitEvaluationsButton).toBeEnabled();
+    await expect(ttPage.submitEvaluationsButton).toBeEnabled({
+      timeout: 10000,
+    });
     await ttPage.expectTodayAction("current");
     currentDate = await advanceDays(context, 1, currentDate);
     await ttPage.openPracticeQueuePicker();
@@ -435,7 +437,9 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     await page
       .getByRole("button", { name: "Close dialog", exact: true })
       .click();
-    await expect(page.getByTestId(`recall-eval-${tune}`)).toHaveText(/Again/i);
+    await expect(page.getByTestId(`recall-eval-${tune}`)).toHaveText(/Again/i, {
+      timeout: 10000,
+    });
     await ttPage.openTodaysQueue();
     await ttPage.openPracticeQueuePicker();
     const original = new Date(
@@ -445,11 +449,111 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
       .getByRole("dialog", { name: "Select Practice Queue" })
       .getByRole("button", { name: new RegExp(original) })
       .click();
-    await expect(page.getByTestId(`recall-eval-${tune}`)).toHaveText(/Again/i);
+    await expect(page.getByText("Unsubmitted", { exact: true })).toBeVisible({
+      timeout: 10000,
+    });
+    await page.getByRole("button", { name: "Close dialog" }).click();
+    await expect(page.getByTestId(`recall-eval-${tune}`)).toHaveText(/Again/i, {
+      timeout: 10000,
+    });
     await ttPage.submitEvaluationsButton.click();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
     await expect(
       page.getByRole("status").filter({ hasText: "Practice Again" })
     ).toContainText("Show Submitted", { timeout: 10000 });
+  });
+
+  test("shows both practice workflows and returns from Help to the open queue", async ({
+    page,
+  }) => {
+    await ttPage.openPracticeQueuePicker();
+    const picker = page.getByRole("dialog", { name: "Select Practice Queue" });
+    const tunes = picker.getByRole("list", { name: "Tunes in this queue" });
+    await expect(tunes.getByRole("listitem")).toHaveCount(2, {
+      timeout: 10000,
+    });
+    const before = await tunes.allTextContents();
+    const help = picker.getByRole("button", { name: "Practice Queue Help" });
+    await help.click();
+    const guide = page.getByRole("dialog", { name: "Practice Help" });
+    await expect(
+      guide.getByText(/a saved list of tunes from your repertoire/)
+    ).toBeVisible({ timeout: 10000 });
+    await expect(
+      guide.getByText("Daily practice", { exact: true })
+    ).toBeVisible({ timeout: 10000 });
+    await expect(
+      guide.getByText("Practice when you like", { exact: true })
+    ).toBeVisible({ timeout: 10000 });
+    const question = guide.getByText("How do I pick up where I left off?");
+    await expect(
+      guide.getByRole("heading", { name: "Practice Help", exact: true })
+    ).toBeFocused({ timeout: 10000 });
+    await page.keyboard.press("Tab");
+    await expect(
+      guide.getByRole("button", { name: "Close Practice Help" })
+    ).toBeFocused({ timeout: 10000 });
+    await page.keyboard.press("Tab");
+    await expect(question).toBeFocused({ timeout: 10000 });
+    await page.keyboard.press("Enter");
+    await expect(guide.getByText(/Still working on Monday/)).toBeVisible({
+      timeout: 10000,
+    });
+    await page.keyboard.press("Escape");
+    await expect(help).toBeFocused({ timeout: 10000 });
+    await expect(tunes).toBeVisible({ timeout: 10000 });
+    expect(await tunes.allTextContents()).toEqual(before);
+  });
+
+  test("deletes the last queue only after confirmation and stays empty on reload", async ({
+    page,
+  }) => {
+    const tune = primaryTuneIds[0];
+    await ttPage.setRowEvaluation(
+      ttPage.getRowInPracticeGridByTuneId(tune),
+      "again"
+    );
+    await expect(ttPage.submitEvaluationsButton).toBeEnabled({
+      timeout: 10000,
+    });
+    await ttPage.openPracticeQueuePicker();
+    const picker = page.getByRole("dialog", { name: "Select Practice Queue" });
+    const requestDelete = async () => {
+      await picker.getByRole("button", { name: /^More Actions for / }).click();
+      await page.getByRole("menuitem", { name: "Delete Queue" }).click();
+    };
+    await requestDelete();
+    const prompt = page.getByRole("alertdialog");
+    await expect(prompt).toContainText("1 unsubmitted rating", {
+      timeout: 10000,
+    });
+    await expect(prompt.getByRole("button", { name: "Cancel" })).toBeFocused({
+      timeout: 10000,
+    });
+    await page.keyboard.press("Escape");
+    await expect(picker.getByText("Unsubmitted", { exact: true })).toBeVisible({
+      timeout: 10000,
+    });
+    await requestDelete();
+    await prompt.getByRole("button", { name: "Delete Queue" }).click();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
+    const empty = picker.getByText("No saved queues on this device.");
+    await expect(empty).toBeVisible({ timeout: 10000 });
+    await expect(ttPage.practiceStartQueue).toBeFocused({ timeout: 10000 });
+    await triggerManualSync(page);
+    await waitForSync(page);
+    await page.reload();
+    await ttPage.openPracticeQueuePicker();
+    await expect(ttPage.practiceStartQueue).toBeEnabled({ timeout: 20000 });
+    await expect(empty).toBeVisible({ timeout: 10000 });
+    await ttPage.practiceStartQueue.click();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
+    await expect(picker.getByTestId("practice-today-open")).toBeVisible({
+      timeout: 10000,
+    });
+    await expect(picker.getByText("To play", { exact: true })).toHaveCount(2, {
+      timeout: 10000,
+    });
   });
 
   test("should offer Start after reload and keep incomplete queue window stable", async ({
@@ -526,7 +630,10 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     await ttPage.practiceStartQueue.click();
     await leave.getByRole("button", { name: "Start Today’s Queue" }).click();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
-    await ttPage.expectTodayAction("current");
+    await expect(page.getByTestId("practice-today-open")).toBeVisible({
+      timeout: 10000,
+    });
+    await page.getByRole("button", { name: "Close dialog" }).click();
 
     await expect
       .poll(
@@ -627,8 +734,11 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     await expect(page.getByRole("alertdialog")).toBeHidden({ timeout: 10000 });
     await expect(
       page.getByRole("dialog", { name: "Select Practice Queue" })
-    ).toBeHidden({ timeout: 10000 });
-    await ttPage.expectTodayAction("current");
+    ).toBeVisible({ timeout: 10000 });
+    await expect(page.getByTestId("practice-today-open")).toBeVisible({
+      timeout: 10000,
+    });
+    await page.getByRole("button", { name: "Close dialog" }).click();
 
     await expect
       .poll(
@@ -781,7 +891,7 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
         throw new Error("Secondary repertoire ID missing after creation");
       }
       await ttPage.openTodaysQueue();
-      await expect(ttPage.practiceGrid).toBeVisible();
+      await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10000 });
       const queueB = await getQueueSnapshot(page, repertoireBId);
       expect(queueB.tuneOrder).not.toEqual(queueA.tuneOrder);
 
@@ -802,14 +912,13 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     currentDate = await advanceDays(context, 1, currentDate);
     await ttPage.expectTodayAction("start");
 
-    // A setup notification can cover the app menu on a phone.
+    // Dismiss setup notifications before opening a menu. Once open, clicking
+    // a toast would also dismiss the menu and the next click would reopen it.
     await ttPage.clickWithToastRecovery(ttPage.logoDropdownButton, {
       timeout: 3000,
     });
     await expect(ttPage.logoDropdownPanel).toBeVisible({ timeout: 10000 });
-    await ttPage.clickWithToastRecovery(ttPage.logoDropdownButton, {
-      timeout: 3000,
-    });
+    await ttPage.logoDropdownButton.click({ timeout: 10000 });
     await expect(ttPage.logoDropdownPanel).toBeHidden({ timeout: 10000 });
 
     await ttPage.clickWithToastRecovery(ttPage.repertoireDropdownButton, {
@@ -818,9 +927,7 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     await expect(ttPage.topNavManageRepertoiresPanel).toBeVisible({
       timeout: 10000,
     });
-    await ttPage.clickWithToastRecovery(ttPage.repertoireDropdownButton, {
-      timeout: 3000,
-    });
+    await ttPage.repertoireDropdownButton.click({ timeout: 10000 });
     await expect(ttPage.topNavManageRepertoiresPanel).toBeHidden({
       timeout: 10000,
     });
@@ -829,18 +936,14 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
       timeout: 3000,
     });
     await expect(ttPage.userMenuPanel).toBeVisible({ timeout: 10000 });
-    await ttPage.clickWithToastRecovery(ttPage.userMenuButton, {
-      timeout: 3000,
-    });
+    await ttPage.userMenuButton.click({ timeout: 10000 });
     await expect(ttPage.userMenuPanel).toBeHidden({ timeout: 10000 });
 
     await ttPage.clickWithToastRecovery(ttPage.databaseStatusButton, {
       timeout: 3000,
     });
     await expect(ttPage.databaseDropdownPanel).toBeVisible({ timeout: 10000 });
-    await ttPage.clickWithToastRecovery(ttPage.databaseStatusButton, {
-      timeout: 3000,
-    });
+    await ttPage.databaseStatusButton.click({ timeout: 10000 });
     await expect(ttPage.databaseDropdownPanel).toBeHidden({ timeout: 10000 });
   });
 

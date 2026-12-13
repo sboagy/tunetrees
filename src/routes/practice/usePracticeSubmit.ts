@@ -11,6 +11,7 @@ import {
 import { runGoalQueueCommand } from "../../lib/goals/queue-commands";
 import {
   offerGoalQueueSaveRecovery,
+  queueNoticeText,
   reportGoalQueueNotices,
 } from "../../lib/goals/queue-feedback";
 import {
@@ -45,7 +46,7 @@ export interface PracticeSubmitState {
   clearReviewedNotes: () => Promise<void>;
   handleSubmitEvaluations: () => Promise<void>;
   handleAddTunes: (count: number, window: QueueWindow) => Promise<void>;
-  handleQueueReset: () => Promise<void>;
+  handleQueueReset: () => Promise<string | undefined>;
 }
 
 async function refreshStaleEvaluations(
@@ -398,12 +399,13 @@ export function usePracticeSubmit(
       isCurrent
     );
     if (!isCurrent()) return;
-    reportGoalQueueNotices(result);
-    toast.success(
-      "Queue refreshed. Completed practice and drafts were preserved."
-    );
-    console.log("✅ Queue reset complete");
     props.incrementPracticeListStagedChanged();
+    return [
+      "Queue refreshed. Completed practice and drafts were preserved.",
+      queueNoticeText(result),
+    ]
+      .filter(Boolean)
+      .join(" ");
   };
 
   return {

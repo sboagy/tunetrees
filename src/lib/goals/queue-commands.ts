@@ -37,6 +37,22 @@ interface QueueCommands {
   lastKey?: string;
   pending?: PendingSave;
 }
+// Deletion already removed the exact marker. Never turn its zero-row
+// receipt into a newly started empty queue, even after a failed save.
+function recordSavedWindow(
+  scope: Pick<PendingSave, "userId" | "repertoireId">,
+  kind: PendingSave["kind"],
+  result: GoalQueueResult
+) {
+  if (kind !== "delete")
+    recordQueueResult(
+      scope.userId,
+      scope.repertoireId,
+      result.window,
+      !result.rows.length
+    );
+}
+
 // Share receipts across queue callers in the same DB session. Navigating away
 // must not turn a failed Add more save into another allocation on retry.
 const sessions = new WeakMap<SqliteDatabase, QueueCommands>();
@@ -48,6 +64,8 @@ export async function runGoalQueueCommand(
   action: GoalQueueAction,
   isCurrent: () => boolean
 ): Promise<GoalQueueResult> {
+  if (action.kind === "delete" && !request.window)
+    throw new Error("Select a saved practice queue to delete.");
   const timeZone = request.timeZone ?? deviceTimeZone();
   const label = dayLabel(request.practiceDate, timeZone);
   const requestedStart =
@@ -127,12 +145,7 @@ export async function runGoalQueueCommand(
             "Queue changes are not saved. Retry the previous queue action before continuing."
           );
         await persistGoalQueueResult(pending.result);
-        recordQueueResult(
-          pending.userId,
-          pending.repertoireId,
-          pending.result.window,
-          !pending.result.rows.length
-        );
+        recordSavedWindow(pending, pending.kind, pending.result);
         state.pending = undefined;
         if (!ownsCommand()) throw new Error("Practice queue selection changed");
         // Repeating the failed command saves its receipt; it never adds twice.
@@ -140,12 +153,7 @@ export async function runGoalQueueCommand(
       }
       try {
         const result = await updateGoalPracticeQueue(db, captured, command);
-        recordQueueResult(
-          captured.userId,
-          captured.repertoireId,
-          result.window,
-          !result.rows.length
-        );
+        recordSavedWindow(captured, command.kind, result);
         return result;
       } catch (error) {
         if (error instanceof GoalQueuePersistenceError) {
@@ -166,7 +174,10 @@ export async function runGoalQueueCommand(
   try {
     return await work;
   } finally {
-    if (state.inFlight.get(key)?.work === work) state.inFlight.delete(key);
+    if (state.inFlight.get(key)?.work === work) {
+      state.inFlight.delete(key);
+      if (state.lastKey === key) state.lastKey = undefined;
+    }
   }
 }
 
@@ -187,12 +198,7 @@ export async function retryGoalQueueSave(
         throw new Error("Unsaved queue belongs to a different user session");
       const pending = state.pending;
       await persistGoalQueueResult(pending.result);
-      recordQueueResult(
-        pending.userId,
-        pending.repertoireId,
-        pending.result.window,
-        !pending.result.rows.length
-      );
+      recordSavedWindow(pending, pending.kind, pending.result);
       state.pending = undefined;
       return pending;
     });

@@ -36,6 +36,7 @@ import {
   type QueueSelectionReason,
   queueBucketForReason,
 } from "./queue-allocation";
+import { type DeleteQueueAction, deleteReviewedQueue } from "./queue-deletion";
 import { readGoalRepertoireSnapshot } from "./resolve";
 
 type QueueRow = typeof dailyPracticeQueue.$inferSelect;
@@ -49,6 +50,7 @@ export interface GoalQueueRequest {
   now?: Date;
 }
 export type GoalQueueAction =
+  | DeleteQueueAction
   | { kind: "load" }
   | { kind: "refresh" }
   | { kind: "add-more"; count: number; windowStart?: string }
@@ -340,6 +342,27 @@ export async function updateGoalPracticeQueue(
   request: GoalQueueRequest,
   action: GoalQueueAction = DEFAULT_QUEUE_ACTION
 ) {
+  if (action.kind === "delete") {
+    const window = request.window;
+    if (!window) throw new Error("Select a saved practice queue to delete.");
+    db.transaction(() => {
+      deleteReviewedQueue(
+        db,
+        request.userId,
+        request.repertoireId,
+        window,
+        action,
+        (request.now ?? new Date()).toISOString()
+      );
+    });
+    return persistGoalQueueResult({
+      window,
+      rows: [],
+      addedTuneIds: [],
+      shortfalls: [],
+      notices: [],
+    });
+  }
   const result: GoalQueueResult = db.transaction(() => {
     const allRows = readRows(db, request);
     const markers = readEmptyWindows(request.userId, request.repertoireId);

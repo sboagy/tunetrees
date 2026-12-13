@@ -41,9 +41,11 @@ import {
   retryGoalQueueSave,
   runGoalQueueCommand,
 } from "../lib/goals/queue-commands";
-import { reportGoalQueueNotices } from "../lib/goals/queue-feedback";
+import { reviewQueueDeletion } from "../lib/goals/queue-deletion";
+import { queueNoticeText } from "../lib/goals/queue-feedback";
 import { useStarterRepertoire } from "../lib/hooks/useStarterRepertoire";
 import {
+  type ActiveQueueWindowSummary,
   defaultQueueForDate,
   readQueueWindows,
   readUnfinishedPractice,
@@ -316,11 +318,6 @@ const PracticePage: Component = () => {
   const handleQueueDateChange = async (date: Date, exact?: string) => {
     await setManualDate(date, exact);
     incrementPracticeListStagedChanged();
-    toast.info(
-      selectedWindow()
-        ? `Opened practice queue for ${date.toLocaleDateString()}`
-        : "No practice queue for this date."
-    );
   };
 
   const [openingLatest, setOpeningLatest] = createSignal(false);
@@ -379,6 +376,54 @@ const PracticePage: Component = () => {
     Promise.resolve(refetchQueueWindows()).catch((error: unknown) => {
       console.error("[PracticePage] Failed to refresh saved queues", error);
     });
+  }
+
+  // Keep the destructive trial off production while incremental sync cannot
+  // deliver discarded drafts to a previously synced device.
+  const deletionTrial =
+    globalThis.location.hostname === "staging.tunetrees.com" ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(
+      import.meta.env.VITE_SUPABASE_URL ?? ""
+    );
+  function prepareDelete(window: ActiveQueueWindowSummary) {
+    const owns = captureQueueSelection();
+    const db = localDb(),
+      owner = userId(),
+      repertoire = currentRepertoireId();
+    const current = () => owns() && !startUnavailableReason();
+    if (!db || !owner || !repertoire || !current())
+      throw new Error("Practice data is not ready.");
+    const { action, ratings, hasText, ids } = reviewQueueDeletion(
+      db,
+      owner,
+      repertoire,
+      window
+    );
+    return {
+      ratings,
+      hasText,
+      synced: ids.length > 0,
+      proceed: async () => {
+        try {
+          await runGoalQueueCommand(
+            db,
+            {
+              userId: owner,
+              repertoireId: repertoire,
+              window,
+              practiceDate: new Date(),
+            },
+            action,
+            current
+          );
+        } finally {
+          if (owns()) {
+            incrementPracticeListStagedChanged();
+            await refetchQueueWindows();
+          }
+        }
+      },
+    };
   }
 
   function prepareStart() {
@@ -443,8 +488,8 @@ const PracticePage: Component = () => {
           );
           if (!owns()) throw changed();
           selectStarted(result.window);
-          reportGoalQueueNotices(result);
           incrementPracticeListStagedChanged();
+          return queueNoticeText(result);
         } catch (error) {
           onRecoveredStart = (saved) => {
             if (
@@ -471,6 +516,12 @@ const PracticePage: Component = () => {
   return (
     <div class="h-full flex flex-col">
       <PracticeControlBanner
+        preview={{
+          rows: practiceRows(),
+          loading: practiceListLoading(),
+          failed: !!practiceListError(),
+          missing: selection().kind === "preview",
+        }}
         evaluationsCount={evaluationsCount()}
         isStaging={isStaging() || submissionPending()}
         onSubmitEvaluations={handleSubmitEvaluations}
@@ -498,6 +549,7 @@ const PracticePage: Component = () => {
         onFlashcardFieldVisibilityChange={setFlashcardFieldVisibility}
         today={wallClockDate()}
         getSaveRecovery={getSaveRecovery}
+        prepareDelete={deletionTrial ? prepareDelete : undefined}
         prepareStart={prepareStart}
       />
 

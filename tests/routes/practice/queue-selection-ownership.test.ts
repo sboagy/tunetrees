@@ -227,3 +227,22 @@ it("opens the exact row chosen as Most Recent when a newer window arrives", asyn
   await state.selectLatestQueueDate(monday.windowStartUtc);
   expect(state.selectedWindow()?.windowStartUtc).toBe(monday.windowStartUtc);
 });
+
+it("reconciles a removed selection to the surviving queue and remembers it after reload", async () => {
+  const { state, pull } = setup([tuesday, monday]);
+  await vi.waitFor(() =>
+    expect(state.selectedWindow()?.windowStartUtc).toBe(tuesday.windowStartUtc)
+  );
+  pull([monday]);
+  await vi.waitFor(() =>
+    expect(state.selectedWindow()?.windowStartUtc).toBe(monday.windowStartUtc)
+  );
+  await state.refetchQueueWindows();
+  dispose();
+  const reloaded = setup([tuesday, monday]).state;
+  await vi.waitFor(() =>
+    expect(reloaded.selectedWindow()?.windowStartUtc).toBe(
+      monday.windowStartUtc
+    )
+  );
+});

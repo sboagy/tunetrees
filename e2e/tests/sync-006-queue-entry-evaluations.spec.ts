@@ -44,6 +44,7 @@ async function selectQueue(page: Page, date: string) {
   await page.getByTitle("Select practice queue date").click();
   await page.getByLabel("Custom Date").fill(date);
   await page.getByRole("button", { name: "Go", exact: true }).click();
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   await expect(page.getByTestId("queue-date-selector-backdrop")).toBeHidden({
     timeout: 10000,
   });

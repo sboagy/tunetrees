@@ -1307,16 +1307,12 @@ export class TuneTreesPage {
     }
     await this.practiceStartQueue.click();
     const leave = this.page.getByRole("alertdialog");
-    await expect(
-      leave.or(
-        this.practiceQueuePicker.and(
-          this.page.locator('[aria-expanded="false"]')
-        )
-      )
-    ).toBeVisible({ timeout: timeoutMs });
+    await expect(leave.or(current)).toBeVisible({ timeout: timeoutMs });
     if (await leave.isVisible())
       await leave.getByRole("button", { name: /Today’s Queue/ }).click();
     await this.page.waitForLoadState("networkidle", { timeout: 15000 });
+    await expect(current).toBeVisible({ timeout: timeoutMs });
+    await picker.getByRole("button", { name: "Close dialog" }).click();
     await expect(picker).toBeHidden({ timeout: timeoutMs });
     return true;
   }

@@ -48,13 +48,13 @@ it("focuses the dialog, contains Tab navigation, and restores the opener after E
   setup();
   const opener = screen.getByRole("button", { name: "Choose queue" });
   await user.click(opener);
-  const close = screen.getByRole("button", { name: "Close dialog" });
+  const help = screen.getByRole("button", { name: "Practice Queue Help" });
   const resize = screen.getByRole("button", { name: "Resize dialog" });
-  await vi.waitFor(() => expect(document.activeElement).toBe(close));
+  await vi.waitFor(() => expect(document.activeElement).toBe(help));
   await user.tab({ shift: true });
   expect(document.activeElement).toBe(resize);
   await user.tab();
-  expect(document.activeElement).toBe(close);
+  expect(document.activeElement).toBe(help);
   await user.keyboard("{Escape}");
   await vi.waitFor(() => {
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -119,7 +119,10 @@ it("lets the musician cancel leaving an older same-date queue and confirms only 
       name: "Open Today’s Queue",
     })
   );
-  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(
+    await screen.findByRole("dialog", { name: "Select Practice Queue" })
+  ).toBeTruthy();
   expect(proceed).toHaveBeenCalledOnce();
 });
 
@@ -164,7 +167,10 @@ it("retries a failed save inside the picker without allocating a second queue", 
       name: "Retry Saving",
     })
   );
-  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await vi.waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  expect(
+    await screen.findByRole("dialog", { name: "Select Practice Queue" })
+  ).toBeTruthy();
   expect(proceed).toHaveBeenCalledOnce();
   expect(save).toHaveBeenCalledOnce();
 });
@@ -173,7 +179,7 @@ it("refreshes the default queue and leaves the picker open on the older selectio
   const user = userEvent.setup();
   const older = saved("Europe/Paris");
   const target = saved("America/New_York");
-  const onReset = vi.fn();
+  const onReset = vi.fn(async () => "Queue refreshed.");
   setup({
     selectedWindow: older,
     destination: target,
@@ -195,5 +201,123 @@ it("refreshes the default queue and leaves the picker open on the older selectio
   expect(
     within(picker).getByRole("button", { current: true }).textContent
   ).toContain("Europe/Paris");
+  expect(within(picker).getByText("Queue refreshed.")).toBeTruthy();
   await vi.waitFor(() => expect(document.activeElement).toBe(refresh));
+});
+
+it("keeps browsing and returns from expandable Help to the same picker", async () => {
+  const user = userEvent.setup();
+  const older = saved("Europe/Paris"),
+    latest = saved("America/New_York");
+  const [current, select] = createSignal(latest);
+  setup({
+    recentWindows: [latest, older],
+    get selectedWindow() {
+      return current();
+    },
+    onSelectDate: (_, start) => {
+      expect(start).toBe(older.windowStartUtc);
+      select(older);
+    },
+    get preview() {
+      return {
+        loading: false,
+        failed: false,
+        missing: false,
+        rows: [
+          {
+            title: current() === older ? "The Banshee" : "The Butterfly",
+            recall_eval: null,
+            has_staged: 0,
+            completed_at: "2026-11-16",
+          },
+          { title: "The Kesh", recall_eval: "again", has_staged: 1 },
+        ],
+      };
+    },
+  });
+  await user.click(screen.getByText("Choose queue"));
+  expect(screen.getByText("The Butterfly")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Europe\/Paris/ }));
+  expect(screen.getByText("The Banshee")).toBeTruthy();
+  expect(screen.getByText("Unsubmitted")).toBeTruthy();
+  const help = screen.getByRole("button", { name: "Practice Queue Help" });
+  await user.click(help);
+  const guide = await screen.findByRole("dialog", { name: "Practice Help" });
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(guide).getByRole("heading", { name: "Practice Help" })
+    )
+  );
+  const article = within(guide).getByRole("article");
+  expect(article.textContent).toContain(
+    "a saved list of tunes from your repertoire"
+  );
+  expect(
+    within(article).getByText("Daily practice").closest("details")
+  ).toBeNull();
+  expect(
+    within(article).getByText("Practice when you like").closest("details")
+  ).toBeNull();
+  const summary = within(guide).getByText(
+    "How do I play a submitted tune again?"
+  );
+  expect(summary.closest("details")?.open).toBe(false);
+  await user.click(summary);
+  expect(summary.closest("details")?.open).toBe(true);
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.activeElement).toBe(help));
+  expect(screen.getByText("The Banshee")).toBeTruthy();
+});
+
+it("confirms only the reviewed row, cancelling first without switching queues", async () => {
+  const user = userEvent.setup();
+  const older = saved("Europe/Paris"),
+    latest = saved("America/New_York");
+  const proceed = vi.fn(async () => {});
+  const prepareDelete = vi.fn(() => ({
+    ratings: 2,
+    hasText: true,
+    synced: true,
+    proceed,
+  }));
+  const navigate = vi.fn();
+  setup({
+    recentWindows: [latest, older],
+    selectedWindow: latest,
+    prepareDelete,
+    onSelectDate: navigate,
+  });
+  await user.click(screen.getByText("Choose queue"));
+  const more = screen.getByRole("button", {
+    name: /More Actions.*Europe\/Paris/,
+  });
+  const request = async () => {
+    await user.click(more);
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Delete Queue" })
+    );
+    return screen.findByRole("alertdialog");
+  };
+  const prompt = await request();
+  expect(prompt.textContent).toContain("Europe/Paris");
+  expect(prompt.textContent).toContain(
+    "2 unsubmitted ratings and unsaved entry text"
+  );
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByText("Cancel"))
+  );
+  await user.keyboard("{Escape}");
+  await vi.waitFor(() => expect(document.activeElement).toBe(more));
+  expect(proceed).not.toHaveBeenCalled();
+  const confirm = await request();
+  await user.click(
+    within(confirm).getByRole("button", { name: "Delete Queue" })
+  );
+  expect(prepareDelete).toHaveBeenCalledWith(older);
+  expect(proceed).toHaveBeenCalledOnce();
+  expect(navigate).not.toHaveBeenCalled();
+  expect(
+    (await screen.findByRole("button", { current: true })).textContent
+  ).toContain("America/New_York");
 });

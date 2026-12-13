@@ -52,6 +52,7 @@ import type { Table } from "../grids/tanstack-table";
 import { useRegisterMobileControlBar } from "../layout/MobileControlBarContext";
 import { TuneSetFilterDialog } from "../tune-sets/TuneSetFilterDialog";
 import { Switch, SwitchControl, SwitchLabel, SwitchThumb } from "../ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 import { AddTunesDialog } from "./AddTunesDialog";
 import { FlashcardFieldVisibilityMenu } from "./FlashcardFieldVisibilityMenu";
 import type { FlashcardFieldVisibilityByFace } from "./flashcard-fields";
@@ -59,11 +60,15 @@ import {
   QueueDateSelector,
   type QueueDateSelectorProps,
 } from "./QueueDateSelector";
+import { queueLabel } from "./queue-label";
 
 const PracticeHelpDialog = lazy(() => import("./PracticeHelpDialog"));
 
 export interface PracticeControlBannerProps
-  extends Pick<QueueDateSelectorProps, "getSaveRecovery" | "prepareStart"> {
+  extends Pick<
+    QueueDateSelectorProps,
+    "getSaveRecovery" | "prepareStart" | "prepareDelete" | "preview"
+  > {
   /** Number of evaluations staged for submit */
   evaluationsCount?: number;
   /** True when evaluations are still staging */
@@ -109,7 +114,7 @@ export interface PracticeControlBannerProps
   /** Load the next page of recent queue history */
   onLoadMoreRecentQueues?: () => void | Promise<void>;
   /** Handler for queue reset */
-  onQueueReset?: () => void | Promise<void>;
+  onQueueReset?: QueueDateSelectorProps["onReset"];
   today?: Date;
 }
 
@@ -202,12 +207,6 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
   const handleLoadMoreRecentQueues = async () => {
     if (props.onLoadMoreRecentQueues) {
       await props.onLoadMoreRecentQueues();
-    }
-  };
-
-  const handleQueueReset = async () => {
-    if (props.onQueueReset) {
-      await props.onQueueReset();
     }
   };
 
@@ -398,22 +397,8 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
     );
   });
 
-  const queueLabel = () => {
-    const w = props.selectedWindow;
-    if (!w) return "Select Practice Queue";
-    const date = new Date(`${w.queueDate}T12:00:00`).toLocaleDateString(
-      undefined,
-      { weekday: "short", month: "short", day: "numeric" }
-    );
-    const duplicate = props.recentWindows?.some(
-      (other) =>
-        other.queueDate === w.queueDate && !sameQueueDestination(other, w)
-    );
-    const label = `Practice Queue · ${date}`;
-    return duplicate
-      ? `${label} · ${w.queueTimeZone ?? "timezone unknown"}`
-      : label;
-  };
+  const currentQueueLabel = () =>
+    queueLabel(props.selectedWindow, props.recentWindows ?? []);
   const queueButton = () => (
     <button
       type="button"
@@ -421,7 +406,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
       title="Select practice queue date"
       aria-label={
         props.selectedWindow
-          ? `Select ${queueLabel()}`
+          ? `Select ${currentQueueLabel()}`
           : "Select Practice Queue"
       }
       aria-haspopup="dialog"
@@ -430,7 +415,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
       class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL} min-h-11 sm:pointer-fine:min-h-9 max-w-full`}
     >
       <Calendar class={TOOLBAR_ICON_SIZE} aria-hidden="true" />
-      <span class="truncate">{queueLabel()}</span>
+      <span class="whitespace-normal wrap-anywhere">{currentQueueLabel()}</span>
       <ChevronDown class="h-3 w-3" aria-hidden="true" />
     </button>
   );
@@ -553,18 +538,20 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
             {/* Spacer to push Columns/Fields to the right */}
             <div class={TOOLBAR_SPACER} />
 
-            <button
-              ref={helpButtonRef}
-              type="button"
-              class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL} min-h-11 min-w-11`}
-              title="Practice Help"
-              aria-label="Practice Help"
-              aria-haspopup="dialog"
-              data-testid="practice-help"
-              onClick={() => setShowHelp(true)}
-            >
-              <CircleHelp size={16} aria-hidden="true" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger
+                ref={helpButtonRef}
+                type="button"
+                class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL} min-h-11 min-w-11`}
+                aria-label="Practice Help"
+                aria-haspopup="dialog"
+                data-testid="practice-help"
+                onClick={() => setShowHelp(true)}
+              >
+                <CircleHelp size={16} aria-hidden="true" />
+              </TooltipTrigger>
+              <TooltipContent>Practice Help</TooltipContent>
+            </Tooltip>
             {/* Columns/Fields dropdown */}
             <div class="relative">
               <button
@@ -641,13 +628,15 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
         captureQueueSelection={props.captureQueueSelection}
         todayWindow={props.todayWindow}
         getSaveRecovery={props.getSaveRecovery}
+        prepareDelete={props.prepareDelete}
+        preview={props.preview}
         prepareStart={props.prepareStart}
         startUnavailableReason={props.startUnavailableReason}
         hasMoreRecentQueues={props.hasMoreRecentQueues ?? false}
         onSelectDate={(date, exact) => props.onQueueDateChange?.(date, exact)}
         onSelectLatestQueue={props.onSelectLatestQueue}
         onLoadMoreRecentQueues={handleLoadMoreRecentQueues}
-        onReset={handleQueueReset}
+        onReset={() => props.onQueueReset?.()}
         onClose={() => setShowQueueSelector(false)}
       />
 
