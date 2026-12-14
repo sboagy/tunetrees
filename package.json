@@ -139,7 +139,7 @@
     "@kobalte/core": "^0.13.15",
     "@rhizome/core": "github:sboagy/rhizome#0dc7cc0df776a4e5ac946f976eab483c442c8117",
     "@solid-primitives/refs": "^1.1.4",
-    "@solidjs/router": "^1.0.1",
+    "@solidjs/router": "^2.0.1",
     "@sqlite.org/sqlite-wasm": "^3.54.1-build1",
     "@supabase/supabase-js": "^2.119.2",
     "@tanstack/solid-table": "^9.3.1",
