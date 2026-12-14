@@ -180,7 +180,7 @@
     "drizzle-kit": "^0.31.11",
     "jsdom": "^31.2.0",
     "postgres": "^4.3.0",
-    "prettier": "^3.10.1",
+    "prettier": "^3.10.2",
     "supabase": "^2.122.1",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
