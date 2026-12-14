@@ -18,6 +18,9 @@ updates:
     ignore:
       - dependency-name: "solid-js"
         update-types: ["version-update:semver-major"]
+      # Kobalte 2 requires Solid 2. Upgrade them together.
+      - dependency-name: "@kobalte/core"
+        update-types: ["version-update:semver-major"]
     cooldown: { default-days: 3 }
   - package-ecosystem: "npm"
     directory: "/worker"
