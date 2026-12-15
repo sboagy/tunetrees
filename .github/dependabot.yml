@@ -18,6 +18,11 @@ updates:
     ignore:
       - dependency-name: "solid-js"
         update-types: ["version-update:semver-major"]
+      # Kobalte 2 and Router 2 both require Solid 2. Upgrade them together.
+      - dependency-name: "@kobalte/core"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@solidjs/router"
+        update-types: ["version-update:semver-major"]
     cooldown: { default-days: 3 }
   - package-ecosystem: "npm"
     directory: "/worker"
