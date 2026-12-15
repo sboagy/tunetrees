@@ -16,6 +16,7 @@ import {
   purgeLocalCatalogForGenres,
   upsertUserGenreSelection,
 } from "@/lib/db/queries/user-genre-selection";
+import { catalogTables } from "@/lib/sync/catalog-scope";
 
 // Genre with selection status (returned by getGenresWithSelection)
 type GenreWithSelection = Genre & { selected: boolean };
@@ -145,10 +146,10 @@ const CatalogSyncPage: Component = () => {
         }
       }
 
-      await forceSyncUp({ allowDeletes: true });
+      await forceSyncUp({ allowDeletes: true, tables: [] });
 
       if (added.length > 0 || removed.length > 0) {
-        await forceSyncDown({ full: true });
+        await forceSyncDown({ full: true, tables: catalogTables() });
 
         // Purge orphaned annotations AFTER sync completes (only when genres removed)
         if (removed.length > 0) {
@@ -222,7 +223,7 @@ const CatalogSyncPage: Component = () => {
       >
         {/* Genre selection */}
         <GenreMultiSelect
-          genres={genres() as Genre[]}
+          genres={genres()}
           selectedGenreIds={selectedGenreIds()}
           onChange={handleSelectionChange}
           searchable={true}

@@ -75,7 +75,7 @@ See [Developer Setup](docs/development/setup.md) and [Deployment](docs/developme
 - **[User Guide](docs/user/getting-started.md)** — Getting started, features, FAQ
 - **[Developer Setup](docs/development/setup.md)** — Run locally, contribute
 - **[Architecture](docs/development/architecture.md)** — System design
-- **[oosync Config Reference](oosync/README.md)** — `oosync.codegen.config.json` and worker `paramMap` bindings
+- **[oosync Config Reference](node_modules/oosync/README.md)** — `oosync.codegen.config.json` and worker `paramMap` bindings
 - **[Full Docs](docs/README.md)** — Complete documentation index
 
 ## Scripts
@@ -106,3 +106,8 @@ See [Development Setup](docs/development/setup.md) for details.
 ## License
 
 [MIT](LICENSE)
+
+
+## Offline sync for practice
+
+Queue entries and draft ratings use server change numbers to catch late uploads and physical deletions. Other tables continue timestamp or RPC delivery. A pending local edit is protected during remote apply. Read the [two-device walkthrough](ARCHITECTURE.md#practice-replication), [sync diagnostics](docs/reference/sync.md#incremental-delivery) and [installation and restore guide](docs/development/oosync-workflow.md#incremental-delivery-rollout). Apply migrations before codegen. Preserve each device's unsent work before a reset.

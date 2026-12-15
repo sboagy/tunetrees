@@ -1,4 +1,10 @@
 {
+  "incrementalSync": {
+    "tables": {
+      "daily_practice_queue": { "strategy": "revision" },
+      "table_transient_data": { "strategy": "snapshot" }
+    }
+  },
   "outputs": {
     "sqliteSchemaFile": "drizzle/schema-sqlite.generated.ts",
     "sqliteSchemaWrapperFile": "drizzle/schema-sqlite.ts",
@@ -70,7 +76,12 @@
   "tableMeta": {
     "overrides": {
       "daily_practice_queue": {
-        "uniqueKeys": ["user_ref", "repertoire_ref", "window_start_utc", "tune_ref"]
+        "uniqueKeys": [
+          "user_ref",
+          "repertoire_ref",
+          "window_start_utc",
+          "tune_ref"
+        ]
       }
     },
     "excludeTables": ["sync_change_log"],
@@ -129,6 +140,12 @@
           "table": "user_profile",
           "idColumn": "id",
           "ownerColumn": "id"
+        },
+        "draftTuneIds": {
+          "serverOnly": true,
+          "table": "table_transient_data",
+          "idColumn": "tune_id",
+          "ownerColumn": "user_id"
         },
         "selectedGenres": {
           "table": "user_genre_selection",
@@ -218,9 +235,20 @@
                 "operator": "and",
                 "rules": [
                   {
-                    "kind": "inCollection",
-                    "column": "genre",
-                    "collection": "selectedGenres"
+                    "kind": "compound",
+                    "operator": "or",
+                    "rules": [
+                      {
+                        "kind": "inCollection",
+                        "column": "genre",
+                        "collection": "selectedGenres"
+                      },
+                      {
+                        "kind": "inCollection",
+                        "column": "id",
+                        "collection": "draftTuneIds"
+                      }
+                    ]
                   },
                   {
                     "kind": "publicOnly",
@@ -335,7 +363,13 @@
           "daily_practice_queue": {
             "denyDelete": false,
             "upsert": {
-              "omitSetProps": ["queueDate", "generatedAt", "tzOffsetMinutesSnapshot", "windowEndUtc", "queueTimeZone"]
+              "omitSetProps": [
+                "queueDate",
+                "generatedAt",
+                "tzOffsetMinutesSnapshot",
+                "windowEndUtc",
+                "queueTimeZone"
+              ]
             }
           },
           "user_profile": {

@@ -34,11 +34,11 @@ Detailed technical reference for the TuneTrees synchronization system.
 
 | File | Purpose |
 |------|---------|
-| `src/lib/sync/service.ts` | High-level sync API |
-| `src/lib/sync/engine.ts` | Core sync logic |
-| `src/lib/sync/queue.ts` | Queue management |
-| `src/lib/sync/realtime.ts` | Supabase Realtime |
-| `src/lib/sync/types.ts` | TypeScript interfaces |
+| `node_modules/oosync/src/sync/service.ts` | High-level sync API |
+| `node_modules/oosync/src/sync/engine.ts` | Core sync logic |
+| `node_modules/oosync/src/sync/queue.ts` | Queue management |
+| `node_modules/oosync/src/sync/realtime.ts` | Supabase Realtime |
+| `node_modules/oosync/src/shared/protocol/sync-types.ts` | TypeScript interfaces |
 
 ## SyncService
 
@@ -46,199 +46,68 @@ Main entry point for sync operations.
 
 ### API
 
-```typescript
-class SyncService {
-  // Upload pending changes to Supabase
-  async syncUp(): Promise<SyncResult>;
-  
-  // Download remote changes (blocks if pending local changes)
-  async syncDown(): Promise<SyncResult>;
-  
-  // Full bidirectional sync
-  async sync(): Promise<SyncResult>;
-  
-  // Background sync
-  startAutoSync(): void;
-  stopAutoSync(): void;
-}
+- `sync()` runs a bidirectional cycle. `syncUp()` can also pull. Use `syncUp({tables: []})` for a selection upload with no incidental download.
+- `syncDown()` protects pending uploads. `syncDownTables(tables)` limits normal downloads, including post-Submit practice refreshes.
+- `forceFullSyncDown()` requests full baselines. `forceFullSyncDown({tables})` reads without a cutoff only within the intersection of the allowed and requested scopes. Scoped results cannot complete a pending global upgrade or advance the global watermark.
+- Automatic sync and optional Realtime notifications share the same service lock. Pending changes can delay a comparison. The next eligible sync retries without requiring another notification.
+
+## Incremental delivery
+
+The client negotiates `rowSync.version = 2`. Postgres maintains a table-wide revision in the existing log. The first page fixes a target. The Worker returns queue changes through that target and adds all owner IDs when a removal may have occurred. A change beyond that target remains eligible next time. The Worker reduces the first page’s row count to fit all IDs. If the IDs still cannot fit on a usable 1 MiB page, a fresh read-only snapshot replaces the entire attempt. A changed draft table always gets a complete snapshot. Only a complete snapshot or complete ID set grants deletion authority.
+
+The app stages all pages, checks the session and compares exact primary keys. A savepoint protects the connected queue and draft tables. Unsent work holds affected progress. A failed FK or identity replacement rolls back both tables. Failed uploads stay protected from age-based cleanup. A missing tune may trigger one fresh authorized genre, user profile and tune read. An unresolved parent holds draft progress. Independent clean siblings can still arrive. A repeated complete miss for the same IDs waits for a changed set, a new session or a manual full refresh before repeating the parent lookup.
+
+When rating and submitting offline, several pending entries can name one draft. Sync sends its latest queued operation and keeps the earlier entries until that operation is confirmed. A new edit made during upload stays pending. If the confirmed state exists only in memory and saving the browser database fails, closing the tab may restore the old outbox. A repeat upload can overwrite a later edit from another device.
+
+Legacy downloads keep their own timestamp after successful apply and persistence, even when a draft is held. A pending local edit on a legacy row prevents a suppressed remote update or delete from overwriting it. A blocked cascade can still fail. Genre purges roll back as one unit. A pending first baseline keeps upgrade recovery active until a later successful unrestricted sync.
+
+Before enabling a device inspect local SQLite, including offline devices on return. This query works before the first baseline and avoids logging payloads.
+
+```sql
+SELECT table_name,status,count(*) AS entries,min(changed_at) AS oldest
+FROM sync_push_queue
+WHERE table_name IN ('daily_practice_queue','table_transient_data')
+GROUP BY table_name,status;
 ```
 
-### Auto-Sync Strategy
+After negotiation inspect `SELECT table_name, history_id, revision FROM oosync_checkpoints` in SQLite. Compare with `SELECT table_name, history_id, revision, last_removal_revision FROM public.sync_change_log WHERE revision IS NOT NULL` on the server. The browser's own `sync_change_log` serves a separate purpose.
 
-```typescript
-// Sync up every 5 minutes if pending changes
-setInterval(async () => {
-  const stats = await getSyncQueueStats();
-  if (stats.pending > 0) {
-    await syncUp();
-  }
-}, 5 * 60 * 1000);
+- `capture_invalid` means the Worker could not verify or read capture. Check the installed migration and run the schema check.
+- `unconfirmed_push` holds the table. Verify ownership and the complete submitted key. Only IDs represented by the confirmed operation can be cleared. A missing local row without a queued successor requires inspection. It stays queued while other uploads proceed.
+- `reconcile_required` means the history changed or local progress is ahead. Restoring the server with new history IDs causes this on previously synchronized devices.
+- `Unverified local replica requires reconciliation` can occur on first adoption if this device still has a clean draft or queue entry that was deleted elsewhere. Sync refuses to infer that the local copy is disposable.
+- `Replica definition changed. Reconcile before syncing.` or `Invalid local checkpoint` blocks the affected tables. Check that the installed client matches the intended schema.
+- `incomplete_page` or a persistence failure calls for retry from durable state. A local-only edit made while triggers were disabled may have no queue evidence.
 
-// Sync down every 20 minutes
-setInterval(async () => {
-  await syncDown();
-}, 20 * 60 * 1000);
-```
+### Recovering a stale or incompatible replica
+
+**A manual full download keeps the checkpoint and cannot fix these reconciliation errors.** The current recovery action replaces the signed-in account’s whole local database, including the outbox.
+
+1. Stop editing on this device. Inspect **all** tables with `SELECT table_name,status,count(*) FROM sync_push_queue GROUP BY table_name,status`. Check for backups, offline drafts and local-only work. An empty outbox alone cannot prove an older device is safe to erase.
+2. Upload outstanding work where possible and verify the actual server data. Keep a recoverable copy of any work that exists only locally. If you cannot account for it, stop before resetting.
+3. Once the server copy and any backups are verified, go online with the correct account and select **Force Clean Local Reset** from the database status menu. This discards local edits still in the database. Allow the initial download to finish and verify the practice data and new checkpoints. Repeat only on affected devices.
+
+See [installation and restore](../development/oosync-workflow.md#incremental-delivery-rollout) and [the worked example](../../ARCHITECTURE.md#practice-replication).
 
 ## Sync Queue
 
-### Schema
-
-```typescript
-interface SyncQueueItem {
-  id: string;
-  tableName: SyncableTable;
-  operation: "insert" | "update" | "delete";
-  recordData: string; // JSON
-  status: "pending" | "synced" | "failed";
-  retryCount: number;
-  lastError: string | null;
-  createdAt: string;
-  lastModifiedAt: string;
-}
-```
-
-### Queueing Writes
-
-```typescript
-import { queueSync } from "./queue";
-
-// After local database write:
-await queueSync(db, "practice_record", "insert", {
-  id: recordId,
-  tuneRef: tuneId,
-  repertoireRef: repertoireId,
-  practiced: timestamp,
-  quality: 3,
-  // ... all fields
-});
-```
-
-### Queue Processing
-
-Queue items processed in FIFO order with retry logic:
-
-```typescript
-const pendingItems = await getPendingSyncItems(db, batchSize);
-
-for (const item of pendingItems) {
-  try {
-    await processQueueItem(item);
-    await markSynced(db, item.id);
-  } catch (error) {
-    await updateSyncStatus(db, item.id, "failed", error.message);
-  }
-}
-```
+SQLite triggers record insert, update and delete operations in `sync_push_queue`. The engine reads live values for inserts and updates. Deletes carry the original key. Never clear a queue manually as a sync repair.
 
 ## Sync Engine
 
-### Field Transformation
-
-Local camelCase ↔ Remote snake_case:
-
-```typescript
-function transformLocalToRemote(record: any): any {
-  const transformed: any = {};
-  for (const [key, value] of Object.entries(record)) {
-    const snakeKey = key.replace(/([A-Z])/g, "_$1").toLowerCase();
-    transformed[snakeKey] = value;
-  }
-  return transformed;
-}
-```
-
-### Processing Queue Items
-
-```typescript
-async function processQueueItem(item: SyncQueueItem): Promise<void> {
-  const table = supabase.from(item.tableName);
-  const data = transformLocalToRemote(JSON.parse(item.recordData));
-
-  switch (item.operation) {
-    case "insert":
-    case "update":
-      await table.upsert(data);
-      break;
-    case "delete":
-      await table.delete().eq("id", data.id);
-      break;
-  }
-}
-```
-
-### Composite Key Handling
-
-Some tables use composite keys:
-
-```typescript
-const compositeKeyTables = {
-  repertoire_tune: ["repertoire_ref", "tune_ref"],
-  daily_practice_queue: ["user_ref", "repertoire_ref", "window_start_utc", "tune_ref"],
-};
-
-// Delete with composite key
-await table.delete().match({
-  repertoire_ref: data.repertoire_ref,
-  tune_ref: data.tune_ref,
-});
-```
-
-## Critical Rules
+Adapters map snake_case database columns to camelCase payloads. The Worker resolves tables and conflict targets from generated metadata. `daily_practice_queue` uses `id` as its primary key and `(user_ref, repertoire_ref, window_start_utc, tune_ref)` as its natural conflict target. A submitted unused ID may replace the existing ID where ownership and references allow. Draft deletes require all four columns `(tune_id, user_id, repertoire_id, queue_entry_id)`. A surviving child reference can block a parent replacement.
 
 ## Current Data Visibility Semantics
 
-TuneTrees is offline-first and syncs rows into a local SQLite WASM database.
-To keep the local database privacy-safe and deterministic, the sync layer must
-ensure that the client never receives rows that contain other users' IDs.
+The Worker scopes personal rows to the signed-in owner. The tune rule includes selected public genres, public tunes referenced by the owner's server drafts and the owner's own private tunes. A reference cannot authorize another user's private tune. Only the server can supply `draftTuneIds`. Catalog display still applies local genre preferences.
 
-Today (December 2025) we are not implementing cross-user sharing of `reference`
-or `note` rows.
+Use generated rules and the configured RPCs for shared annotations. An annotation's visibility does not grant permission to write the associated private record.
 
-### `reference` and `note` "public" columns
+## Persistence
 
-For now, the `public` columns on the `reference` and `note` tables are **ignored**
-for visibility and sync.
+SQLite writes enqueue changes via triggers. Persist the image after local mutations. Keep trigger suppression confined to synchronous replica or maintenance work. A suppressed user edit must explicitly enqueue its key and operation atomically or roll back.
 
-- A row is considered **system/legacy** only when its `user_ref` is `NULL`.
-- A row is considered **user-owned** only when its `user_ref` matches the current
-  logged-in user.
-- Rows with `user_ref` set to a different user must never be synced down to the
-  client.
-
-This is enforced in the worker's per-table filters and mirrored in client-side
-queries.
-
-### 1. Sync Up Before Sync Down
-
-**Why?** Prevents "zombie records" where deleted items reappear.
-
-```typescript
-async syncDown(): Promise<SyncResult> {
-  // CRITICAL: Check for pending changes first
-  const stats = await getSyncQueueStats();
-  if (stats.pending > 0) {
-    const uploadResult = await syncUp();
-    if (!uploadResult.success) {
-      throw new Error("Cannot syncDown: pending changes failed to upload");
-    }
-  }
-  
-  // Now safe to download
-  return await pullRemoteChanges();
-}
-```
-
-### 2. Always Persist After Writes
-
-```typescript
-// After any database modification:
-await db.run(sql`UPDATE ...`);
-await queueSync(db, tableName, operation, data);
-await persistDb();  // <-- Required!
-```
-
-### 3. Immutable Practice Records
+### Immutable Practice Records
 
 `practice_record` rows are never updated or deleted. Each practice event creates a new row.
 
@@ -269,74 +138,14 @@ class RealtimeManager {
 
 ## Conflict Resolution
 
-**Strategy:** Last-write-wins based on `last_modified_at`
-
-When Supabase returns a conflict:
-1. Compare timestamps
-2. Keep the record with the later timestamp
-3. Log the conflict for debugging
-
-```typescript
-// Supabase upsert handles this via ON CONFLICT
-await table.upsert(data, { onConflict: "id" });
-```
+Clean queue entries and drafts take accepted server state. Legacy comparisons use `last_modified_at`. Postgres constraints and configured upsert policies still decide which writes succeed. There is no conflict arbiter or guarantee that a stale edit cannot recreate a row.
 
 ## Error Handling
 
-### Retry Logic
-
-Failed items retry with exponential backoff:
-
-```typescript
-const retryDelays = [1, 5, 15, 60]; // minutes
-
-async function retryFailedItems(): Promise<void> {
-  const failedItems = await getFailedSyncItems(db);
-  for (const item of failedItems) {
-    if (shouldRetry(item)) {
-      await processQueueItem(item);
-    }
-  }
-}
-```
-
-### Error Categories
-
-| Error | Action |
-|-------|--------|
-| Network error | Retry later |
-| Auth expired | Refresh token, retry |
-| Constraint violation | Log, skip item |
-| Unknown error | Log, mark failed |
+On a failed upload keep the local work and inspect the error. An interrupted download leaves the checkpoint behind. A later regular sync reads current state again. There is no per-key rejection recovery protocol.
 
 ## Debugging
 
-### View Sync Queue
-
-```typescript
-// In browser console
-const db = window.__tunetrees_db__;
-const pending = await db.all(sql`SELECT * FROM sync_queue WHERE status = 'pending'`);
-console.table(pending);
-```
-
-### Force Sync
-
-```typescript
-// Via AuthContext
-const { forceSyncUp, forceSyncDown } = useAuth();
-await forceSyncUp();
-```
-
-### Logging
-
-Enable verbose logging:
-
-```typescript
-// SyncEngine constructor
-this.debug = true; // or check localStorage
-```
-
----
+Use the [SQLite queries above](#incremental-delivery) on the affected device. Set `VITE_SYNC_DIAGNOSTICS=true` in a local build for transport diagnostics. A manual full download uses `forceSyncDown({full: true})` and preserves the outbox.
 
 For high-level architecture, see [development/architecture.md](../development/architecture.md).
