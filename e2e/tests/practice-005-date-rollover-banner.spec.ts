@@ -1,3 +1,4 @@
+/** PRACTICE-005 (high priority) checks rollover, deliberate Start, draft retention and queue removal. */
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { expect } from "@playwright/test";
@@ -413,7 +414,10 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     context,
     testUser,
   }) => {
-    const source = await getQueueSnapshot(page, testUser.repertoireId);
+    const source = await page.evaluate(
+      (rep) => window.__ttTestApi!.getQueueInfo(rep),
+      testUser.repertoireId
+    );
     const tune = primaryTuneIds[0];
     await ttPage.setRowEvaluation(
       ttPage.getRowInPracticeGridByTuneId(tune),
@@ -443,7 +447,7 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     await ttPage.openTodaysQueue();
     await ttPage.openPracticeQueuePicker();
     const original = new Date(
-      `${source.windowStartUtc.slice(0, 10)}T12:00:00`
+      `${source.queueDate}T12:00:00`
     ).toLocaleDateString("en-US", { dateStyle: "long" });
     await page
       .getByRole("dialog", { name: "Select Practice Queue" })

@@ -1,3 +1,4 @@
+/** SYNC-005 (high priority) checks saved queue identity and local dates across time zones. */
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { expect } from "@playwright/test";
@@ -336,6 +337,7 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
     await picker
       .getByRole("button", { name: "Start Today’s Queue", exact: true })
       .click();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });
     await expect(picker.getByTestId("practice-today-open")).toBeVisible({
       timeout: 10000,

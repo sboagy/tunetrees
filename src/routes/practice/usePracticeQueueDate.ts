@@ -1,3 +1,4 @@
+/** Resolve saved queue selection, paged history and navigation ownership as practice data changes. */
 import {
   type Accessor,
   batch,
@@ -214,7 +215,10 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     const all = windows(),
       boundary = all[limit() - 1]?.queueDate;
     return all.filter(
-      (window, index) => index < limit() || window.queueDate === boundary
+      (window, index) =>
+        index < limit() ||
+        window.queueDate === boundary ||
+        window.queueDate === selectedWindow()?.queueDate
     );
   }
   return {

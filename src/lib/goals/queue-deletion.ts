@@ -1,3 +1,4 @@
+/** Snapshot a single queue for confirmation, then recheck it before removing its drafts and retiring its entries. */
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { SqliteDatabase } from "../db/client-sqlite";
 import { practiceTimestampSql } from "../db/practice-history-sql";
@@ -82,9 +83,8 @@ export function reviewQueueDeletion(
   };
 }
 
-/** Staging trial only. Retire parents through the ordinary UPDATE outbox so
- * the natural key can be reused. The pinned Worker cannot guarantee delivery
- * of discarded drafts or late offline changes to returning peers (#95/#96). */
+/** Retire entries through the update outbox so Start can reuse their natural
+ * keys. Draft removals propagate through the complete draft replica. */
 export function deleteReviewedQueue(
   db: SqliteDatabase,
   owner: string,
@@ -124,4 +124,5 @@ export function deleteReviewedQueue(
       .run();
   }
   forgetQueue(owner, repertoire, window.windowStartUtc);
+  return review.ids.length > 0;
 }

@@ -347,7 +347,7 @@ const PracticePage: Component = () => {
       return "Retry the failed rating before changing queues.";
     if (canStart()) return undefined;
     return queueReady.error
-      ? "Open Most Recent Queue to retry loading your saved queues."
+      ? "Could not load your saved queues."
       : "Waiting for your saved queues to load.";
   };
 
@@ -378,13 +378,6 @@ const PracticePage: Component = () => {
     });
   }
 
-  // Keep the destructive trial off production while incremental sync cannot
-  // deliver discarded drafts to a previously synced device.
-  const deletionTrial =
-    globalThis.location.hostname === "staging.tunetrees.com" ||
-    /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(
-      import.meta.env.VITE_SUPABASE_URL ?? ""
-    );
   function prepareDelete(window: ActiveQueueWindowSummary) {
     const owns = captureQueueSelection();
     const db = localDb(),
@@ -402,7 +395,7 @@ const PracticePage: Component = () => {
     return {
       ratings,
       hasText,
-      synced: ids.length > 0,
+      localOnly: ids.length === 0,
       proceed: async () => {
         try {
           await runGoalQueueCommand(
@@ -446,12 +439,17 @@ const PracticePage: Component = () => {
         ? readUnfinishedPractice(db, owner, repertoire, source.windowStartUtc)
         : { unrated: 0, ratings: 0 };
     const work = readWork();
+    const sameDay = () =>
+      deviceTimeZone() === zone && dayLabel(getPracticeDate(), zone) === label;
     const matchesReview = () => {
       if (
         !owns() ||
         startUnavailableReason() ||
-        deviceTimeZone() !== zone ||
-        dayLabel(getPracticeDate(), zone) !== label
+        !sameDay() ||
+        !sameQueueDestination(
+          source ?? undefined,
+          selectedWindow() ?? undefined
+        )
       )
         return false;
       const windows = readQueueWindows(db, owner, repertoire);
@@ -486,7 +484,7 @@ const PracticePage: Component = () => {
             { kind: "load" },
             matchesReview
           );
-          if (!owns()) throw changed();
+          if (!owns() || !sameDay()) throw changed();
           selectStarted(result.window);
           incrementPracticeListStagedChanged();
           return queueNoticeText(result);
@@ -494,6 +492,7 @@ const PracticePage: Component = () => {
           onRecoveredStart = (saved) => {
             if (
               owns() &&
+              sameDay() &&
               saved?.kind === "load" &&
               saved.repertoireId === repertoire &&
               normalizePracticeTimestamp(saved.result.window.windowStartUtc) ===
@@ -549,7 +548,8 @@ const PracticePage: Component = () => {
         onFlashcardFieldVisibilityChange={setFlashcardFieldVisibility}
         today={wallClockDate()}
         getSaveRecovery={getSaveRecovery}
-        prepareDelete={deletionTrial ? prepareDelete : undefined}
+        retryLoad={queueReady.error ? () => selectLatestQueueDate() : undefined}
+        prepareDelete={prepareDelete}
         prepareStart={prepareStart}
       />
 

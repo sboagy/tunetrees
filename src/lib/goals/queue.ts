@@ -1,3 +1,4 @@
+/** Allocate and refresh practice queues, apply reviewed deletions and persist SQLite mutations. */
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { persistDb, type SqliteDatabase } from "../db/client-sqlite";
 import {
@@ -345,7 +346,7 @@ export async function updateGoalPracticeQueue(
   if (action.kind === "delete") {
     const window = request.window;
     if (!window) throw new Error("Select a saved practice queue to delete.");
-    db.transaction(() => {
+    const hasEntries = db.transaction(() =>
       deleteReviewedQueue(
         db,
         request.userId,
@@ -353,15 +354,17 @@ export async function updateGoalPracticeQueue(
         window,
         action,
         (request.now ?? new Date()).toISOString()
-      );
-    });
-    return persistGoalQueueResult({
+      )
+    );
+    const result: GoalQueueResult = {
       window,
       rows: [],
       addedTuneIds: [],
       shortfalls: [],
       notices: [],
-    });
+    };
+    // Removing a marker-only queue already persisted its only state in localStorage.
+    return hasEntries ? persistGoalQueueResult(result) : result;
   }
   const result: GoalQueueResult = db.transaction(() => {
     const allRows = readRows(db, request);

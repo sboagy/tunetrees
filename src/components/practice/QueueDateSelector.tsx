@@ -6,6 +6,7 @@
  * - Recent queue history
  * - Custom Date picker
  * - Start or open today's queue
+ * - Preview and delete an exact saved queue
  * - Refresh the selected date's default queue
  *
  * @module components/practice/QueueDateSelector
@@ -81,9 +82,10 @@ export interface QueueDateSelectorProps {
   prepareDelete?: (target: ActiveQueueWindowSummary) => {
     ratings: number;
     hasText: boolean;
-    synced: boolean;
+    localOnly: boolean;
     proceed: QueueAction;
   };
+  retryLoad?: QueueAction;
   prepareStart?: () => StartReview;
   startUnavailableReason?: string;
   hasMoreRecentQueues: boolean;
@@ -301,15 +303,15 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
       const consequence = losses.length
         ? `This will discard ${losses.join(" and ")}.`
         : "There are no unsubmitted ratings.";
-      const warning = review.synced
-        ? " Use one device for this trial. Other devices may still show this queue or its ratings after sync."
-        : " This empty queue is saved only on this device.";
+      const scope = review.localOnly
+        ? " This empty queue is saved only on this device."
+        : " If you practice on other devices, sync them before deleting.";
       actionOpener = opener;
       setConfirmation({
         title: "Delete Practice Queue?",
         label: "Delete Queue",
         destructive: true,
-        message: `${description}. ${consequence} Your repertoire, saved notes, submitted practice, schedules and other queues will stay.${warning}`,
+        message: `${description}. ${consequence} Your repertoire, saved notes, submitted practice, schedules and other queues will stay.${scope}`,
         proceed: async () => {
           await review.proceed();
           return `Deleted queue on this device: ${description}.`;
@@ -639,7 +641,9 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                   <Show
                     when={props.recentWindows.length > 0}
                     fallback={
-                      <p class="text-sm">No saved queues on this device.</p>
+                      <Show when={!props.retryLoad}>
+                        <p class="text-sm">No saved queues on this device.</p>
+                      </Show>
                     }
                   >
                     <div class="space-y-2">
@@ -866,7 +870,11 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                     variant="outline"
                     class="min-h-11"
                     data-testid="practice-start-queue"
-                    disabled={busy() || !!props.startUnavailableReason}
+                    disabled={
+                      busy() ||
+                      !props.prepareStart ||
+                      !!props.startUnavailableReason
+                    }
                     aria-busy={busy()}
                     onClick={(e) => start(e.currentTarget)}
                   >
@@ -875,6 +883,18 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 </Show>
                 <Show when={props.startUnavailableReason}>
                   <p class="text-sm">{props.startUnavailableReason}</p>
+                </Show>
+                <Show when={props.retryLoad}>
+                  {(retry) => (
+                    <Button
+                      variant="outline"
+                      class="min-h-11"
+                      disabled={busy()}
+                      onClick={() => execute(retry())}
+                    >
+                      Retry Loading Queues
+                    </Button>
+                  )}
                 </Show>
                 <Show when={!busy() && props.getSaveRecovery?.()}>
                   {(retry) => (
@@ -968,6 +988,11 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 </div>
                 <AlertDialogDescription>
                   {confirmation()?.message}
+                  <Show when={busy()}>
+                    <output class="block mt-2">
+                      {confirmation()?.label} in progress…
+                    </output>
+                  </Show>
                 </AlertDialogDescription>
                 <div class="flex flex-wrap justify-end gap-2">
                   <Button

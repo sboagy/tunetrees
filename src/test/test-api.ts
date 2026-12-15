@@ -1035,6 +1035,24 @@ async function seedSetlistsScenario(input: SeedSetlistsScenarioInput) {
   };
 }
 
+/** Inspect draft ownership even if a retired parent has vanished from the practice grid. */
+async function getDraftEntryIds(repertoireId: string) {
+  const db = await ensureDb();
+  const userId = await resolveUserId(db);
+  return db
+    .select({ id: tableTransientData.queueEntryId })
+    .from(tableTransientData)
+    .where(
+      and(
+        eq(tableTransientData.userId, userId),
+        eq(tableTransientData.repertoireId, repertoireId)
+      )
+    )
+    .orderBy(tableTransientData.queueEntryId)
+    .all()
+    .map((row) => row.id);
+}
+
 /** Recovery fixtures modify only the current test user's already-staged draft. */
 async function getPracticeDraft(
   repertoireId: string,
@@ -1150,6 +1168,7 @@ declare global {
       seedSchedulingPlugin: (input?: SeedSchedulingPluginInput) => Promise<{
         id: string;
       }>;
+      getDraftEntryIds: typeof getDraftEntryIds;
       getPracticeDraft: typeof getPracticeDraft;
       seedPracticeSubmissionRecovery: typeof seedPracticeSubmissionRecovery;
       seedPracticeHistory: (input: {
@@ -1555,6 +1574,7 @@ if (globalThis.window !== undefined) {
       },
       refreshPracticeQueue,
       seedSchedulingPlugin,
+      getDraftEntryIds,
       getPracticeDraft,
       seedPracticeSubmissionRecovery,
       seedPracticeHistory: async ({

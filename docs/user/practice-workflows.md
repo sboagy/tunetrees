@@ -24,6 +24,15 @@ Choose **Start Today’s Queue**. TuneTrees picks from your repertoire using due
 </details>
 
 <details>
+<summary>How do I delete a queue I started by mistake?</summary>
+
+Open **Select Practice Queue**. Check the tunes, then choose **⋮ → Delete Queue** on that queue’s row. Check the date and creation time before confirming.
+
+You’ll lose that queue’s unsubmitted ratings. Your repertoire, saved notes, submitted practice and other queues stay. If you use two devices, sync both before deleting.
+
+</details>
+
+<details>
 <summary>How do I play a submitted tune again?</summary>
 
 Open the original queue. Turn on **Show Submitted**. Open the tune’s rating and choose **Practice Again**. Play, rate and **Submit** to save another attempt.

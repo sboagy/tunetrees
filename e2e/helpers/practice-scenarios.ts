@@ -1,4 +1,3 @@
-import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 /**
  * Practice Queue Test Scenarios
  *
@@ -13,6 +12,7 @@ import postgres from "postgres";
 import { CATALOG_INSTRUMENT_IRISH_FLUTE_ID } from "../../src/lib/db/catalog-instrument-ids.js";
 import type { DailyGoalSettings } from "../../src/lib/goals/config";
 import { runInOrder } from "../../src/lib/utils/run-in-order";
+import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 import { setOfflineForTest } from "./sync-error-guard";
 
 log.setLevel("info");
@@ -1621,7 +1621,14 @@ export async function setupForPracticeTestsParallel(
           try {
             await practicePage.openTodaysQueue();
           } catch (error) {
-            if (!(await practiceGrid.isVisible())) throw error;
+            // Only tolerate a queue that arrived before the picker opened.
+            if (
+              !(await practiceGrid.isVisible()) ||
+              (await page
+                .getByTestId("queue-date-selector-backdrop")
+                .isVisible())
+            )
+              throw error;
           }
           await page.waitForLoadState("networkidle", { timeout: 15000 });
         }

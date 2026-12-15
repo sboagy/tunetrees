@@ -1,3 +1,4 @@
+/** Submit staged practice and handle recovery, adding tunes and refreshing a reviewed queue. */
 import { type Accessor, createSignal, onCleanup } from "solid-js";
 import { toast } from "solid-sonner";
 import type { SqliteDatabase } from "../../lib/db/client-sqlite";
@@ -18,6 +19,11 @@ import {
   clearReviewedDraftNotes,
   stageGoalPracticeEvaluation,
 } from "../../lib/goals/staging";
+import {
+  defaultQueueForDate,
+  readQueueWindows,
+  sameQueueDestination,
+} from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
 import type { QueueWindow } from "../../lib/utils/practice-day";
 import { runInOrder } from "../../lib/utils/run-in-order";
@@ -396,7 +402,16 @@ export function usePracticeSubmit(
       db,
       { userId, repertoireId, practiceDate, window },
       { kind: "refresh" },
-      isCurrent
+      // Sync can change the default sibling while Refresh waits for an earlier command.
+      () =>
+        isCurrent() &&
+        sameQueueDestination(
+          window,
+          defaultQueueForDate(
+            readQueueWindows(db, userId, repertoireId),
+            window.queueDate
+          )
+        )
     );
     if (!isCurrent()) return;
     props.incrementPracticeListStagedChanged();

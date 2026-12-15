@@ -1,3 +1,4 @@
+/** Verify picker navigation, keyboard focus and confirmations against exact saved queues. */
 import {
   cleanup,
   fireEvent,
@@ -278,7 +279,7 @@ it("confirms only the reviewed row, cancelling first without switching queues", 
   const prepareDelete = vi.fn(() => ({
     ratings: 2,
     hasText: true,
-    synced: true,
+    localOnly: false,
     proceed,
   }));
   const navigate = vi.fn();
@@ -301,6 +302,7 @@ it("confirms only the reviewed row, cancelling first without switching queues", 
   };
   const prompt = await request();
   expect(prompt.textContent).toContain("Europe/Paris");
+  expect(prompt.textContent).toContain("sync them before deleting");
   expect(prompt.textContent).toContain(
     "2 unsubmitted ratings and unsaved entry text"
   );
@@ -320,4 +322,54 @@ it("confirms only the reviewed row, cancelling first without switching queues", 
   expect(
     (await screen.findByRole("button", { current: true })).textContent
   ).toContain("America/New_York");
+});
+
+it("explains a device-only empty queue and lets the keyboard cancel safely", async () => {
+  const user = userEvent.setup();
+  const empty = { ...saved("UTC"), rowCount: 0, hasIncompleteRows: false };
+  const proceed = vi.fn();
+  setup({
+    selectedWindow: empty,
+    recentWindows: [empty],
+    prepareDelete: () => ({
+      ratings: 0,
+      hasText: false,
+      localOnly: true,
+      proceed,
+    }),
+  });
+  await user.click(screen.getByText("Choose queue"));
+  const more = screen.getByRole("button", { name: /^More Actions/ });
+  more.focus();
+  await user.keyboard("{Enter}");
+  const item = await screen.findByRole("menuitem", { name: "Delete Queue" });
+  await vi.waitFor(() => expect(document.activeElement).toBe(item));
+  await user.keyboard("{Enter}");
+  const prompt = await screen.findByRole("alertdialog");
+  expect(prompt.textContent).toContain("no unsubmitted ratings");
+  expect(prompt.textContent).toContain("saved only on this device");
+  await vi.waitFor(() =>
+    expect(document.activeElement).toBe(screen.getByText("Cancel"))
+  );
+  await user.keyboard("{Enter}");
+  await vi.waitFor(() => expect(document.activeElement).toBe(more));
+  expect(proceed).not.toHaveBeenCalled();
+});
+
+it("offers a retry instead of an empty state when the first inventory read fails", async () => {
+  const user = userEvent.setup();
+  const retryLoad = vi.fn();
+  setup({
+    retryLoad,
+    startUnavailableReason: "Could not load your saved queues.",
+  });
+  await user.click(screen.getByText("Choose queue"));
+  expect(screen.queryByText("No saved queues on this device.")).toBeNull();
+  expect(
+    screen.getByTestId("practice-start-queue").hasAttribute("disabled")
+  ).toBe(true);
+  await user.click(
+    screen.getByRole("button", { name: "Retry Loading Queues" })
+  );
+  expect(retryLoad).toHaveBeenCalledOnce();
 });

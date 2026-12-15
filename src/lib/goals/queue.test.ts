@@ -1,3 +1,4 @@
+/** Exercise goal-based queue allocation, persistence, recovery and exact-window deletion in SQLite. */
 import { readFileSync } from "node:fs";
 import {
   createSqliteWasmDatabase,
@@ -778,7 +779,7 @@ it.each(["Pacific/Kiritimati", "Pacific/Auckland"])(
   }
 );
 
-describe("whole-queue deletion trial", () => {
+describe("whole-queue deletion", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
   const windows = () => readQueueWindows(db, "owner", "rep");
@@ -908,6 +909,8 @@ describe("whole-queue deletion trial", () => {
       "TT_EMPTY_QUEUE_WINDOW:owner:rep",
       "2026-11-14T12:00:00Z"
     );
+    saveSelection("owner", "rep", windows()[0], true);
+    const original = readSelection("owner", "rep");
     const deletion = review();
     const write = vi
       .spyOn(Storage.prototype, "setItem")
@@ -917,11 +920,14 @@ describe("whole-queue deletion trial", () => {
     try {
       await expect(deletion.proceed()).rejects.toThrow("Check browser storage");
       expect(windows()).toHaveLength(1);
+      expect(readSelection("owner", "rep")).toEqual(original);
     } finally {
       write.mockRestore();
     }
     await deletion.proceed();
     expect(windows()).toEqual([]);
+    expect(readSelection("owner", "rep")).toBeNull();
+    expect(persistDb).not.toHaveBeenCalled();
   });
 
   it("rejects replay of an old confirmation after restarting and rating again", async () => {

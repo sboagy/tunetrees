@@ -1,3 +1,4 @@
+/** Store exact queue selections and device-only empty windows per musician and repertoire. */
 import { type QueueWindow, storedDayLabel } from "./practice-day";
 import { normalizePracticeTimestamp as utc } from "./practice-history";
 
@@ -144,15 +145,16 @@ export function forgetQueue(owner: string, repertoire: string, start: string) {
   const markers = readEmptyWindows(owner, repertoire);
   const remaining = markers.filter((w) => utc(w.windowStartUtc) !== utc(start));
   try {
-    if (selection?.start === utc(start)) {
-      const key = queueSelectionKey(owner, repertoire);
-      globalThis.localStorage.removeItem(key);
-      pendingPreferences.delete(key);
-    }
     if (remaining.length !== markers.length) {
       // Keep [] to suppress the legacy single-window fallback.
       const key = `TT_EMPTY_WINDOWS:${owner}:${repertoire}`;
       globalThis.localStorage.setItem(key, JSON.stringify(remaining));
+      pendingPreferences.delete(key);
+    }
+    // Keep the user's selection intact if the marker write above fails.
+    if (selection?.start === utc(start)) {
+      const key = queueSelectionKey(owner, repertoire);
+      globalThis.localStorage.removeItem(key);
       pendingPreferences.delete(key);
     }
   } catch (cause) {

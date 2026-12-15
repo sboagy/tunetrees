@@ -8,7 +8,7 @@
  * - Submit button (enabled when evaluations > 0)
  * - Display Submitted toggle
  * - Add Tunes button
- * - Queue date selector (Yesterday, Today, Tomorrow, Custom Date, Reset)
+ * - Queue picker with preview, Start, Refresh and Delete
  * - Flashcard Mode toggle
  * - Columns menu
  * - Responsive design
@@ -67,7 +67,11 @@ const PracticeHelpDialog = lazy(() => import("./PracticeHelpDialog"));
 export interface PracticeControlBannerProps
   extends Pick<
     QueueDateSelectorProps,
-    "getSaveRecovery" | "prepareStart" | "prepareDelete" | "preview"
+    | "getSaveRecovery"
+    | "prepareStart"
+    | "prepareDelete"
+    | "preview"
+    | "retryLoad"
   > {
   /** Number of evaluations staged for submit */
   evaluationsCount?: number;
@@ -544,6 +548,8 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
                 type="button"
                 class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL} min-h-11 min-w-11`}
                 aria-label="Practice Help"
+                aria-expanded={showHelp()}
+                aria-controls={showHelp() ? "practice-toolbar-help" : undefined}
                 aria-haspopup="dialog"
                 data-testid="practice-help"
                 onClick={() => setShowHelp(true)}
@@ -628,6 +634,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
         captureQueueSelection={props.captureQueueSelection}
         todayWindow={props.todayWindow}
         getSaveRecovery={props.getSaveRecovery}
+        retryLoad={props.retryLoad}
         prepareDelete={props.prepareDelete}
         preview={props.preview}
         prepareStart={props.prepareStart}
@@ -642,6 +649,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
 
       <Show when={showHelp()}>
         <PracticeHelpDialog
+          contentId="practice-toolbar-help"
           onClose={() => setShowHelp(false)}
           restoreFocus={() =>
             (isMobile() ? mobileOverflowButtonRef : helpButtonRef)?.focus()
