@@ -1,3 +1,8 @@
+/**
+ * Verify that removing a genre preserves user-owned data and the catalog
+ * rows still needed by personal practice records.
+ */
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SqliteDatabase } from "../../../src/lib/db/client-sqlite";
 import { purgeLocalCatalogForGenres } from "../../../src/lib/db/queries/user-genre-selection";
@@ -48,7 +53,7 @@ describe("catalog purge ownership", () => {
   it("does not yield partway through an authorized deletion batch", async () => {
     let current = true;
     let deletionsBeforeOwnershipChanged = 0;
-    mocks.raw.mockResolvedValue({});
+    mocks.raw.mockResolvedValue({ run: vi.fn() });
     mocks.remove.mockImplementationOnce(() => {
       queueMicrotask(() => {
         deletionsBeforeOwnershipChanged = mocks.remove.mock.calls.length;
@@ -56,7 +61,7 @@ describe("catalog purge ownership", () => {
       });
     });
     await purgeLocalCatalogForGenres(db, "owner", ["irish"], () => current);
-    expect(deletionsBeforeOwnershipChanged).toBe(9);
-    expect(mocks.remove).toHaveBeenCalledTimes(9);
+    expect(deletionsBeforeOwnershipChanged).toBe(7);
+    expect(mocks.remove).toHaveBeenCalledTimes(7);
   });
 });

@@ -70,9 +70,10 @@ ambiguity. Existing links are preserved. This is the developer-approved best-eff
 of the original submission. It applies no timezone correction or static mapping.
 Ambiguous, damaged or partial/new-format evidence is reported, never guessed from
 the latest record. Writers rederive evidence under queue/history locks, even on
-retries, and compare the complete returned queue row. Goal-ID backfills are excluded
-from event evidence comparison; other content changes invalidate it. Only the
-displayed-event reference changes. Allocation snapshots and selection reasons belong
+retries, and compare every queue field except `oosync_revision`. The server advances
+that delivery counter when the writer links the displayed event. All other queue
+content must stay unchanged. Event evidence checks allow only the goal-ID backfill.
+Allocation snapshots and selection reasons belong
 to runtime queue integration, not historical inference by this migration.
 
 Any server `table_transient_data` row blocks preparation/application, including

@@ -138,7 +138,7 @@ await page.context().setOffline(false); // Go online
 ### Sync Verification
 
 Tests verify sync completion by checking:
-1. `sync_outbox` table is empty
+1. `sync_push_queue` table is empty
 2. Local SQLite matches Supabase
 3. No sync errors occurred
 
@@ -164,7 +164,7 @@ Extended timeouts are used for offline tests:
 ### Debug Tools
 
 ```typescript
-// Log sync_outbox count
+// Log sync_push_queue count
 const count = await getSyncOutboxCount(page);
 console.log(`Pending: ${count}`);
 
@@ -206,3 +206,6 @@ When adding new offline tests:
 
 **Status**: In Progress (4/22 tests implemented)  
 **Last Updated**: December 13, 2025
+
+
+See [incremental delivery and outbox diagnostics](../../docs/reference/sync.md#incremental-delivery). SYNC-006 checks two devices across offline reconnect and Submit. Use the matching Worker and browser build with exclusive test fixtures.

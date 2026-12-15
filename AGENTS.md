@@ -6,9 +6,19 @@ Global execution guardrails (loop prevention, patch hygiene, type-safety default
 
 `ARCHITECTURE.md` is the top-level cross-cutting architecture guide for agents. Read it before making changes that affect sync/codegen boundaries, runtime data flow, generated artifacts, or repository responsibilities. If those areas change, update `ARCHITECTURE.md` in the same change unless it remains accurate as written.
 
+## File descriptions across the Rhizome ecosystem
+
+When creating or changing a file, check that a reviewer can tell its purpose from the top. Add a concise description if missing and correct stale descriptions. For larger files, name the main parts and explain how they work together. Include tests, scripts and generated code.
+
+Use the file's native comment syntax before imports, keeping shebangs, required directives and generated warnings in place. A clear title and introduction suffice for documentation. For formats without comments, such as strict JSON, use the surrounding documentation. Put generated descriptions in the generator template and verify the regenerated output. Never hand-edit generated files.
+
+## Synchronization complexity
+
+Before proposing, implementing or reviewing sync changes, read and apply the [synchronization design philosophy and complexity constraints](ARCHITECTURE.md#synchronization-design-philosophy-and-complexity-constraints). Identify the required behavior at risk. A documented limitation can resolve a finding. Seek developer approval before expanding the sync architecture or its guarantees.
+
 ## Instruction Hierarchy
 
-Root (this file) → `src/AGENTS.md` (UI) → `tests/AGENTS.md` (unit) → `e2e/AGENTS.md` (E2E) → `oosync/AGENTS.md` (sync codegen + worker boundaries) → `sql_scripts/AGENTS.md` (views/migrations).
+Root (this file) → `src/AGENTS.md` (UI) → `tests/AGENTS.md` (unit) → `e2e/AGENTS.md` (E2E) → the standalone oosync repository’s `AGENTS.md` (sync codegen and Worker boundaries) → `sql_scripts/AGENTS.md` (views/migrations).
 
 The `legacy/` directory is reference-only. Do not modify legacy code for new work.
 
@@ -33,7 +43,7 @@ The `legacy/` directory is reference-only. Do not modify legacy code for new wor
 2. Writes enqueue into outbox; sync engine pushes to Supabase via worker.
 3. Remote changes flow back via worker (and/or Realtime) and are applied to local SQLite.
 
-Default conflict policy is last-write-wins, with explicit conflict tracking in the sync layer.
+Queue entries and draft ratings follow accepted server state once local work is confirmed. Legacy updates retain timestamp comparisons. See [practice replication](ARCHITECTURE.md#practice-replication).
 
 ## Local SQLite (sqlite-wasm) + Drizzle Patterns
 
@@ -46,19 +56,9 @@ Default conflict policy is last-write-wins, with explicit conflict tracking in t
 
 ## Sync System Overview
 
-Primary components:
-
-- `src/lib/sync/engine.ts`: orchestrates push/pull, retries, ordering, conflict handling.
-- `src/lib/sync/outbox.ts`: durable local outbox queue.
-- `src/lib/sync/adapters.ts`: per-table transformation rules (camelCase local ↔ snake_case remote).
-- `src/lib/sync/worker-client.ts`: client for the worker endpoint.
-- `worker/`: app-facing Cloudflare Worker package that imports worker implementation from the linked `oosync` package (`@oosync-worker/*`).
-
-### Adapter Pattern (Per-Table, Cached)
-
-- Adapters are the single place for casing conversions and special-case normalization.
-- Use `getAdapter(tableName)` from `src/lib/sync/adapters.ts` instead of re-implementing casing rules.
-- Table metadata comes from `@sync-schema/table-meta` (generated contract).
+- In TuneTrees, `src/lib/sync/` connects the browser runtime, limits catalog refreshes and tracks which session owns completion. `worker/src/index.ts` wires generated metadata and policy into the generic Worker.
+- In the standalone oosync repository, `src/sync/engine.ts` coordinates the exchange, `outbox.ts` tracks pending edits and `worker-client.ts` sends requests. `row-cycle.ts` collects complete replica pages and `row-apply.ts` commits them with SQLite checkpoints.
+- Use oosync’s schema adapters for casing and normalization. TuneTrees consumes generated table metadata through `@sync-schema/table-meta`.
 
 ### Generated Contract / Codegen
 
@@ -132,6 +132,6 @@ If no backward-compatible solution is obvious, do not quietly generate a destruc
 ## What To Read First For Changes
 
 - Architecture / repo-boundary changes: start with `ARCHITECTURE.md`, then this file, then the relevant scoped `AGENTS.md`.
-- Sync changes: start with `oosync/AGENTS.md`, then `src/lib/sync/*`, then generated artifacts.
+- Sync changes: read the standalone oosync instructions for library changes. Check TuneTrees wiring in `src/lib/sync/` and the generated artifacts.
 - DB schema changes: check `drizzle/` + regenerate schema contract, then verify sync + views.
 - UI changes/audits: read `docs/design/tunetrees-design-system.md`, then `src/AGENTS.md`; verify applicable rules and preserve stable E2E selectors.

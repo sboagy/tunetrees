@@ -22,11 +22,7 @@ Why this is used:
 
 ## CI behavior
 
-CI installs dependencies using only:
-
-- `npm ci`
-
-There is no `.deps/oosync` checkout, branch mapping, or fallback logic in workflows.
+Release installs use `npm ci` with the lockfile. The integration workflow also resolves and links sibling checkouts for coordinated branch testing. Check `.github/workflows/ci.yml` for the selected refs.
 
 ## Updating TuneTrees to a new oosync ref
 
@@ -115,3 +111,13 @@ npm ls oosync
 ### Verify installed ref
 
 Check resolved source in `package-lock.json` under `node_modules/oosync.resolved`.
+
+## Incremental delivery rollout
+
+The [sync reference](../reference/sync.md#incremental-delivery) describes the deployed protocol and local diagnostics. The app and Worker must resolve the same oosync revision. During development verify both resolved packages, restart Vite with `npm run dev:force` after switching the runtime, and rebuild preview assets. Before release pin the approved SHA with `npm run deps:oosync:update -- <sha>`, review the manifest and lockfile, reinstall cleanly and regenerate. The CI integration job can link coordinated checkouts. That does not update the release pin.
+
+The checked-in migration is the initial installation. For a fresh environment apply the normal migration chain including `20261214183000_incremental_delivery.sql`. Only when creating the initial migration from the legacy schema, run `npm run codegen:schema -- --emit-incremental-migration=supabase/migrations/20261214183000_incremental_delivery.sql`. Existing installations must use forward migrations. After installation run `npm run codegen:schema` and `npm run codegen:schema:check` against the same database. Fixture reset does not install a migration. Never run both prototype and current capture.
+
+Deploy the additive database migration first, then the compatible Worker and then the app. Older clients continue timestamp pulls. Older bundles writing either personal table must still supply a valid full key and pass ownership checks. Rolling the Worker back alone breaks all sync for clients expecting the new protocol. Keep a compatible Worker until those clients, including cached offline bundles, have been replaced. Stop new comparisons before reverting the Worker and keep the additive fields, timestamp triggers and capture running. After history rotation follow the [device recovery procedure](../reference/sync.md#recovering-a-stale-or-incompatible-replica).
+
+Keep sync offline during a restore. The staging refresh excludes the log from the dump, truncates under the maintenance role, seeds both log entries with new UUIDs after all truncates and runs COPY with capture enabled. The trigger overwrites imported stamps. Cleanup, COPY and capture validation share a transaction. Validate sanitized data and application access before reopening. A restore that bypasses triggers or imports an old log requires explicit rebuilding and new history IDs. Test locally with `npm run test:db:incremental-restore` and `npm run test:perf:incremental`. Both use disposable loopback databases. The restore test requires compatible `pg_dump` and `psql` clients.

@@ -79,3 +79,6 @@ expected failures rather than exempted by a time window. Recovery requires a
 finished retry and a new transport-result version (`data-sync-result-version`).
 The provider publishes that result synchronously before asynchronous reconciliation;
 a delayed UI refresh or a transition to idle cannot impersonate another completion.
+
+
+See [incremental delivery and outbox diagnostics](../docs/reference/sync.md#incremental-delivery). SYNC-006 checks two devices across offline reconnect and Submit. Use the matching Worker and browser build with exclusive test fixtures.

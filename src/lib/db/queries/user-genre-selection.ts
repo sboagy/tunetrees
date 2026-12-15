@@ -15,13 +15,11 @@ import {
   suppressSyncTriggers,
 } from "../install-triggers";
 import {
-  dailyPracticeQueue,
   genre,
   note,
   practiceRecord,
   reference,
   repertoireTune,
-  tableTransientData,
   tag,
   tune,
   tuneOverride,
@@ -275,6 +273,10 @@ export async function purgeLocalCatalogForGenres(
   const escaped = genreIds.map((id) => `'${id.replaceAll("'", "''")}'`);
   const genreList = escaped.join(", ");
 
+  const sqliteDb = await getSqliteInstance();
+  if (!isCurrent()) return { tuneIds: [] };
+  // Read references after the final await. Even a draft in a deselected
+  // genre must keep its tune and all dependent local data.
   const rows = db.all<{ id: string }>(sql`
     SELECT DISTINCT t.id AS id
     FROM tune t
@@ -283,6 +285,8 @@ export async function purgeLocalCatalogForGenres(
       AND o.user_ref = ${userId}
       AND o.deleted = 0
     WHERE t.deleted = 0
+      AND NOT EXISTS (SELECT 1 FROM daily_practice_queue q WHERE q.tune_ref=t.id)
+      AND NOT EXISTS (SELECT 1 FROM table_transient_data d WHERE d.tune_id=t.id)
       AND COALESCE(o.genre, t.genre) IN (${sql.raw(genreList)})
       AND NOT EXISTS (
         SELECT 1
@@ -298,32 +302,31 @@ export async function purgeLocalCatalogForGenres(
   const tuneIds = rows.map((row) => row.id).filter(Boolean);
   if (tuneIds.length === 0) return { tuneIds };
 
-  const sqliteDb = await getSqliteInstance();
-  if (!isCurrent()) return { tuneIds: [] };
-  const wasSuppressed = sqliteDb ? areSyncTriggersSuppressed(sqliteDb) : false;
-  if (sqliteDb) suppressSyncTriggers(sqliteDb);
-
+  if (!sqliteDb)
+    throw new Error("Catalog purge requires an active SQLite database");
+  const wasSuppressed = areSyncTriggersSuppressed(sqliteDb);
   // Keep the guarded, trigger-suppressed SQLite batch in one JS turn.
+  // A pending edit can block even the last statement. Roll back the entire purge.
+  sqliteDb.run("SAVEPOINT purge_catalog");
   try {
+    if (!wasSuppressed) suppressSyncTriggers(sqliteDb);
     db.delete(note).where(inArray(note.tuneRef, tuneIds)).run();
     db.delete(reference).where(inArray(reference.tuneRef, tuneIds)).run();
     db.delete(tag).where(inArray(tag.tuneRef, tuneIds)).run();
     db.delete(practiceRecord)
       .where(inArray(practiceRecord.tuneRef, tuneIds))
       .run();
-    db.delete(tableTransientData)
-      .where(inArray(tableTransientData.tuneId, tuneIds))
-      .run();
-    db.delete(dailyPracticeQueue)
-      .where(inArray(dailyPracticeQueue.tuneRef, tuneIds))
-      .run();
     db.delete(repertoireTune)
       .where(inArray(repertoireTune.tuneRef, tuneIds))
       .run();
     db.delete(tuneOverride).where(inArray(tuneOverride.tuneRef, tuneIds)).run();
     db.delete(tune).where(inArray(tune.id, tuneIds)).run();
-  } finally {
-    if (sqliteDb && !wasSuppressed) enableSyncTriggers(sqliteDb);
+    if (!wasSuppressed) enableSyncTriggers(sqliteDb);
+    sqliteDb.run("RELEASE purge_catalog");
+  } catch (error) {
+    sqliteDb.run("ROLLBACK TO purge_catalog");
+    sqliteDb.run("RELEASE purge_catalog");
+    throw error;
   }
 
   return { tuneIds };

@@ -171,3 +171,6 @@ npm run typecheck
 - [Drizzle ORM Docs](https://orm.drizzle.team/)
 - [Drizzle Kit Docs](https://orm.drizzle.team/kit-docs/overview)
 - [Supabase Docs](https://supabase.com/docs)
+
+
+See [incremental delivery and outbox diagnostics](../docs/reference/sync.md#incremental-delivery). Server delivery stamps stay out of the generated business schema. oosync creates `oosync_checkpoints` inside the browser SQLite image.

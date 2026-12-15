@@ -13,14 +13,14 @@
     "start": "npm run dev"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^5.20261203.1",
+    "@cloudflare/workers-types": "^5.20261209.1",
     "typescript": "7.0.2",
-    "wrangler": "^4.171.0"
+    "wrangler": "^4.173.1"
   },
   "dependencies": {
     "drizzle-orm": "^0.45.4",
-    "jose": "^6.3.0",
-    "postgres": "^4.2.0"
+    "jose": "^6.3.1",
+    "postgres": "^4.3.0"
   },
   "//": "esbuild >=0.28.1 addresses: GHSA-67mh-4wv8-2f99 (SSRF in dev server, patched in 0.25.0) and GHSA-g7r4-m6w7-qqqr (Windows path traversal, requires 0.28.1)",
   "overrides": {

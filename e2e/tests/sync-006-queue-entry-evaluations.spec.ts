@@ -1,4 +1,9 @@
-/** SYNC-006 (P1): Offline queue-entry ownership and dated practice reads. */
+/**
+ * SYNC-006 checks ratings for the same tune on different practice dates.
+ * Exercise offline edits and Submit, then verify what each device sees after
+ * reconnection, synchronization and a local database reopen.
+ */
+
 import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 import { TEST_TUNE_BANISH_ID as tuneId } from "../../tests/fixtures/test-data";
@@ -154,17 +159,22 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
           timeout: 15000,
         })
         .toMatchObject({ queueEntryId: current.id, evaluationId: "good" });
-      await test.step
-        .skip("oosync#96: incremental pull delivers a delayed offline draft", async () => {
-          expect(
-            await draftAt(page, repertoireId, `${earlier}T00:00:00`)
-          ).toMatchObject({
-            queueEntryId: earlierId,
-            evaluationId: "hard",
-          });
-        });
-      // A full download lets this test verify Submit with both drafts present.
-      await runTestHook(page, "__forceSyncDownForTest");
+      await test.step("oosync #96 delivers the delayed draft incrementally", async () => {
+        await expect
+          .poll(() => draftAt(page, repertoireId, `${earlier}T00:00:00`), {
+            timeout: 15000,
+          })
+          .toMatchObject({ queueEntryId: earlierId, evaluationId: "hard" });
+      });
+      await setOfflineForTest(peerContext, true);
+      // Update the already-synced sibling before the other device submits.
+      // This edit will be uploaded after the submitter has advanced its cursor.
+      await rate(peer, "easy");
+      await expect
+        .poll(() => draftAt(peer, repertoireId, `${earlier}T00:00:00`), {
+          timeout: 15000,
+        })
+        .toMatchObject({ queueEntryId: earlierId, evaluationId: "easy" });
       const retained = await draftAt(page, repertoireId, `${earlier}T00:00:00`);
       expect(retained).toMatchObject({
         queueEntryId: earlierId,
@@ -195,9 +205,128 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
       expect(remote.data).toEqual([
         { queue_entry_id: earlierId, evaluation_id: "hard" },
       ]);
+      await test.step("oosync #95 removes only the submitted draft on the returning device", async () => {
+        expect(
+          await draftAt(peer, repertoireId, current.window_start_utc)
+        ).toMatchObject({
+          queueEntryId: current.id,
+          evaluationId: "good",
+        });
+        const incremental = peer.waitForRequest(
+          (request) =>
+            request.method() === "POST" &&
+            request.url().endsWith("/api/sync") &&
+            !!request.postDataJSON()?.rowSync?.tables?.table_transient_data
+              ?.checkpoint,
+          { timeout: 20000 }
+        );
+        await setOfflineForTest(peerContext, false);
+        await runTestHook(peer, "__forceSyncUpForTest");
+        await incremental;
+        await expect
+          .poll(() => draftAt(peer, repertoireId, current.window_start_utc), {
+            timeout: 15000,
+          })
+          .toBeNull();
+        await waitForSync(peer);
+        await runTestHook(peer, "__forceSyncUpForTest");
+        await waitForSync(peer);
+        await runTestHook(page, "__forceSyncUpForTest");
+        await expect
+          .poll(() => draftAt(page, repertoireId, `${earlier}T00:00:00`), {
+            timeout: 15000,
+          })
+          .toMatchObject({ queueEntryId: earlierId, evaluationId: "easy" });
+        await peer.reload();
+        await navigateToTabForTest(peer, "practice");
+        await expect
+          .poll(() => draftAt(peer, repertoireId, `${earlier}T00:00:00`), {
+            timeout: 15000,
+          })
+          .toMatchObject({ queueEntryId: earlierId, evaluationId: "easy" });
+        expect(
+          await draftAt(peer, repertoireId, current.window_start_utc)
+        ).toBeNull();
+      });
     } finally {
       await peerContext.close();
     }
+  });
+
+  test("offline rating followed immediately by Submit drains the complete outbox on reconnect", async ({
+    page,
+    context,
+    testUser,
+  }) => {
+    const { repertoireId } = testUser;
+    const practice = new TuneTreesPage(page);
+    await practice.setSchedulingPrefs();
+    await setupForPracticeTestsParallel(page, testUser, {
+      repertoireTunes: [tuneId],
+      scheduleDaysAgo: 5,
+      startTab: "practice",
+    });
+    await waitForSync(page);
+    const { windowStartUtc } = await page.evaluate(
+      (rid) => window.__ttTestApi!.getQueueInfo(rid),
+      repertoireId
+    );
+    await page.evaluate((userId) => {
+      window.__ttTestUserId = userId;
+    }, testUser.userId);
+    await setOfflineForTest(context, true);
+    try {
+      await rate(page, "good");
+      // Wait for SQLite staging only. No upload may run between rating and Submit.
+      await expect
+        .poll(() => draftAt(page, repertoireId, windowStartUtc), {
+          timeout: 15000,
+        })
+        .toMatchObject({ evaluationId: "good" });
+      await practice.submitEvaluationsButton.click();
+      await expect(page.getByText(/Successfully submitted/i)).toBeVisible({
+        timeout: 15000,
+      });
+      expect(await draftAt(page, repertoireId, windowStartUtc)).toBeNull();
+      const pending = await page.evaluate(() =>
+        window.__ttTestApi!.getPendingSyncOutboxItems()
+      );
+      expect(
+        pending
+          .filter((item) => item.tableName === "table_transient_data")
+          .map((item) => item.operation)
+      ).toEqual(expect.arrayContaining(["INSERT", "DELETE"]));
+    } catch (error) {
+      await setOfflineForTest(context, false);
+      throw error;
+    }
+    // The counter is shared by owners. Compare with the target actually
+    // returned to this device, allowing another sync to advance it further.
+    const acknowledged = page.waitForResponse(
+      (response) =>
+        response.url().includes("/api/sync") &&
+        response.ok() &&
+        response.request().method() === "POST" &&
+        response
+          .request()
+          .postDataJSON()
+          ?.changes?.some(
+            (change: { table: string; deleted: boolean }) =>
+              change.table === "table_transient_data" && change.deleted
+          ),
+      { timeout: 30000 }
+    );
+    await setOfflineForTest(context, false);
+    const { rowSync } = await (await acknowledged).json();
+    expect(rowSync.trackedPushConfirmed.table_transient_data).toBe(true);
+    const { upper, historyId } = rowSync.tables.table_transient_data;
+    await waitForSync(page);
+    const state = await page.evaluate(() =>
+      window.__ttTestApi!.getDraftSyncProgress()
+    );
+    expect(state.queued).toBe(0);
+    expect(state.history).toBe(historyId);
+    expect(BigInt(state.revision ?? "0")).toBeGreaterThanOrEqual(BigInt(upper));
   });
 
   test("a rejected queue-entry reference stays pending and shows the sync error", async ({

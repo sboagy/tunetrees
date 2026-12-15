@@ -1,3 +1,8 @@
+/**
+ * Use a real local SQLite schema to check that reading practice data and
+ * maintaining catalog views preserve queue entries, drafts and pending work.
+ */
+
 import { readFileSync } from "node:fs";
 import { drizzle } from "drizzle-orm/sql-js";
 import type { SqliteRawDatabase } from "oosync/runtime/browser-sqlite";
@@ -6,10 +11,15 @@ import codegenConfig from "../../../oosync.codegen.config.json";
 import { initializeViews, recreateViews } from "../../../src/lib/db/init-views";
 import { installSyncTriggers } from "../../../src/lib/db/install-triggers";
 import { getPracticeList } from "../../../src/lib/db/queries/practice";
+import { purgeLocalCatalogForGenres } from "../../../src/lib/db/queries/user-genre-selection";
 import { clearPracticeEvaluationDraft } from "../../../src/lib/goals/staging";
+import { expectSqliteTriggerFailure } from "../../helpers/expected-console";
 import { getTestSqlite } from "./sqlite-wasm-test-utils";
 
-vi.mock("../../../src/lib/db/client-sqlite", () => ({ persistDb: vi.fn() }));
+vi.mock("../../../src/lib/db/client-sqlite", () => ({
+  persistDb: vi.fn(),
+  getSqliteInstance: async () => raw,
+}));
 
 let raw: SqliteRawDatabase;
 let db: ReturnType<typeof drizzle>;
@@ -233,4 +243,65 @@ describe("practice reads preserve unsubmitted data", () => {
       outbox
     );
   });
+});
+
+it("a catalog purge preserves a deselected tune with a queue or draft and still removes unreferenced tunes", async () => {
+  raw.run("DELETE FROM repertoire_tune");
+  raw.run(
+    "INSERT OR IGNORE INTO genre(id,name,last_modified_at) VALUES ('old','Old',?)",
+    [monday]
+  );
+  raw.run("UPDATE tune SET genre='old'");
+  raw.run(
+    "INSERT INTO tune(id,title,genre,last_modified_at) VALUES ('unused','Unused','old',?)",
+    [monday]
+  );
+  raw.run("DELETE FROM sync_push_queue");
+  const result = await purgeLocalCatalogForGenres(db, "owner", ["old"]);
+  expect(result.tuneIds).toEqual(["unused"]);
+  for (const [name, count] of [
+    ["tune", 1],
+    ["daily_practice_queue", 3],
+    ["table_transient_data", 3],
+    ["note", 1],
+  ]) {
+    expect(raw.exec(`select count(*) from ${name}`)[0].values[0][0]).toBe(
+      count
+    );
+  }
+  expect(raw.exec("select count(*) from sync_push_queue")[0].values[0][0]).toBe(
+    0
+  );
+});
+
+it("rolls back earlier purge statements and restores capture if the final tune delete is blocked", async () => {
+  raw.run(
+    "INSERT INTO genre(id,name,last_modified_at) VALUES ('old','Old',?)",
+    [monday]
+  );
+  raw.run(
+    "INSERT INTO tune(id,title,genre,last_modified_at) VALUES ('unused','Unused','old',?)",
+    [monday]
+  );
+  raw.run(
+    "INSERT INTO note(id,tune_ref,user_ref,note_text,last_modified_at) VALUES ('preserve','unused','owner','note',?)",
+    [monday]
+  );
+  raw.run(
+    "CREATE TRIGGER block_tune BEFORE DELETE ON tune BEGIN SELECT RAISE(ABORT,'Pending local edit: tune'); END"
+  );
+  const before = raw.exec("select id from sync_push_queue order by id");
+  expectSqliteTriggerFailure('delete from "tune"');
+  await expect(
+    purgeLocalCatalogForGenres(db, "owner", ["old"])
+  ).rejects.toThrow("Pending local edit: tune");
+  expect(
+    raw.exec("select note_text from note where id='preserve'")[0].values
+  ).toEqual([["note"]]);
+  expect(
+    raw.exec("select disabled from sync_trigger_control")[0].values
+  ).toEqual([[0]]);
+  expect(raw.exec("select id from sync_push_queue order by id")).toEqual(
+    before
+  );
 });

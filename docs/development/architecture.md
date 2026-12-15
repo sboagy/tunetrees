@@ -81,9 +81,12 @@ TuneTrees is an **offline-first Progressive Web App** built with SolidJS. All us
 - **queries/** - Type-safe database queries
 - **init-views.ts** - SQL VIEW definitions
 
-### 2. Sync Layer (`src/lib/sync/`)
+### 2. Sync Layer
 
-- **queue.ts** - Sync queue management
+`src/lib/sync/runtime-config.ts` wires the generated TuneTrees schema to `oosync/src/sync/`.
+
+- **outbox.ts** - SQLite upload queue management
+- **row-cycle.ts** and **row-apply.ts** - Checked comparisons and atomic replica updates
 - **engine.ts** - Upload/download logic
 - **service.ts** - High-level sync orchestration
 - **realtime.ts** - Supabase Realtime subscriptions
@@ -103,7 +106,7 @@ TuneTrees is an **offline-first Progressive Web App** built with SolidJS. All us
 1. **Local-first writes:** All database writes go to SQLite immediately
 2. **Async sync:** Changes queue for background upload
 3. **Sync-before-download:** Always upload pending changes before pulling remote
-4. **Conflict resolution:** Last-write-wins (based on timestamp)
+4. **Replica apply** follows accepted server state for clean queue and draft rows. Other tables retain timestamp comparisons. See [practice replication](../../ARCHITECTURE.md#practice-replication).
 5. **Graceful degradation:** App fully functional when offline
 
 ## Spaced Repetition

@@ -1,10 +1,20 @@
 #!/usr/bin/env node
+/**
+ * Refresh staging from production while protecting the source database.
+ * Check the target and schema, prepare the data dumps, then restore, sanitize
+ * and verify staging data and its replication history.
+ */
+
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import process from "node:process";
 import bcrypt from "bcryptjs";
+import {
+  preRestoreSql,
+  verifyRestoredSyncSql,
+} from "./lib/incremental-restore.mjs";
 import { orderStagingCopyBlocks } from "./lib/staging-restore-order.mjs";
 
 // Hash for a deliberately disabled staging account — not a live credential.
@@ -592,32 +602,6 @@ function processAuthCopyRow(line, columns, columnIndexes, whitelist, output) {
   return scrubbed;
 }
 
-function preRestoreSql() {
-  return `
-BEGIN;
-CREATE TEMP TABLE public_tables_to_truncate AS
-SELECT format('%I.%I', schemaname, tablename) AS table_name
-FROM pg_tables
-WHERE schemaname = 'public';
-
-DO $$
-DECLARE
-  table_list text;
-BEGIN
-  SELECT string_agg(table_name, ', ')
-  INTO table_list
-  FROM public_tables_to_truncate;
-
-  IF table_list IS NOT NULL THEN
-    EXECUTE 'TRUNCATE TABLE ' || table_list || ' RESTART IDENTITY CASCADE';
-  END IF;
-END $$;
-
-TRUNCATE TABLE auth.users CASCADE;
-COMMIT;
-`;
-}
-
 function sanitizeAndValidateSql(whitelist, stagingPasswordHash) {
   const userWhitelistMatch = whitelistMatchSql("u");
   const profileWhitelistMatch = whitelistMatchSql("p", "p.email");
@@ -834,13 +818,12 @@ async function main() {
   const authUsersDump = join(workDir, "auth-users.sql");
   const combinedDump = join(workDir, "combined.sql");
   const schemaPreflightPath = join(workDir, "schema-preflight.sql");
-  const preRestorePath = join(workDir, "pre-restore.sql");
+
   const sanitizePath = join(workDir, "sanitize.sql");
   const cleanupPath = join(workDir, "cleanup.sql");
 
   let destructiveRestoreStarted = false;
   try {
-    await writeFile(preRestorePath, preRestoreSql());
     await writeFile(
       sanitizePath,
       sanitizeAndValidateSql(whitelist, stagingTestUserPasswordHash)
@@ -890,7 +873,7 @@ async function main() {
     // connections never set this migration-only authorization flag.
     await writeFile(
       combinedDump,
-      `SET LOCAL tunetrees.goal_seed_write = 'on';\n${authSql}\n${publicSql}`
+      `SET LOCAL tunetrees.goal_seed_write = 'on';\n${preRestoreSql()}\n${authSql}\n${publicSql}\n${verifyRestoredSyncSql()}`
     );
 
     await runPsql(
@@ -899,11 +882,6 @@ async function main() {
       "staging schema preflight"
     );
     destructiveRestoreStarted = true;
-    await runPsql(
-      targetDatabaseUrl,
-      preRestorePath,
-      "pre-restore staging cleanup"
-    );
     await run("psql", [
       "--set=ON_ERROR_STOP=1",
       "--no-psqlrc",
