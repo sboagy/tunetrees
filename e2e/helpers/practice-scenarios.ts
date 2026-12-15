@@ -1,4 +1,3 @@
-import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 /**
  * Practice Queue Test Scenarios
  *
@@ -13,6 +12,7 @@ import postgres from "postgres";
 import { CATALOG_INSTRUMENT_IRISH_FLUTE_ID } from "../../src/lib/db/catalog-instrument-ids.js";
 import type { DailyGoalSettings } from "../../src/lib/goals/config";
 import { runInOrder } from "../../src/lib/utils/run-in-order";
+import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 import { setOfflineForTest } from "./sync-error-guard";
 
 log.setLevel("info");
@@ -1610,16 +1610,25 @@ export async function setupForPracticeTestsParallel(
     if (repertoireTunes.length > 0) {
       // For practice-driven scenarios we expect at least one scheduled tune row (and thus at least
       // one recall-eval control) to exist.
-      const { practiceGrid, practiceStartQueue } = new TuneTreesPage(page);
+      const practicePage = new TuneTreesPage(page);
+      const practiceGrid = practicePage.practiceGrid;
+      const noQueue = page.getByTestId("practice-no-queue");
       const waitForPracticeQueueReady = async (timeoutMs: number) => {
-        await expect(practiceStartQueue.or(practiceGrid).first()).toBeVisible({
+        await expect(noQueue.or(practiceGrid).first()).toBeVisible({
           timeout: timeoutMs,
         });
-        if (await practiceStartQueue.isVisible()) {
+        if (await noQueue.isVisible()) {
           try {
-            await practiceStartQueue.click({ timeout: 2000 });
+            await practicePage.openTodaysQueue();
           } catch (error) {
-            if (!(await practiceGrid.isVisible())) throw error;
+            // Only tolerate a queue that arrived before the picker opened.
+            if (
+              !(await practiceGrid.isVisible()) ||
+              (await page
+                .getByTestId("queue-date-selector-backdrop")
+                .isVisible())
+            )
+              throw error;
           }
           await page.waitForLoadState("networkidle", { timeout: 15000 });
         }

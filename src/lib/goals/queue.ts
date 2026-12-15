@@ -1,3 +1,4 @@
+/** Allocate and refresh practice queues, apply reviewed deletions and persist SQLite mutations. */
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { persistDb, type SqliteDatabase } from "../db/client-sqlite";
 import {
@@ -36,6 +37,7 @@ import {
   type QueueSelectionReason,
   queueBucketForReason,
 } from "./queue-allocation";
+import { type DeleteQueueAction, deleteReviewedQueue } from "./queue-deletion";
 import { readGoalRepertoireSnapshot } from "./resolve";
 
 type QueueRow = typeof dailyPracticeQueue.$inferSelect;
@@ -49,6 +51,7 @@ export interface GoalQueueRequest {
   now?: Date;
 }
 export type GoalQueueAction =
+  | DeleteQueueAction
   | { kind: "load" }
   | { kind: "refresh" }
   | { kind: "add-more"; count: number; windowStart?: string }
@@ -58,6 +61,8 @@ const DEFAULT_QUEUE_ACTION = Object.freeze({ kind: "load" } as const);
 
 export interface GoalQueueResult {
   window: QueueWindow;
+  /** Distinguish a deletion from a saved empty queue on every save attempt. */
+  deleted?: true;
   rows: QueueRow[];
   addedTuneIds: string[];
   shortfalls: { goalId: string; missing: number }[];
@@ -69,7 +74,9 @@ export class GoalQueuePersistenceError extends Error {
   readonly result: GoalQueueResult;
   constructor(result: GoalQueueResult, cause: unknown) {
     super(
-      "Queue changed in memory, but saving it failed. Retry the same queue action to save without allocating again.",
+      result.deleted
+        ? "Your queue was removed, but the change couldn't be saved. Choose Retry Saving."
+        : "Queue changed in memory, but saving it failed. Retry the same queue action to save without allocating again.",
       { cause }
     );
     this.result = result;
@@ -340,6 +347,30 @@ export async function updateGoalPracticeQueue(
   request: GoalQueueRequest,
   action: GoalQueueAction = DEFAULT_QUEUE_ACTION
 ) {
+  if (action.kind === "delete") {
+    const window = request.window;
+    if (!window) throw new Error("Select a saved practice queue to delete.");
+    const hasEntries = db.transaction(() =>
+      deleteReviewedQueue(
+        db,
+        request.userId,
+        request.repertoireId,
+        window,
+        action,
+        (request.now ?? new Date()).toISOString()
+      )
+    );
+    const result: GoalQueueResult = {
+      window,
+      deleted: true,
+      rows: [],
+      addedTuneIds: [],
+      shortfalls: [],
+      notices: [],
+    };
+    // Removing a marker-only queue already persisted its only state in localStorage.
+    return hasEntries ? persistGoalQueueResult(result) : result;
+  }
   const result: GoalQueueResult = db.transaction(() => {
     const allRows = readRows(db, request);
     const markers = readEmptyWindows(request.userId, request.repertoireId);

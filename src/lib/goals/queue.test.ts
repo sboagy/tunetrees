@@ -1,3 +1,4 @@
+/** Exercise goal-based queue allocation, persistence, recovery and exact-window deletion in SQLite. */
 import { readFileSync } from "node:fs";
 import {
   createSqliteWasmDatabase,
@@ -12,6 +13,7 @@ import {
   dailyPracticeQueue,
   goal,
   goalUserSettings,
+  note,
   practiceRecord,
   repertoireTune,
   tableTransientData,
@@ -19,8 +21,14 @@ import {
 } from "../db/schema";
 import {
   readPreferredQueue,
+  readQueueWindows,
   sameQueueDestination,
 } from "../services/practice-queue";
+import {
+  readEmptyWindows,
+  readSelection,
+  saveSelection,
+} from "../utils/queue-date-storage";
 import { getBuiltInGoals } from "./builtins";
 import { canonicalJson, type DailyGoalSettings } from "./config";
 import {
@@ -29,7 +37,9 @@ import {
   persistGoalQueueResult,
   updateGoalPracticeQueue,
 } from "./queue";
-import { runGoalQueueCommand } from "./queue-commands";
+import { retryGoalQueueSave, runGoalQueueCommand } from "./queue-commands";
+import { reviewQueueDeletion } from "./queue-deletion";
+import { queueNoticeText } from "./queue-feedback";
 
 vi.mock("../db/client-sqlite", () => ({ persistDb: vi.fn() }));
 let raw: ReturnType<typeof createSqliteWasmDatabase>;
@@ -205,9 +215,11 @@ describe("goal-aware daily queue", () => {
     add("new", null);
     add("future", "2027-01-01T00:00:00Z");
     expect(ids(await run())).toEqual(["future"]);
-    expect((await run({ kind: "refresh" })).shortfalls).toEqual([
-      { goalId: recall.id, missing: 2 },
-    ]);
+    const refreshed = await run({ kind: "refresh" });
+    expect(refreshed.shortfalls).toEqual([{ goalId: recall.id, missing: 2 }]);
+    expect(queueNoticeText(refreshed)).toContain(
+      "2 more eligible tunes are needed"
+    );
   });
   it("does not cap Unlimited due work at the minimum", async () => {
     settings(recall, { minimum: 0, maximum: 0 });
@@ -766,3 +778,189 @@ it.each(["Pacific/Kiritimati", "Pacific/Auckland"])(
     });
   }
 );
+
+describe("whole-queue deletion", () => {
+  beforeEach(() => localStorage.clear());
+  afterEach(() => localStorage.clear());
+  const windows = () => readQueueWindows(db, "owner", "rep");
+  function review(target = windows()[0]) {
+    const { action, ratings } = reviewQueueDeletion(db, "owner", "rep", target);
+    return {
+      ratings,
+      proceed: () =>
+        runGoalQueueCommand(
+          db,
+          { ...request, window: target },
+          action,
+          () => true
+        ),
+    };
+  }
+  function rate(entryId: string) {
+    db.insert(tableTransientData)
+      .values({
+        queueEntryId: entryId,
+        userId: "owner",
+        repertoireId: "rep",
+        tuneId: "a",
+        recallEval: "again",
+      })
+      .run();
+  }
+
+  it("deletes the older duplicate and only its drafts, preserving history, notes and schedules", async () => {
+    add("a");
+    add("b");
+    history("b", stamp);
+    db.insert(note)
+      .values({
+        id: "saved",
+        userRef: "owner",
+        tuneRef: "a",
+        noteText: "Bow lightly",
+        lastModifiedAt: stamp,
+      })
+      .run();
+    queue("a");
+    queue("b", { completedAt: stamp });
+    queue("a", {
+      id: "sibling",
+      windowStartUtc: "2026-11-16T05:00:00Z",
+      windowEndUtc: "2026-11-17T05:00:00Z",
+      queueTimeZone: "America/New_York",
+      generatedAt: "2026-11-16T15:00:00Z",
+    });
+    rate("q-a");
+    rate("sibling");
+    const [latest, older] = windows();
+    expect(latest.queueDate).toBe(older.queueDate);
+    saveSelection("owner", "rep", older, true);
+    const retained = () => [
+      db.select().from(note).all(),
+      db.select().from(practiceRecord).all(),
+      db.select().from(repertoireTune).all(),
+    ];
+    const before = retained();
+    const deletion = review(older);
+    expect(deletion.ratings).toBe(1);
+    await deletion.proceed();
+    expect(windows()).toEqual([latest]);
+    expect(readSelection("owner", "rep")).toBeNull();
+    expect(readPreferredQueue(db, "owner", "rep").selected).toEqual(latest);
+    expect(
+      db
+        .select()
+        .from(tableTransientData)
+        .all()
+        .map((d) => d.queueEntryId)
+    ).toEqual(["sibling"]);
+    expect(retained()).toEqual(before);
+  });
+  it("rejects a new draft after confirmation without mutating anything", async () => {
+    add("a");
+    queue("a");
+    const deletion = review();
+    rate("q-a");
+    await expect(deletion.proceed()).rejects.toThrow("queue changed");
+    expect(windows()).toHaveLength(1);
+    expect(db.select().from(tableTransientData).all()).toHaveLength(1);
+  });
+  it("retries durability without recreating an empty marker and permits an explicit restart", async () => {
+    add("a");
+    queue("a");
+    rate("q-a");
+    vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk"));
+    const message =
+      "Your queue was removed, but the change couldn't be saved. Choose Retry Saving.";
+    await expect(review().proceed()).rejects.toThrow(message);
+    vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk"));
+    await expect(retryGoalQueueSave(db, "owner", () => true)).rejects.toThrow(
+      message
+    );
+    await retryGoalQueueSave(db, "owner", () => true);
+    expect(windows()).toEqual([]);
+    expect(readEmptyWindows("owner", "rep")).toEqual([]);
+    expect(ids(await run())).toEqual(["a"]);
+    expect(db.select().from(tableTransientData).all()).toEqual([]);
+  });
+  it.each(["receipt", "same command"] as const)(
+    "keeps the surviving queue after a failed deletion save and retry via %s",
+    async (retry) => {
+      add("a");
+      queue("a");
+      queue("a", {
+        id: "earlier",
+        windowStartUtc: "2026-11-15 00:00:00",
+        windowEndUtc: "2026-11-16 00:00:00",
+        generatedAt: "2026-11-15T12:00:00Z",
+      });
+      const [target, survivor] = windows();
+      saveSelection("owner", "rep", target, true);
+      const deletion = review(target);
+      vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk"));
+      await expect(deletion.proceed()).rejects.toThrow("Choose Retry Saving.");
+      const retries = {
+        receipt: () => retryGoalQueueSave(db, "owner", () => true),
+        "same command": deletion.proceed,
+      };
+      await retries[retry]();
+      expect(readEmptyWindows("owner", "rep")).toEqual([]);
+      expect(readSelection("owner", "rep")).toBeNull();
+      expect(windows()).toEqual([survivor]);
+      expect(readPreferredQueue(db, "owner", "rep").selected).toEqual(survivor);
+    }
+  );
+  it("keeps an empty marker when storage refuses removal and allows a retry", async () => {
+    localStorage.setItem(
+      "TT_EMPTY_QUEUE_WINDOW:owner:rep",
+      "2026-11-14T12:00:00Z"
+    );
+    saveSelection("owner", "rep", windows()[0], true);
+    const original = readSelection("owner", "rep");
+    const deletion = review();
+    const write = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementationOnce(() => {
+        throw new Error("storage unavailable");
+      });
+    try {
+      await expect(deletion.proceed()).rejects.toThrow("Check browser storage");
+      expect(windows()).toHaveLength(1);
+      expect(readSelection("owner", "rep")).toEqual(original);
+    } finally {
+      write.mockRestore();
+    }
+    await deletion.proceed();
+    expect(windows()).toEqual([]);
+    expect(readSelection("owner", "rep")).toBeNull();
+    expect(persistDb).not.toHaveBeenCalled();
+  });
+
+  it("rejects replay of an old confirmation after restarting and rating again", async () => {
+    add("a");
+    queue("a");
+    const deletion = review();
+    await deletion.proceed();
+    await run();
+    rate("q-a");
+    await expect(deletion.proceed()).rejects.toThrow("queue changed");
+    expect(windows()).toHaveLength(1);
+    expect(db.select().from(tableTransientData).all()).toHaveLength(1);
+  });
+
+  it("removes a marker-only queue without reviving the legacy fallback or losing another selection", async () => {
+    add("a");
+    queue("a");
+    const [current] = windows();
+    saveSelection("owner", "rep", current, true);
+    localStorage.setItem(
+      "TT_EMPTY_QUEUE_WINDOW:owner:rep",
+      "2026-11-14T12:00:00Z"
+    );
+    const target = windows()[1];
+    expect(target.rowCount).toBe(0);
+    await review(target).proceed();
+    expect(windows()).toEqual([current]);
+    expect(readSelection("owner", "rep")?.manual).toBe(true);
+  });
+});

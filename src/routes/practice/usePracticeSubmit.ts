@@ -1,3 +1,4 @@
+/** Submit staged practice and handle recovery, adding tunes and refreshing a reviewed queue. */
 import { type Accessor, createSignal, onCleanup } from "solid-js";
 import { toast } from "solid-sonner";
 import type { SqliteDatabase } from "../../lib/db/client-sqlite";
@@ -11,12 +12,18 @@ import {
 import { runGoalQueueCommand } from "../../lib/goals/queue-commands";
 import {
   offerGoalQueueSaveRecovery,
+  queueNoticeText,
   reportGoalQueueNotices,
 } from "../../lib/goals/queue-feedback";
 import {
   clearReviewedDraftNotes,
   stageGoalPracticeEvaluation,
 } from "../../lib/goals/staging";
+import {
+  defaultQueueForDate,
+  readQueueWindows,
+  sameQueueDestination,
+} from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
 import type { QueueWindow } from "../../lib/utils/practice-day";
 import { runInOrder } from "../../lib/utils/run-in-order";
@@ -40,11 +47,12 @@ export interface PracticeSubmitProps {
 
 export interface PracticeSubmitState {
   submitError: Accessor<string>;
+  againNotice: Accessor<string>;
   recovery: Accessor<GoalPracticeRecoveryError | null>;
   clearReviewedNotes: () => Promise<void>;
   handleSubmitEvaluations: () => Promise<void>;
   handleAddTunes: (count: number, window: QueueWindow) => Promise<void>;
-  handleQueueReset: () => Promise<void>;
+  handleQueueReset: () => Promise<string | undefined>;
 }
 
 async function refreshStaleEvaluations(
@@ -94,6 +102,22 @@ async function refreshStaleEvaluations(
 export function usePracticeSubmit(
   props: PracticeSubmitProps
 ): PracticeSubmitState {
+  const [lastAgain, setLastAgain] = createSignal<{
+    message: string;
+    source: string;
+    db: SqliteDatabase;
+    owner: string;
+    repertoire: string;
+  }>();
+  const againNotice = () => {
+    const saved = lastAgain();
+    return saved?.db === props.localDb() &&
+      saved.owner === props.userId() &&
+      saved.repertoire === props.currentRepertoireId() &&
+      saved.source === props.selectedWindow()?.windowStartUtc
+      ? saved.message
+      : "";
+  };
   const [submitError, setSubmitError] = createSignal("");
   const [recoveryState, setRecoveryState] = createSignal<{
     error: GoalPracticeRecoveryError;
@@ -181,6 +205,7 @@ export function usePracticeSubmit(
     setSubmitError("");
     setRecoveryState(null);
     const clearSubmitted = props.prepareClearEvaluations();
+    setLastAgain(undefined);
     let attemptedItems: GoalCommitItem[] = [];
     try {
       const items = captureItems(db, userId, repertoireId, windowStart);
@@ -220,9 +245,21 @@ export function usePracticeSubmit(
       retry = undefined;
       clearSubmitted();
       props.incrementPracticeListStagedChanged();
-      toast.success(
-        `Successfully submitted ${result.eventIds.length} evaluation${result.eventIds.length === 1 ? "" : "s"}`
-      );
+      const message = `Successfully submitted ${result.eventIds.length} evaluation${result.eventIds.length === 1 ? "" : "s"}.`;
+      if (
+        items.some(
+          ({ draft }) =>
+            draft.goal === "recall" && draft.evaluationId === "again"
+        )
+      )
+        setLastAgain({
+          message,
+          source: windowStart,
+          db,
+          owner: userId,
+          repertoire: repertoireId,
+        });
+      else toast.success(message);
       void Promise.resolve()
         .then(() => props.syncPracticeScope())
         .catch((error) => console.error("Practice sync failed", error));
@@ -350,61 +387,45 @@ export function usePracticeSubmit(
   const handleQueueReset = async () => {
     const isCurrent = props.captureQueueSelection();
     const window = props.destination();
-    if (!window) return;
     const practiceDate = getPracticeDate();
-    const db = props.localDb();
-    const repertoireId = props.currentRepertoireId();
-
-    if (!db || !repertoireId) {
-      console.error("Missing required data for queue reset");
-      toast.error("Cannot reset queue: Missing database or repertoire data");
-      return;
-    }
-
-    const userId = await props.getUserId();
-    if (!userId) {
-      console.error("Could not determine user ID");
-      toast.error("Cannot reset queue: User not found");
-      return;
-    }
+    const db = props.localDb(),
+      repertoireId = props.currentRepertoireId(),
+      userId = props.userId();
+    if (!window || !db || !repertoireId || !userId)
+      throw new Error(
+        "The selected queue is unavailable. Reopen the picker and try again."
+      );
 
     console.log(`Resetting active queue for repertoire ${repertoireId}`);
 
-    try {
-      const result = await runGoalQueueCommand(
-        db,
-        { userId, repertoireId, practiceDate, window },
-        { kind: "refresh" },
-        isCurrent
-      );
-      if (!isCurrent()) return;
-      reportGoalQueueNotices(result);
-      toast.success(
-        "Queue refreshed. Completed practice and drafts were preserved."
-      );
-      console.log("✅ Queue reset complete");
-      props.incrementPracticeListStagedChanged();
-    } catch (error) {
-      offerGoalQueueSaveRecovery(
-        db,
-        userId,
-        () => props.localDb() === db && props.userId() === userId,
-        () => {
-          if (isCurrent()) props.incrementPracticeListStagedChanged();
-        }
-      );
-      if (!isCurrent()) return;
-      const errorMessage =
-        error instanceof Error ? error.message : "Unknown error occurred";
-      toast.error(`Error resetting queue: ${errorMessage}`, {
-        duration: Number.POSITIVE_INFINITY,
-      });
-      console.error("Error resetting queue:", error);
-    }
+    const result = await runGoalQueueCommand(
+      db,
+      { userId, repertoireId, practiceDate, window },
+      { kind: "refresh" },
+      // Sync can change the default sibling while Refresh waits for an earlier command.
+      () =>
+        isCurrent() &&
+        sameQueueDestination(
+          window,
+          defaultQueueForDate(
+            readQueueWindows(db, userId, repertoireId),
+            window.queueDate
+          )
+        )
+    );
+    if (!isCurrent()) return;
+    props.incrementPracticeListStagedChanged();
+    return [
+      "Queue refreshed. Completed practice and drafts were preserved.",
+      queueNoticeText(result),
+    ]
+      .filter(Boolean)
+      .join(" ");
   };
 
   return {
     submitError,
+    againNotice,
     recovery,
     clearReviewedNotes,
     handleSubmitEvaluations,

@@ -1,3 +1,4 @@
+/** Check exact queue selection across sync, navigation, pagination and repertoire changes. */
 import { createRoot, createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
@@ -67,6 +68,25 @@ it("opens an ahead-dated saved window, pins a deliberately started earlier day a
   await reloaded.selectLatestQueueDate();
   expect(reloaded.selectedWindow()?.queueDate).toBe(tuesday.queueDate);
 });
+it("includes both same-date siblings when a selected queue falls beyond the first page", async () => {
+  const sibling = make(monday.queueDate, "Europe/Paris");
+  const { state, pull } = setup([monday]);
+  await vi.waitFor(() => expect(state.selectedWindow()).toBeTruthy());
+  const newer = Array.from({ length: 12 }, (_, i) =>
+    make(
+      `2026-02-${String(i + 1).padStart(2, "0")}`,
+      "UTC",
+      new Date(Date.UTC(2026, 1, i + 1))
+    )
+  );
+  pull([...newer, sibling, monday]);
+  await vi.waitFor(() => expect(state.recentWindows()).toHaveLength(12));
+  expect(
+    state.recentWindows().filter((w) => w.queueDate === monday.queueDate)
+  ).toHaveLength(2);
+  expect(state.hasMoreRecentQueueDates()).toBe(true);
+});
+
 it("keeps the open duplicate through sync while additions target the newest creation", async () => {
   const { state, pull } = setup();
   await vi.waitFor(() => expect(state.selectedWindow()).toBeTruthy());
@@ -211,4 +231,38 @@ it("hides the previous repertoire and cancels old commands even if a scope chang
   expect(state.recentWindows()).toEqual([]);
   setRep("rep");
   expect(owns()).toBe(false);
+});
+
+it("opens the exact row chosen as Most Recent when a newer window arrives", async () => {
+  const { state, pull } = setup([monday]);
+  await vi.waitFor(() =>
+    expect(state.selectedWindow()?.queueDate).toBe(monday.queueDate)
+  );
+  pull([tuesday, monday]);
+  await vi.waitFor(() =>
+    expect(state.recentWindows()[0]?.windowStartUtc).toBe(
+      tuesday.windowStartUtc
+    )
+  );
+  await state.selectLatestQueueDate(monday.windowStartUtc);
+  expect(state.selectedWindow()?.windowStartUtc).toBe(monday.windowStartUtc);
+});
+
+it("reconciles a removed selection to the surviving queue and remembers it after reload", async () => {
+  const { state, pull } = setup([tuesday, monday]);
+  await vi.waitFor(() =>
+    expect(state.selectedWindow()?.windowStartUtc).toBe(tuesday.windowStartUtc)
+  );
+  pull([monday]);
+  await vi.waitFor(() =>
+    expect(state.selectedWindow()?.windowStartUtc).toBe(monday.windowStartUtc)
+  );
+  await state.refetchQueueWindows();
+  dispose();
+  const reloaded = setup([tuesday, monday]).state;
+  await vi.waitFor(() =>
+    expect(reloaded.selectedWindow()?.windowStartUtc).toBe(
+      monday.windowStartUtc
+    )
+  );
 });

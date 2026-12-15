@@ -1,10 +1,4 @@
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-} from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
 import { createSignal, Show } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import {
@@ -23,7 +17,11 @@ vi.mock("@/lib/auth/AuthContext", () => ({
   useAuth: () => ({ incrementPracticeListStagedChanged: vi.fn() }),
 }));
 vi.mock("@/components/practice/QueueDateSelector", () => ({
-  QueueDateSelector: () => null,
+  QueueDateSelector: (props: { isOpen: boolean }) => (
+    <Show when={props.isOpen}>
+      <div role="dialog" aria-label="Select Practice Queue" />
+    </Show>
+  ),
 }));
 vi.mock("@/components/practice/AddTunesDialog", () => ({
   AddTunesDialog: (props: AddTunesDialogProps) => (
@@ -46,40 +44,21 @@ function MobileToolbar() {
 }
 
 it.each([false, true])(
-  "keeps Refresh visible and disabled until persistence finishes (mobile=%s)",
-  async (mobile) => {
+  "opens the picker without starting a queue (mobile=%s)",
+  (mobile) => {
     layout.mobile = mobile;
-    let finishSaving!: () => void;
-    const saving = new Promise<void>((resolve) => {
-      finishSaving = resolve;
-    });
-    const [pending, setPending] = createSignal(true);
-    const refresh = vi.fn(async () => {
-      // Sync can publish today's date while IndexedDB persistence is still pending.
-      setPending(false);
-      await saving;
-    });
+    const prepare = vi.fn();
     render(() => (
       <MobileControlBarProvider>
-        <PracticeControlBanner
-          rolloverPending={pending()}
-          onPracticeDateRefresh={refresh}
-        />
+        <PracticeControlBanner prepareStart={prepare} />
         <MobileToolbar />
       </MobileControlBarProvider>
     ));
-    const button = screen.getByTestId("date-rollover-refresh-button");
-    fireEvent.click(button);
-    expect(refresh).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByTestId("practice-queue-picker"));
     expect(
-      screen
-        .getByTestId("date-rollover-refresh-button")
-        .hasAttribute("disabled")
-    ).toBe(true);
-    finishSaving();
-    await waitFor(() =>
-      expect(screen.queryByTestId("date-rollover-refresh-button")).toBeNull()
-    );
+      screen.getByRole("dialog", { name: "Select Practice Queue" })
+    ).toBeTruthy();
+    expect(prepare).not.toHaveBeenCalled();
   }
 );
 
@@ -116,4 +95,45 @@ it("requires a new Add More confirmation when sync changes the default for the o
     2,
     expect.objectContaining({ queueTimeZone: "Pacific/Auckland", rowCount: 1 })
   );
+});
+
+it("distinguishes same-date, same-zone queues by creation time and then exact start", () => {
+  layout.mobile = false;
+  const first = {
+    ...createQueueWindow(
+      "2026-01-13",
+      "America/New_York",
+      new Date("2026-01-13T13:00:00Z")
+    ),
+    rowCount: 1,
+    hasIncompleteRows: true,
+    conflictingMetadata: false,
+  };
+  const second = {
+    ...first,
+    windowStartUtc: "2026-01-13T06:00:00",
+    createdAt: "2026-01-13T16:00:00Z",
+  };
+  const [selected, select] = createSignal(first);
+  const [other, setOther] = createSignal(second);
+  render(() => (
+    <MobileControlBarProvider>
+      <PracticeControlBanner
+        selectedWindow={selected()}
+        recentWindows={[first, other()]}
+      />
+    </MobileControlBarProvider>
+  ));
+  const button = screen.getByTestId("practice-queue-picker");
+  const initial = button.textContent;
+  select(second);
+  expect(button.textContent).not.toBe(initial);
+  expect(button.getAttribute("aria-label")).toBe(
+    `Select ${button.textContent}`
+  );
+  setOther({ ...second, createdAt: first.createdAt });
+  select(other());
+  expect(button.textContent).toContain("2026-01-13T06:00:00.000000Z");
+  select(first);
+  expect(button.textContent).toContain("2026-01-13T05:00:00.000000Z");
 });

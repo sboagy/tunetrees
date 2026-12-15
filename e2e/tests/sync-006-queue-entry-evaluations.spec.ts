@@ -1,6 +1,6 @@
 /**
- * SYNC-006 checks ratings for the same tune on different practice dates.
- * Exercise offline edits and Submit, then verify what each device sees after
+ * SYNC-006 checks ratings for the same tune on different queues.
+ * Exercise offline edits, Delete Queue and Submit, then verify what each device sees after
  * reconnection, synchronization and a local database reopen.
  */
 
@@ -49,6 +49,7 @@ async function selectQueue(page: Page, date: string) {
   await page.getByTitle("Select practice queue date").click();
   await page.getByLabel("Custom Date").fill(date);
   await page.getByRole("button", { name: "Go", exact: true }).click();
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
   await expect(page.getByTestId("queue-date-selector-backdrop")).toBeHidden({
     timeout: 10000,
   });
@@ -247,6 +248,139 @@ test.describe("SYNC-006: Queue-entry evaluation ownership", () => {
           await draftAt(peer, repertoireId, current.window_start_utc)
         ).toBeNull();
       });
+    } finally {
+      await peerContext.close();
+    }
+  });
+
+  test("offline deletion of the older same-date queue reaches a returning device", async ({
+    page,
+    context,
+    browser,
+    testUser,
+    testUserKey,
+    storageState,
+    baseURL,
+  }) => {
+    test.setTimeout(120_000);
+    const { repertoireId } = testUser;
+    const practice = new TuneTreesPage(page);
+    await practice.setSchedulingPrefs();
+    await setupForPracticeTestsParallel(page, testUser, {
+      repertoireTunes: [tuneId],
+      scheduleDaysAgo: 5,
+      startTab: "practice",
+    });
+    await waitForSync(page);
+    const { supabase } = await getTestUserClient(testUserKey);
+    const { data: current, error } = await supabase
+      .from("daily_practice_queue")
+      .select("*")
+      .eq("repertoire_ref", repertoireId)
+      .eq("tune_ref", tuneId)
+      .single();
+    if (error) throw error;
+    // Tokyo starts the same calendar day nine hours before the UTC default.
+    const midnight = Date.parse(`${current.queue_date.slice(0, 10)}T00:00:00Z`);
+    const older = randomUUID();
+    const start = new Date(midnight - 9 * 3600000).toISOString();
+    const insert = await supabase.from("daily_practice_queue").insert({
+      ...current,
+      id: older,
+      // Retain the old modification time. Server revisions must deliver late arrivals.
+      queue_time_zone: "Asia/Tokyo",
+      generated_at: start,
+      window_start_utc: start,
+      window_end_utc: new Date(midnight + 15 * 3600000).toISOString(),
+    });
+    expect(insert.error).toBeNull();
+    await runTestHook(page, "__forceSyncUpForTest");
+    await rate(page, "good");
+    await waitForSync(page);
+    await practice.openPracticeQueuePicker();
+    const picker = page.getByRole("dialog", { name: "Select Practice Queue" });
+    const tokyo = picker.getByRole("button", {
+      name: /^(?!More Actions).*Asia\/Tokyo/,
+    });
+    await tokyo.click();
+    await expect(tokyo).toContainText("Current Queue", { timeout: 10000 });
+    await picker.getByRole("button", { name: "Close dialog" }).click();
+    await rate(page, "hard");
+    await waitForSync(page);
+
+    const drafts = (device: Page) =>
+      device.evaluate(
+        (rid) => window.__ttTestApi!.getDraftEntryIds(rid),
+        repertoireId
+      );
+    const olderEntries = (device: Page) =>
+      device.evaluate(
+        ({ rid, start }) => window.__ttTestApi!.getPracticeQueue(rid, start),
+        { rid: repertoireId, start }
+      );
+    const peerContext = await browser.newContext({
+      storageState,
+      baseURL,
+      timezoneId: "UTC",
+    });
+    try {
+      const peer = await peerContext.newPage();
+      await resetLocalDbAndResync(peer);
+      await navigateToTabForTest(peer, "practice");
+      expect(await drafts(peer)).toEqual([older, current.id].sort());
+      expect(await olderEntries(peer)).toMatchObject([{ id: older }]);
+      await page.evaluate((id) => {
+        window.__ttTestUserId = id;
+      }, testUser.userId);
+      await setOfflineForTest(context, true);
+      try {
+        await practice.openPracticeQueuePicker();
+        await picker
+          .getByRole("button", { name: /^More Actions.*Asia\/Tokyo/ })
+          .click();
+        await page.getByRole("menuitem", { name: "Delete Queue" }).click();
+        const confirm = page.getByRole("alertdialog");
+        await expect(confirm).toContainText("1 unsubmitted rating", {
+          timeout: 10000,
+        });
+        await confirm.getByRole("button", { name: "Delete Queue" }).click();
+        await page.waitForLoadState("networkidle", { timeout: 15000 });
+        await expect(tokyo).toHaveCount(0, { timeout: 10000 });
+        expect(await drafts(page)).toEqual([current.id]);
+        expect(await getSyncOutboxCount(page)).toBeGreaterThan(0);
+        // Advance the other device's draft checkpoint before the deletion uploads.
+        await rate(peer, "easy");
+        await waitForSync(peer);
+        expect(await drafts(peer)).toEqual([older, current.id].sort());
+      } finally {
+        await setOfflineForTest(context, false);
+      }
+      await runTestHook(page, "__forceSyncUpForTest");
+      await waitForSync(page);
+      const remote = await supabase
+        .from("table_transient_data")
+        .select("queue_entry_id,evaluation_id")
+        .eq("repertoire_id", repertoireId);
+      expect(remote.error).toBeNull();
+      expect(remote.data).toEqual([
+        { queue_entry_id: current.id, evaluation_id: "easy" },
+      ]);
+      await runTestHook(peer, "__forceSyncUpForTest");
+      // Check the actual draft table as well as the visible queue before any reload.
+      await expect
+        .poll(() => drafts(peer), { timeout: 15000 })
+        .toEqual([current.id]);
+      expect(await olderEntries(peer)).toEqual([]);
+      for (const device of [page, peer]) {
+        await waitForSync(device);
+        await device.reload();
+        await navigateToTabForTest(device, "practice");
+        expect(await olderEntries(device)).toEqual([]);
+        expect(await drafts(device)).toEqual([current.id]);
+        expect(
+          await draftAt(device, repertoireId, current.window_start_utc)
+        ).toMatchObject({ queueEntryId: current.id, evaluationId: "easy" });
+      }
     } finally {
       await peerContext.close();
     }

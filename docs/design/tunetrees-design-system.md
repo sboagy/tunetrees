@@ -59,6 +59,7 @@ For touch-capable layouts (including hybrid devices with a coarse pointer), enla
 | Open creation flow | Add [entity] | `accent` | `Plus`; list toolbar right or empty state |
 | Edit record or field | Edit | `outline` | `SquarePen`; title actions or overflow; no alternate Pencil vocabulary |
 | Request exit from editing without saving | Cancel | `outline` | Text only; before commit; guarded by E2 |
+| Explain a dialog | [Subject] Help (accessible name) | `ghost` | `CircleHelp`; header immediately before Close |
 | Dismiss auxiliary view or editor | Close [view/editor] (accessible name) | `ghost` | `X`; task header top-right; guarded by E2 when editing |
 | Navigate to parent or previous task step | Back | `ghost` | `ChevronLeft`; task header top-left; guarded by E2 when leaving a draft |
 | Delete stored entity | Delete [entity] | `destructive-ghost` | `Trash2`; overflow or separated danger section |
@@ -76,6 +77,7 @@ For dialog editors, follow the [IBM Carbon transactional modal pattern](https://
 
 | Icon-only control | Accessible name and state |
 | --- | --- |
+| Dialog Help (`CircleHelp`) | “[Subject] Help”, `aria-haspopup="dialog"`, `aria-expanded` and `aria-controls` while open |
 | Search, Close, Filter, Settings, More Actions | Name the action; popup triggers expose `aria-expanded`/`aria-controls` and appropriate popup semantics |
 | Play/Pause, Stop, Previous/Next | Name the next action; media sliders expose value/units |
 | Drag handle (`GripVertical`) | “Reorder [item]”; provide T6 move actions; announce move results, no invented pressed/expanded state |
@@ -107,6 +109,8 @@ Each icon-only control requires an accessible name and tooltip on hover **and fo
 Do not switch container types merely for visual variety. Mobile retains the same task and save scope. Avoid nested editors: use an in-place subview with Back that preserves the parent draft. A picker or confirmation may overlay an editor; only the top layer handles keyboard input.
 
 **L2 — Overlay anatomy.** Title and optional description, content, actions. In a dialog editor, place Close/X at the top-right of the header, reserving space so it never overlaps the title. Keep Cancel beside Save in the footer (L3); neither control replaces the other (A1; [Carbon modal anatomy](https://www.carbondesignsystem.com/building-blocks/core/components/modal/guidelines#anatomy)). Confirmations `max-w-md`; standard editors `max-w-lg`; table pickers `max-w-4xl`. Fit viewport with 16px outer gutter and maximum height `calc(100dvh - 2rem)`. Normally only the body scrolls. If the title and actions cannot fit in the available height (including landscape or an open keyboard), let the entire dialog scroll and release sticky title/footer positioning. Every field and action must remain reachable; never clip controls to preserve the fixed layout. Below 640px, editors and large pickers fill the available viewport; short confirmations remain inset. Account for safe areas and the on-screen keyboard.
+
+**L2a — Dialog help.** When a dialog offers help, group its question-mark button at the top right, after other tools and immediately before Close. Keep Close rightmost even on phones. Reserve 44 × 44 px per target and let the title wrap. Open a keyboard-accessible help dialog with a short answer first and expandable questions for detail. Closing Help with X or Escape returns focus to Help and preserves the underlying dialog, selection and edits. Keep required instructions, errors and destructive consequences visible at the point of action.
 
 **L3 — Action placement.** Dialog editors place Cancel then Save in a persistent footer, aligned right on desktop. Full-page editors place them in a sticky header: title left, actions right, Cancel before Save. Use one commit action group, never duplicate it in header and footer. On narrow screens keep the same location; wrap full-page actions onto a second header row, and stack dialog footer actions if needed, Cancel above full-width Save. Visual order and keyboard order must agree. Keep actions reachable above the on-screen keyboard without covering content; L2’s whole-dialog scrolling fallback overrides persistent placement when necessary; separate destructive actions from the commit group. Inline editors keep Save/Cancel beside the edited field.
 
