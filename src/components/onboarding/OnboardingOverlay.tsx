@@ -20,6 +20,7 @@ import {
   Show,
   Switch,
 } from "solid-js";
+import { catalogTables } from "@/lib/sync/catalog-scope";
 import { useAuth } from "../../lib/auth/AuthContext";
 import { useCurrentRepertoire } from "../../lib/context/CurrentRepertoireContext";
 import { useOnboarding } from "../../lib/context/OnboardingContext";
@@ -257,12 +258,14 @@ export const OnboardingOverlay: Component = () => {
           `✅ Purged ${purgeResult.tuneIds.length} tunes from deselected genres`
         );
 
-        void forceSyncDown({ full: true }).catch((error) => {
-          console.warn(
-            "Failed to refresh catalog after genre selection:",
-            error
-          );
-        });
+        void forceSyncDown({ full: true, tables: catalogTables() }).catch(
+          (error) => {
+            console.warn(
+              "Failed to refresh catalog after genre selection:",
+              error
+            );
+          }
+        );
       }
 
       // If the user picked a starter repertoire in Step 1, populate it now

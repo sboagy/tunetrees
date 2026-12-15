@@ -1,6 +1,9 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # yamllint disable rule:line-length
 #
+# Check application code, schema drift and database behavior before running
+# browser suites and deploying eligible builds.
+#
 # OP_SERVICE_ACCOUNT_TOKEN is scoped to bootstrap steps only. Local E2E jobs
 # read the shared password once; deployment jobs resolve their template once.
 # All subsequent npm commands inherit the environment without contacting 1Password.
@@ -407,12 +410,28 @@ jobs:
         if: matrix.shard == 1
         run: npm run schema:sqlite:check
 
+      # The restore test uses pg_dump against the same major version as staging.
+      - name: Install PostgreSQL 17 client for restore tests
+        if: matrix.shard == 1
+        run: &install-postgres-client |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+            https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
       - name: Verify goal configuration seeds and database guards
         if: matrix.shard == 1
         run: |
           npm run goals:seed:check
           npm run test:db:goals
           npm run test:db:practice-goals
+          npm run test:db:incremental-restore
+          npm run test:perf:incremental
           npm run test:db:goal-cutover
           npm run test:db:tag-upsert
 
@@ -1087,16 +1106,7 @@ jobs:
 
       - name: Install PostgreSQL 17 client
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.skip_staging_data_refresh != 'true' }}
-        run: |
-          sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-            https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
-            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends postgresql-client-17
-          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+        run: *install-postgres-client
 
       - name: Refresh staging data from production
         if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.skip_staging_data_refresh != 'true' }}

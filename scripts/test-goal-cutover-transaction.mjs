@@ -141,8 +141,11 @@ try {
         );
         const [after] =
           await sp`SELECT to_jsonb(q) AS row FROM public.daily_practice_queue q WHERE id = ${queueId}`;
-        assert.deepEqual(after.row, {
-          ...before.row,
+        const { oosync_revision: oldRevision, ...original } = before.row;
+        const { oosync_revision: newRevision, ...linked } = after.row;
+        assert.ok(newRevision > oldRevision);
+        assert.deepEqual(linked, {
+          ...original,
           displayed_practice_record_id: eventId,
         });
         const [saved] =
@@ -258,7 +261,7 @@ try {
           alreadyApplied: 0,
         });
         const [linkedQueue] =
-          await nested`SELECT to_jsonb(q) AS row FROM public.daily_practice_queue q WHERE id = ${queueId}`;
+          await nested`SELECT to_jsonb(q) - 'oosync_revision' AS row FROM public.daily_practice_queue q WHERE id = ${queueId}`;
         assert.deepEqual(linkedQueue.row, {
           ...plan.queueCompletions.updates[0].expected.row,
           displayed_practice_record_id: eventId,

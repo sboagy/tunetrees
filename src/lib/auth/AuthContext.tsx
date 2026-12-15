@@ -110,10 +110,16 @@ interface AuthState {
   signOut: () => Promise<void>;
 
   /** Force sync down from Supabase (manual sync). Pass { full: true } to force a full (non-incremental) sync. */
-  forceSyncDown: (opts?: { full?: boolean }) => Promise<void>;
+  forceSyncDown: (opts?: {
+    full?: boolean;
+    tables?: string[];
+  }) => Promise<void>;
 
   /** Force sync up to Supabase (push local changes immediately) */
-  forceSyncUp: (opts?: { allowDeletes?: boolean }) => Promise<void>;
+  forceSyncUp: (opts?: {
+    allowDeletes?: boolean;
+    tables?: string[];
+  }) => Promise<void>;
 
   /** Clear the local SQLite mirror while keeping the auth session, then rebuild from sync. */
   forceCleanLocalReset: () => Promise<void>;

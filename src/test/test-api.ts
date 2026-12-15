@@ -1304,6 +1304,11 @@ declare global {
       getTunesByTitles: (
         titles: string[]
       ) => Promise<Array<{ id: string; title: string }>>;
+      getDraftSyncProgress: () => Promise<{
+        revision: string | null;
+        history: string | null;
+        queued: number;
+      }>;
       getSyncOutboxCount: () => Promise<number>;
       getPendingSyncOutboxItems: () => Promise<
         Array<{
@@ -1674,6 +1679,20 @@ if (globalThis.window !== undefined) {
           // eslint-disable-next-line no-console
           console.warn("[TestApi] dispose clearDb error:", e);
         }
+      },
+      getDraftSyncProgress: async () => {
+        const db = await ensureDb();
+        const user = await resolveUserId(db);
+        const [state] = db.all<{
+          revision: string | null;
+          history: string | null;
+          queued: number;
+        }>(sql`
+          SELECT c.revision, c.history_id AS history, q.queued
+          FROM (SELECT count(*) AS queued FROM sync_push_queue) q
+          LEFT JOIN oosync_checkpoints c ON c.user_id=${user}
+            AND c.table_name='table_transient_data'`);
+        return state;
       },
       getSyncOutboxCount: async () => {
         return await getSyncOutboxCount();
