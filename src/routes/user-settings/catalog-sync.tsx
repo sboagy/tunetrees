@@ -135,18 +135,23 @@ const CatalogSyncPage: Component = () => {
     try {
       await upsertUserGenreSelection(db, currentUserId, nextSelected);
 
+      // Upload pending annotations before the local purge tries to delete them.
+      // An empty pull scope leaves the catalog refresh until after cleanup.
+      await forceSyncUp({ allowDeletes: true, tables: [] });
+      const isCurrent = () => user()?.id === currentUserId && localDb() === db;
+      if (!isCurrent()) return;
       if (removed.length > 0) {
         const { tuneIds } = await purgeLocalCatalogForGenres(
           db,
           currentUserId,
-          removed
+          removed,
+          isCurrent
         );
+        if (!isCurrent()) return;
         if (tuneIds.length > 0) {
           incrementCatalogListChanged();
         }
       }
-
-      await forceSyncUp({ allowDeletes: true, tables: [] });
 
       if (added.length > 0 || removed.length > 0) {
         await forceSyncDown({ full: true, tables: catalogTables() });
