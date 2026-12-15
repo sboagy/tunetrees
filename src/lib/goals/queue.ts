@@ -61,6 +61,8 @@ const DEFAULT_QUEUE_ACTION = Object.freeze({ kind: "load" } as const);
 
 export interface GoalQueueResult {
   window: QueueWindow;
+  /** Distinguish a deletion from a saved empty queue on every save attempt. */
+  deleted?: true;
   rows: QueueRow[];
   addedTuneIds: string[];
   shortfalls: { goalId: string; missing: number }[];
@@ -72,7 +74,9 @@ export class GoalQueuePersistenceError extends Error {
   readonly result: GoalQueueResult;
   constructor(result: GoalQueueResult, cause: unknown) {
     super(
-      "Queue changed in memory, but saving it failed. Retry the same queue action to save without allocating again.",
+      result.deleted
+        ? "Your queue was removed, but the change couldn't be saved. Choose Retry Saving."
+        : "Queue changed in memory, but saving it failed. Retry the same queue action to save without allocating again.",
       { cause }
     );
     this.result = result;
@@ -358,6 +362,7 @@ export async function updateGoalPracticeQueue(
     );
     const result: GoalQueueResult = {
       window,
+      deleted: true,
       rows: [],
       addedTuneIds: [],
       shortfalls: [],

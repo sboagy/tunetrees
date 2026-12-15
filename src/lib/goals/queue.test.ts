@@ -870,7 +870,13 @@ describe("whole-queue deletion", () => {
     queue("a");
     rate("q-a");
     vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk"));
-    await expect(review().proceed()).rejects.toThrow("saving");
+    const message =
+      "Your queue was removed, but the change couldn't be saved. Choose Retry Saving.";
+    await expect(review().proceed()).rejects.toThrow(message);
+    vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk"));
+    await expect(retryGoalQueueSave(db, "owner", () => true)).rejects.toThrow(
+      message
+    );
     await retryGoalQueueSave(db, "owner", () => true);
     expect(windows()).toEqual([]);
     expect(readEmptyWindows("owner", "rep")).toEqual([]);
@@ -892,7 +898,7 @@ describe("whole-queue deletion", () => {
       saveSelection("owner", "rep", target, true);
       const deletion = review(target);
       vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk"));
-      await expect(deletion.proceed()).rejects.toThrow("saving");
+      await expect(deletion.proceed()).rejects.toThrow("Choose Retry Saving.");
       const retries = {
         receipt: () => retryGoalQueueSave(db, "owner", () => true),
         "same command": deletion.proceed,

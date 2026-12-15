@@ -298,7 +298,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
           : `${review.ratings} unsubmitted ratings`;
       const losses = [
         review.ratings ? drafts : "",
-        review.hasText ? "unsaved entry text" : "",
+        review.hasText ? "unsaved notes or practice details" : "",
       ].filter(Boolean);
       const consequence = losses.length
         ? `This will discard ${losses.join(" and ")}.`

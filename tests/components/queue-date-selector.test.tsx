@@ -304,7 +304,7 @@ it("confirms only the reviewed row, cancelling first without switching queues", 
   expect(prompt.textContent).toContain("Europe/Paris");
   expect(prompt.textContent).toContain("sync them before deleting");
   expect(prompt.textContent).toContain(
-    "2 unsubmitted ratings and unsaved entry text"
+    "2 unsubmitted ratings and unsaved notes or practice details"
   );
   await vi.waitFor(() =>
     expect(document.activeElement).toBe(screen.getByText("Cancel"))
