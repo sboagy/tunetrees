@@ -1,3 +1,8 @@
+/**
+ * Exercise provider startup, sync completion and teardown. Check when
+ * a download is complete enough to mark the local database ready.
+ */
+
 import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
 import { BrowserSqliteMigrationBlockedError } from "oosync/runtime/browser-sqlite";
 import { createSignal, type ParentProps, useContext } from "solid-js";
@@ -18,6 +23,11 @@ type TestUser = {
   user_metadata: Record<string, string>;
 };
 type Completion = {
+  rowSync?: {
+    held: string[];
+    legacyComplete: boolean;
+    incompleteBaseline: boolean;
+  };
   success: boolean;
   errors: string[];
   affectedTables: string[];
@@ -677,6 +687,29 @@ describe("provider sync completion lifetime", () => {
     await workerConfig.requestOverridesProvider();
     await workerConfig.onSyncComplete(result);
     expect(localStorage.getItem("TT_UPGRADE_FULL_PULL_owner-a")).toBeNull();
+  });
+
+  it("waits for a first baseline and finishes the same generation on incremental retry with an established hold", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
+    mount();
+    await started();
+    const marker = "TT_UPGRADE_FULL_PULL_owner-a";
+    localStorage.setItem(marker, "generation-a");
+    await workerConfig.requestOverridesProvider();
+    service.getLastSyncDownTimestamp = () => "2026-11-16T12:00:00Z";
+    const held = { held: ["table_transient_data"], legacyComplete: true };
+    await workerConfig.onSyncComplete({
+      ...result,
+      rowSync: { ...held, incompleteBaseline: true },
+    });
+    expect(localStorage.getItem(marker)).toBe("generation-a");
+    await workerConfig.requestOverridesProvider();
+    await workerConfig.onSyncComplete({
+      ...result,
+      rowSync: { ...held, incompleteBaseline: false },
+    });
+    expect(localStorage.getItem(marker)).toBeNull();
   });
 
   it("does not clear a newer recovery generation after the first full pull", async () => {

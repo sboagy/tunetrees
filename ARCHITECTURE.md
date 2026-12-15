@@ -4,6 +4,31 @@ This is the top-level architecture guide for AI agents working in the TuneTrees 
 
 TuneTrees is organized around an offline-first runtime and a schema-driven build pipeline. Postgres is introspected by oosync, and that generated contract keeps the browser SQLite layer, shared metadata, and Cloudflare Worker aligned.
 
+## Synchronization design philosophy and complexity constraints
+
+We build good-enough offline sync without a separate arbitration service. Simplicity, comprehensibility and maintainability are architectural requirements. Keep the guarantees proportionate to the application.
+
+**Required behavior**
+
+- Ordinary offline edits survive restarts. Preserve unsent work during downloads, cleanup and upgrades.
+- Once connectivity returns and conflicting writes settle, eligible devices must eventually receive the current authorized state, including physical deletions, for tables configured for complete replication.
+- Enforce ownership and authorization. An incomplete download cannot establish that a local row should be deleted.
+- Ordinary workflows must keep making progress. A blocked record must not indefinitely prevent unrelated work from syncing.
+
+**Accepted limitations**
+
+- Concurrent offline edits can overwrite each other. A delayed upload can recreate a deleted record.
+- Devices may miss intermediate versions. We do not promise exactly-once delivery, a complete audit trail or distributed conflict resolution.
+- Exceptional recovery may require an explicitly authorized local reset after preserving unsent work and verifying the server copy.
+
+**Rule for implementers and reviewers**
+
+Before adding state, bookkeeping, a protocol mode or a recovery mechanism, describe the concrete failure, its realistic likelihood and impact, and which required behavior it violates. Explain why existing mechanisms or a documented limitation are insufficient. Compare the simplest correction with the ongoing cost of the added code, interactions, tests and rollout steps.
+
+A review finding can be valid and still warrant no code change. Document rare, low-consequence limitations and the recovery procedure where needed. Keep oosync generic through configuration and clear ownership boundaries. Avoid abstractions for hypothetical consumers. Obtain developer approval before expanding the architecture or its guarantees.
+
+See [practice replication](#practice-replication) for the current implementation.
+
 ## Repo Topology
 
 TuneTrees is developed alongside a related repo:
@@ -150,7 +175,7 @@ Defining characteristics:
 - Worker behavior is defined by generated schema plus declarative config, not by scattering table-specific assumptions across app code.
 - The browser sync runtime is generic; TuneTrees-specific behavior is supplied through generated artifacts, runtime wiring, and config.
 
-For incremental pulls, the Worker reads `sync_change_log` to find tables changed since the client’s watermark. The Postgres trigger records each write transaction’s UTC timestamp using `public.sync_now_iso()`. That function is `STABLE` so a cached trigger plan evaluates the time for each transaction on a reused connection.
+For legacy incremental pulls, the Worker reads `sync_change_log` to find tables changed since the client’s watermark. The Postgres trigger records each write transaction’s UTC timestamp using `public.sync_now_iso()`. That function is `STABLE` so a cached trigger plan evaluates the time for each transaction on a reused connection.
 
 Tag uploads explicitly allow `tagText` changes through the Worker upsert configuration.
 The tag identity stays fixed; `userRef` and `tuneRef` remain protected natural-key
@@ -408,7 +433,7 @@ These principles define the product behavior and should be preserved.
 1. Local-first writes: All database writes go to SQLite immediately.
 2. Async sync: Changes queue for background upload.
 3. Sync-before-download: Upload pending changes before pulling remote.
-4. Conflict resolution: Last-write-wins (based on timestamp).
+4. Clean queue and draft replicas follow accepted server state. Legacy updates retain timestamp comparisons.
 5. Graceful degradation: App fully functional when offline.
 
 ## Browser route loading
@@ -747,3 +772,20 @@ To promote a shared-library change, publish/push it upstream, update TuneTrees'
 lockfile, and deploy that TuneTrees SHA to staging before promoting the same SHA
 to production. Staging and production still have environment-specific builds,
 URLs, credentials, and data; dependency parity does not imply identical assets.
+
+## Practice replication
+
+Under the [design constraints](#synchronization-design-philosophy-and-complexity-constraints), a stale upload can recreate a deleted evaluation. A routine Submit still needs to remove the clean draft on other devices.
+
+Imagine rating a tune on Android without a connection. The laptop checks for changes before Android reconnects. The later upload advances the server counter even though the rating time is older than the laptop's last sync. The laptop receives the current drafts on its next check. When the laptop submits Thursday's practice, Postgres updates the queue and physically removes Thursday's draft. Android compares the next complete draft snapshot, removes its clean Thursday copy and keeps Monday's separate draft.
+
+| Location | Example | Meaning |
+| --- | --- | --- |
+| Postgres `public.sync_change_log` | `daily_practice_queue`, `changed_at` UTC, `revision=45`, `last_removal_revision=43`, `history_id=8cfb19ba-b65d-4d90-a178-3a1463be921d` | One row across users. A device at 42 needs changed rows and a complete list of its own IDs. |
+| Postgres `daily_practice_queue` | `oosync_revision=44` | Latest write to a live entry. An ordinary Submit downloads the changed rows without a complete queue. |
+| Postgres `table_transient_data` | No new columns | When the counter changes, read the small set of current drafts. Identity includes tune, user, repertoire and queue entry. |
+| Browser SQLite `oosync_checkpoints` | User, table, contract, history UUID, `revision='45'` | Progress committed with local rows. The existing `sync_push_queue` still protects edits. |
+
+A new history identifies a reset of the counter. A history mismatch blocks the affected replicas. A manual full download retains that history. See the [device recovery procedure](docs/reference/sync.md#recovering-a-stale-or-incompatible-replica) before any destructive local reset. No per-deletion records accumulate. The new protocol is limited to these two complete signed-in replicas. Existing timestamp pulls and RPCs continue for other tables. A held draft does not force repeated downloads of the catalog. A pending edit on a legacy row takes precedence over a suppressed remote update or delete. Anonymous practice remains local. Genre selection refreshes the authorized catalog without resetting personal replicas. A tune referenced by a retained queue row or draft survives the purge. A server draft can bring in a public tune from an unselected genre. Other users' private tunes stay private.
+
+See [delivery, recovery and diagnostics](docs/reference/sync.md#incremental-delivery) and the [two-stage generator workflow](docs/development/oosync-workflow.md#incremental-delivery-rollout).

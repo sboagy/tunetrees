@@ -58,3 +58,6 @@ docs/
 **Project:** [TuneTrees on GitHub](https://github.com/sboagy/tunetrees)  
 **Live App:** [tunetrees.com](https://tunetrees.com)
 
+
+
+See [incremental delivery and outbox diagnostics](reference/sync.md#incremental-delivery). Server delivery stamps stay out of the generated business schema. oosync creates `oosync_checkpoints` inside the browser SQLite image.

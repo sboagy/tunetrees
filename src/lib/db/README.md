@@ -205,3 +205,6 @@ See `_notes/schema-migration-strategy.md` for full migration details.
 - [SQLite WASM Docs](https://sqlite.org/wasm/doc/trunk/index.md)
 - [Supabase Docs](https://supabase.com/docs)
 - [IndexedDB API](https://developer.mozilla.org/en-US/docs/Web/API/IndexedDB_API)
+
+
+See [incremental delivery and outbox diagnostics](../../../docs/reference/sync.md#incremental-delivery). Server delivery stamps stay out of the generated business schema. oosync creates `oosync_checkpoints` inside the browser SQLite image.

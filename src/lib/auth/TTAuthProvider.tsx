@@ -37,6 +37,7 @@ import {
 } from "solid-js";
 import { toast } from "solid-sonner";
 import { DatabaseUpgradeBlocked } from "@/components/auth/DatabaseUpgradeBlocked";
+import { catalogTables, protectedOutboxTables } from "@/lib/sync/catalog-scope";
 import {
   clearDb as clearSqliteDb,
   closeDb as closeSqliteDb,
@@ -164,9 +165,15 @@ export interface AuthState {
   /** Sign out and clear local data */
   signOut: () => Promise<void>;
   /** Force sync down from Supabase (manual sync). Pass { full: true } to force a full (non-incremental) sync. */
-  forceSyncDown: (opts?: { full?: boolean }) => Promise<void>;
+  forceSyncDown: (opts?: {
+    full?: boolean;
+    tables?: string[];
+  }) => Promise<void>;
   /** Force sync up to Supabase (push local changes immediately) */
-  forceSyncUp: (opts?: { allowDeletes?: boolean }) => Promise<void>;
+  forceSyncUp: (opts?: {
+    allowDeletes?: boolean;
+    tables?: string[];
+  }) => Promise<void>;
   /** Clear the local SQLite mirror while keeping the auth session, then rebuild from sync. */
   forceCleanLocalReset: () => Promise<void>;
   /** Catalog sync pending (true if initial sync excluded catalog tables until after onboarding) */
@@ -962,10 +969,10 @@ const TTInner: ParentComponent = (props) => {
 
       if (!params.skipSync && pendingCatalogRefresh.has(params.userId)) {
         if (!params.isAnonymousUser) {
-          await forceSyncUp({ allowDeletes: true }, isCurrent);
+          await forceSyncUp({ allowDeletes: true, tables: [] }, isCurrent);
           if (!isCurrent()) return;
         }
-        await forceSyncDown({ full: true }, isCurrent);
+        await forceSyncDown({ full: true, tables: catalogTables() }, isCurrent);
         if (!isCurrent()) return;
         pendingCatalogRefresh.delete(params.userId);
       }
@@ -1093,7 +1100,7 @@ const TTInner: ParentComponent = (props) => {
           console.warn(
             "[TTAuthProvider] Failed to resolve internal user id for genre filtering"
           );
-          return null;
+          return isAnonymousUser ? { pullTables: [] } : null;
         }
         if (!localInternalId && isInitialSync) {
           markSyncBaselineEvent("request-overrides:auth-user-id-fallback", {
@@ -1140,10 +1147,8 @@ const TTInner: ParentComponent = (props) => {
               "repertoire_tune",
               "practice_record",
               "tune_override",
-              "daily_practice_queue",
               "tab_group_main_state",
               "table_state",
-              "table_transient_data",
               "tag",
               "prefs_scheduling_options",
               "prefs_spaced_repetition",
@@ -1161,12 +1166,15 @@ const TTInner: ParentComponent = (props) => {
           return { ...catalogTablesOverride, ...genreOverrides };
         }
 
-        return await buildGenreFilterOverrides({
+        const overrides = await buildGenreFilterOverrides({
           db,
           supabase,
           userId: internalId,
           isInitialSync,
         });
+        return isAnonymousUser
+          ? { ...overrides, pullTables: catalogTables() }
+          : overrides;
       } catch (error) {
         const errorMsg = error instanceof Error ? error.message : String(error);
         const isNetworkError =
@@ -1297,6 +1305,13 @@ const TTInner: ParentComponent = (props) => {
         });
       },
       pullOnly: isAnonymousUser,
+      parentRecovery: {
+        table: "table_transient_data",
+        column: "tune_id",
+        parent: "tune",
+        key: "id",
+        tables: ["genre", "user_profile", "tune"],
+      },
       // The engine gets its session immediately before requesting overrides.
       // Never send this worker's outbox under a replacement account.
       requestOverridesProvider: async () => {
@@ -1310,6 +1325,12 @@ const TTInner: ParentComponent = (props) => {
         errors?: unknown[];
         timestamp?: string;
         affectedTables?: string[];
+        scoped?: boolean;
+        rowSync?: {
+          held: string[];
+          legacyComplete?: boolean;
+          incompleteBaseline?: boolean;
+        };
       }) => {
         // Teardown does not cancel in-flight oosync requests. Ignore their
         // callbacks once the user, DB, service, or lifetime has changed.
@@ -1331,7 +1352,11 @@ const TTInner: ParentComponent = (props) => {
         if (
           result.success &&
           !result.errors?.length &&
-          completedPullMode === "full" &&
+          !result.scoped &&
+          !result.rowSync?.incompleteBaseline &&
+          (completedPullMode === "full" ||
+            (completedPullMode === "incremental" &&
+              result.rowSync?.legacyComplete)) &&
           userSyncService?.getLastSyncDownTimestamp() &&
           !catalogSyncPending()
         ) {
@@ -1737,7 +1762,7 @@ const TTInner: ParentComponent = (props) => {
         created: userProfileAnchor.created,
       });
 
-      await clearOldOutboxItems(db);
+      await clearOldOutboxItems(db, undefined, protectedOutboxTables());
       if (!isCurrent()) return;
       markSyncBaselineEvent("local-db:old-outbox-cleared", { userId });
 
@@ -2139,7 +2164,7 @@ const TTInner: ParentComponent = (props) => {
   };
 
   const forceSyncDown = async (
-    opts?: { full?: boolean },
+    opts?: { full?: boolean; tables?: string[] },
     isCurrent: () => boolean = () => true
   ) => {
     if (!isCurrent()) return;
@@ -2149,11 +2174,12 @@ const TTInner: ParentComponent = (props) => {
       return;
     }
     try {
+      const scope = opts?.tables ? { tables: opts.tables } : undefined;
+      const download = () =>
+        opts?.full ? service.forceFullSyncDown(scope) : service.syncDown();
       let result: Awaited<ReturnType<SyncService["syncDown"]>>;
       try {
-        result = await (opts?.full
-          ? service.forceFullSyncDown()
-          : service.syncDown());
+        result = await download();
       } catch (error) {
         if (
           error instanceof SyncInProgressError ||
@@ -2161,9 +2187,7 @@ const TTInner: ParentComponent = (props) => {
         ) {
           await waitForSyncIdle();
           if (!isCurrent() || syncServiceInstance !== service) return;
-          result = await (opts?.full
-            ? service.forceFullSyncDown()
-            : service.syncDown());
+          result = await download();
         } else {
           throw error;
         }
@@ -2184,7 +2208,7 @@ const TTInner: ParentComponent = (props) => {
   };
 
   const forceSyncUp = async (
-    opts?: { allowDeletes?: boolean },
+    opts?: { allowDeletes?: boolean; tables?: string[] },
     isCurrent: () => boolean = () => true
   ) => {
     if (!isCurrent()) return;
@@ -2334,7 +2358,7 @@ const TTInner: ParentComponent = (props) => {
         "daily_practice_queue",
         "table_transient_data",
       ] as const;
-      await (syncServiceInstance as any).syncDownTables(tables);
+      await syncServiceInstance.syncDownTables([...tables]);
       const ts = syncServiceInstance.getLastSyncDownTimestamp();
       if (ts) setLastSyncTimestamp(ts);
       const mode = syncServiceInstance.getLastSyncMode();
@@ -2421,7 +2445,7 @@ const TTInner: ParentComponent = (props) => {
         setCatalogSyncPending(false);
         setAnonymousCatalogSyncRequested(true);
         try {
-          await forceSyncDown({ full: true });
+          await forceSyncDown({ full: true, tables: catalogTables() });
         } catch (error) {
           setCatalogSyncPending(true);
           throw error;

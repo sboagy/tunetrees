@@ -1,3 +1,4 @@
+-- Replace the local and CI public fixtures, then start fresh practice sync histories.
 SET session_replication_role = replica;
 
 --
@@ -6392,3 +6393,16 @@ INSERT INTO "public"."user_genre_selection" ("user_id", "genre_id", "created_at"
 -- \unrestrict dUKKxXKV4e7NHl1RkrxcfcQuDhNKZ4MjC4rvrzealFQpjHTfV8KBryhgOos9iK1
 
 RESET ALL;
+
+-- Loading in replica mode bypasses capture. Seeded queue rows use the default
+-- revision 1, and even an empty draft table needs a history after each reset.
+INSERT INTO public.sync_change_log
+    (table_name, changed_at, revision, last_removal_revision, history_id)
+VALUES
+    ('daily_practice_queue', public.sync_now_iso(), 1, 0, gen_random_uuid()),
+    ('table_transient_data', public.sync_now_iso(), 1, 0, gen_random_uuid())
+ON CONFLICT (table_name) DO UPDATE SET
+    changed_at = EXCLUDED.changed_at,
+    revision = EXCLUDED.revision,
+    last_removal_revision = EXCLUDED.last_removal_revision,
+    history_id = EXCLUDED.history_id;

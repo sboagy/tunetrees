@@ -60,7 +60,11 @@ function localRows(query) {
 
 async function sync(
   changes,
-  { pullTables = ["practice_record", "table_transient_data"], lastSyncAt } = {}
+  {
+    pullTables = ["practice_record", "table_transient_data"],
+    lastSyncAt,
+    rowSync,
+  } = {}
 ) {
   return await worker.fetch(
     new Request("http://local.test/api/sync", {
@@ -74,6 +78,7 @@ async function sync(
         schemaVersion: 1,
         pullTables,
         lastSyncAt,
+        rowSync,
         initialPageCount: 10,
       }),
     }),
@@ -101,6 +106,29 @@ function change(table, data) {
     deleted: false,
     lastModifiedAt: stamp,
   };
+}
+
+// Simulate a returning peer. Only the server revision can advance this cursor.
+async function pullDrafts(previous) {
+  const checkpoint = previous && {
+    historyId: previous.historyId,
+    after: previous.upper,
+  };
+  const response = await sync([], {
+    pullTables: ["table_transient_data"],
+    rowSync: {
+      version: 2,
+      uploadTables: [],
+      tables: { table_transient_data: { checkpoint } },
+    },
+  });
+  assert.equal(response.status, 200, await response.clone().text());
+  const result = await response.json();
+  assert.deepEqual(result.changes, []);
+  const page = result.rowSync.tables.table_transient_data;
+  assert.equal(page.error, undefined);
+  assert.equal(page.cursor, undefined);
+  return page;
 }
 
 async function expectSqlError(statement, code) {
@@ -539,11 +567,40 @@ try {
     savedDrafts.map((row) => row.queue_entry_id),
     [queueEntryId]
   );
+  const prior = await pullDrafts();
   const secondPush = await sync([
     independentEntry,
     change("table_transient_data", secondDraft),
   ]);
   assert.equal(secondPush.status, 200, await secondPush.clone().text());
+  const inserted = await pullDrafts(prior);
+  assert.equal(inserted.kind, "snapshot");
+  assert.equal(inserted.changes.length, 2);
+  const newDraft = inserted.changes.find(
+    (x) => x.data.queueEntryId === secondEntryId
+  );
+  assert.equal(newDraft.data.queueEntryId, secondEntryId);
+  const due = "2025-11-24T12:00:00.000Z";
+  const update = await sync([
+    change("table_transient_data", {
+      ...secondDraft,
+      due,
+      lastModifiedAt: stamp,
+    }),
+  ]);
+  assert.equal(update.status, 200, await update.clone().text());
+  const edited = await pullDrafts(inserted);
+  assert.equal(edited.changes.length, 2);
+  const updatedDraft = edited.changes.find(
+    (x) => x.data.queueEntryId === secondEntryId
+  );
+  assert.equal(updatedDraft.data.queueEntryId, secondEntryId);
+  assert.equal(Date.parse(updatedDraft.data.due), Date.parse(due));
+  assert.equal(
+    Date.parse(updatedDraft.data.practiced),
+    Date.parse(newDraft.data.practiced)
+  );
+  assert.equal(Date.parse(updatedDraft.lastModifiedAt), Date.parse(stamp));
   const beforeDelete = await (await sync([])).json();
   assert.deepEqual(
     new Set(
@@ -564,13 +621,11 @@ try {
       .map((row) => row.data.queueEntryId),
     [queueEntryId]
   );
-  const incremental = await (
-    await sync([], {
-      pullTables: ["table_transient_data"],
-      lastSyncAt: beforeDelete.syncedAt,
-    })
-  ).json();
-  console.log("Peer incremental pull after hard delete:", incremental.changes);
+  const incremental = await pullDrafts(edited);
+  assert.equal(incremental.changes.length, 1);
+  assert.equal(incremental.kind, "snapshot");
+  assert.equal(incremental.changes[0].data.queueEntryId, queueEntryId);
+  assert.equal((await pullDrafts(incremental)).kind, "unchanged");
   // Old bundles can still create and update records without the new payload.
   const legacyId = randomUUID();
   await sql`INSERT INTO public.practice_record(id, repertoire_ref, tune_ref, practiced, quality)
