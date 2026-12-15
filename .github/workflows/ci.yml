@@ -1072,6 +1072,9 @@ jobs:
 
       - name: Validate generated schema contract against staging
         timeout-minutes: 5
+        # Concurrent capture checks can hang when pipelined through the staging pooler.
+        env:
+          PGMAX_PIPELINE: "1"
         run: |
           node scripts/run-with-env.mjs ".env.staging.template" -- sh -c '
             npx tsx node_modules/oosync/src/codegen-schema.ts \
