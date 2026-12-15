@@ -1,3 +1,5 @@
+/** Recheck queue completion evidence under lock, then verify each link write
+ * against the same application fields as the goal cutover snapshot. */
 import { requireValue, same, uniqueEntries } from "./cutover-checks.mjs";
 import { prepareQueueCompletions } from "./goal-cutover/queue-completions.ts";
 
@@ -46,7 +48,7 @@ export async function writeQueueCompletions(tx, entries) {
       UPDATE public.daily_practice_queue AS q
       SET displayed_practice_record_id = ${entry.event.key}
       WHERE id = ${entry.expected.row.id} AND displayed_practice_record_id IS NULL
-      RETURNING to_jsonb(q) AS row
+      RETURNING to_jsonb(q) - 'oosync_revision' AS row
     `;
     requireValue(
       updated &&

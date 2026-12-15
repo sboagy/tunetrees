@@ -63,8 +63,10 @@ export async function readGoalCutoverSnapshot(tx) {
     SELECT user_id, repertoire_id, tune_id FROM public.table_transient_data
     ORDER BY user_id, repertoire_id, tune_id
   `;
+  // Linking a completion advances the delivery revision. Exclude that stamp
+  // so a retry still recognizes the link written by the first attempt.
   const queueRows = await tx`
-    SELECT r.user_ref AS owner, to_jsonb(q) AS row
+    SELECT r.user_ref AS owner, to_jsonb(q) - 'oosync_revision' AS row
     FROM public.daily_practice_queue q
     LEFT JOIN public.repertoire r ON r.repertoire_id = q.repertoire_ref
     WHERE q.active = true
