@@ -1,3 +1,7 @@
+/**
+ * Plays reference recordings with WaveSurfer, transport controls and editable marks.
+ * Captures changes to positions, settings and regions for the recording's local save.
+ */
 import {
   MapPin,
   Pause,
@@ -23,6 +27,7 @@ import { toast } from "solid-sonner";
 import WaveSurfer from "wavesurfer.js";
 import RegionsPlugin from "wavesurfer.js/dist/plugins/regions.esm.js";
 import { attachMediaAuthTokenToUrl } from "@/components/notes/media-auth";
+import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { persistDb } from "@/lib/db/client-sqlite";
 import { updateAudioAssetState } from "@/lib/db/queries/media-assets";
@@ -42,6 +47,7 @@ import {
   UnsavedAudioPosition,
 } from "@/lib/media/audio-save-lifetime";
 import { getMediaVaultBlob } from "@/lib/media/media-vault";
+import { AudioPercentageControl } from "./AudioPercentageControl";
 import type { AudioPlayerTrack } from "./AudioPlayerContext";
 import { createAudioTransport } from "./audio-transport";
 import { WaveformGuides } from "./waveform-guides";
@@ -54,7 +60,10 @@ const DEFAULT_BEAT_COLOR = "rgba(16, 185, 129, 0.26)";
 const DEFAULT_MEASURE_COLOR = "rgba(249, 115, 22, 0.26)";
 const DEFAULT_SECTION_COLOR = "rgba(168, 85, 247, 0.2)";
 const DEFAULT_REGION_SECONDS = 4;
-const MAX_ZOOM_LEVEL = 200;
+const MAX_LEGACY_PIXELS_PER_SECOND = 200;
+const MAX_ZOOM_PERCENT = 10000;
+const MIN_TEMPO_PERCENT = 25;
+const MAX_TEMPO_PERCENT = 150;
 
 type RegionsPluginInstance = ReturnType<typeof RegionsPlugin.create>;
 type AudioRegion = ReturnType<RegionsPluginInstance["addRegion"]>;
@@ -261,7 +270,10 @@ function normalizePlaybackRate(value: unknown): number {
     return 1;
   }
 
-  return Math.min(1.5, Math.max(0.5, value));
+  return Math.min(
+    MAX_TEMPO_PERCENT / 100,
+    Math.max(MIN_TEMPO_PERCENT / 100, value)
+  );
 }
 
 function normalizeZoomLevel(value: unknown): number {
@@ -269,7 +281,7 @@ function normalizeZoomLevel(value: unknown): number {
     return 0;
   }
 
-  return Math.min(MAX_ZOOM_LEVEL, Math.max(0, value));
+  return Math.min(MAX_LEGACY_PIXELS_PER_SECOND, Math.max(0, value));
 }
 
 function normalizeLoopEnabled(value: unknown): boolean {
@@ -351,16 +363,25 @@ function parseStoredAudioState(
       settings?: {
         playbackRate?: unknown;
         zoomLevel?: unknown;
+        zoomPercent?: unknown;
         loopEnabled?: unknown;
       } | null;
     };
 
+    const percent = candidate.settings?.zoomPercent;
     return {
       positions: readAudioPositions(candidate.positions),
       regions: parseStoredAudioRegions(candidate.regions),
       settings: {
         playbackRate: normalizePlaybackRate(candidate.settings?.playbackRate),
         zoomLevel: normalizeZoomLevel(candidate.settings?.zoomLevel),
+        zoomPercent:
+          typeof percent === "number" &&
+          Number.isInteger(percent) &&
+          percent >= 100 &&
+          percent <= MAX_ZOOM_PERCENT
+            ? percent
+            : undefined,
         loopEnabled: normalizeLoopEnabled(candidate.settings?.loopEnabled),
       },
     };
@@ -397,9 +418,30 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   const [playbackRate, setPlaybackRate] = createSignal(
     initialStoredState.settings.playbackRate
   );
-  const [zoomLevel, setZoomLevel] = createSignal(
-    initialStoredState.settings.zoomLevel
+  const legacyZoom = initialStoredState.settings.zoomLevel;
+  const [zoomPercent, setZoomPercent] = createSignal(
+    initialStoredState.settings.zoomPercent
   );
+  const [fitScale, setFitScale] = createSignal(0);
+  const displayedZoom = () =>
+    zoomPercent() ??
+    (fitScale() > 0
+      ? Math.max(100, Math.round((100 * legacyZoom) / fitScale()))
+      : 100);
+
+  // Width changes only affect rendering. Never save a resize as a musician's edit.
+  function applyZoom() {
+    if (!waveSurfer || !isReady() || !duration()) return;
+    const scale = waveSurfer.getWidth() / duration();
+    if (scale <= 0) return;
+    setFitScale(scale);
+    const percent = zoomPercent();
+    if (percent === undefined) {
+      if (legacyZoom) waveSurfer.zoom(legacyZoom);
+      return;
+    }
+    waveSurfer.zoom(percent === 100 ? 0 : (scale * percent) / 100);
+  }
   const [loopEnabled, setLoopEnabled] = createSignal(
     initialStoredState.settings.loopEnabled
   );
@@ -650,7 +692,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     regions: nextRegions,
     settings: {
       playbackRate: playbackRate(),
-      zoomLevel: zoomLevel(),
+      zoomLevel: legacyZoom,
+      zoomPercent: zoomPercent(),
       loopEnabled: loopEnabled(),
     },
   });
@@ -1093,6 +1136,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     if (
       event.defaultPrevented ||
       event.repeat ||
+      event.isComposing ||
       event.metaKey ||
       event.ctrlKey ||
       event.altKey ||
@@ -1116,6 +1160,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       case "m":
         event.preventDefault();
         addAnnotation("measure");
+        break;
+      case "s":
+        event.preventDefault();
+        addAnnotation("section");
         break;
       default:
         break;
@@ -1303,16 +1351,15 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
       waveSurfer.setPlaybackRate(playbackRate(), true);
 
+      waveSurfer.on("resize", applyZoom);
       waveSurfer.on("ready", () => {
         if (shouldAbortMediaInitialization()) return;
-        setIsReady(true);
-        installMediaControls();
         setDuration(
           waveSurfer?.getDuration() || props.track.durationSeconds || 0
         );
-        if (zoomLevel() > 0) {
-          waveSurfer?.zoom(zoomLevel());
-        }
+        setIsReady(true);
+        installMediaControls();
+        applyZoom();
 
         const persistedRegions = initialStoredState.regions;
         isRestoringRegions = true;
@@ -1519,42 +1566,76 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
   return (
     <div
-      class="flex min-w-0 flex-col gap-4"
+      class="@container flex min-w-0 flex-col gap-4"
       inert={frozen()}
       data-testid="audio-player-panel"
     >
-      <div class="space-y-3 rounded-2xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950/50">
-        <div class="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handlePlayPause}
-            disabled={!isReady() || !transport.canPlay()}
-            class="inline-flex min-h-11 min-w-[8.5rem] items-center justify-center gap-2 rounded-full bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-400 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-            data-testid="audio-player-play-toggle"
-          >
-            {isPlaying() ? <Pause class="h-4 w-4" /> : <Play class="h-4 w-4" />}
-            {primaryButtonLabel()}
-          </button>
-          <button
-            type="button"
-            onClick={() => transport.restart()}
-            disabled={!isReady() || !transport.canRestart()}
-            class="inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            data-testid="audio-player-restart-button"
-          >
-            <Repeat class="h-4 w-4" />
-            Restart (.)
-          </button>
-          <button
-            type="button"
-            onClick={transport.stop}
-            disabled={!isReady() || !transport.canStop()}
-            class="inline-flex min-h-11 items-center justify-center gap-2 rounded-full border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-            data-testid="audio-player-stop-button"
-          >
-            <Square class="h-4 w-4" />
-            Stop (/)
-          </button>
+      <div class="min-w-0 space-y-3">
+        <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/50 p-2 text-foreground">
+          <div class="flex flex-wrap items-center gap-1 @xs:gap-2">
+            <Button
+              type="button"
+              onClick={handlePlayPause}
+              disabled={!isReady() || !transport.canPlay()}
+              class="min-h-11 min-w-20 gap-1 px-1 @xs:min-w-26 @[46rem]:min-w-32 @[46rem]:px-4"
+              data-testid="audio-player-play-toggle"
+            >
+              {isPlaying() ? (
+                <Pause aria-hidden="true" class="hidden size-4 @xs:block" />
+              ) : (
+                <Play aria-hidden="true" class="hidden size-4 @xs:block" />
+              )}
+              {primaryButtonLabel()}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => transport.restart()}
+              disabled={!isReady() || !transport.canRestart()}
+              class="min-h-11 gap-1 px-1 @[46rem]:px-3"
+              data-testid="audio-player-restart-button"
+            >
+              <Repeat aria-hidden="true" class="hidden size-4 @xs:block" />
+              Restart (.)
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={transport.stop}
+              disabled={!isReady() || !transport.canStop()}
+              class="min-h-11 gap-1 px-1 @[46rem]:px-3"
+              data-testid="audio-player-stop-button"
+            >
+              <Square aria-hidden="true" class="hidden size-4 @xs:block" />
+              Stop (/)
+            </Button>
+          </div>
+          <div class="flex min-w-0 flex-wrap items-start gap-2 @[42rem]:ml-auto sm:gap-x-4">
+            <AudioPercentageControl
+              label="Tempo"
+              min={MIN_TEMPO_PERCENT}
+              max={MAX_TEMPO_PERCENT}
+              value={Math.round(playbackRate() * 100)}
+              onCommit={(percent) => {
+                const rate = percent / 100;
+                setPlaybackRate(rate);
+                setPreservePitch();
+                waveSurfer?.setPlaybackRate(rate, true);
+                schedulePersist();
+              }}
+            />
+            <AudioPercentageControl
+              label="Zoom"
+              min={100}
+              max={MAX_ZOOM_PERCENT}
+              value={displayedZoom()}
+              onCommit={(percent) => {
+                setZoomPercent(percent);
+                applyZoom();
+                schedulePersist();
+              }}
+            />
+          </div>
         </div>
 
         <div
@@ -1621,56 +1702,6 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
             </output>
           </Show>
 
-          <label class="flex min-w-0 max-w-full items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-            Tempo{" "}
-            <input
-              class="min-w-0"
-              type="range"
-              min="0.5"
-              max="1.5"
-              step="0.05"
-              value={playbackRate()}
-              onInput={(event) => {
-                const nextRate = Number.parseFloat(event.currentTarget.value);
-                setPlaybackRate(nextRate);
-                setPreservePitch();
-                waveSurfer?.setPlaybackRate(nextRate, true);
-                schedulePersist();
-              }}
-              data-testid="audio-player-tempo-slider"
-            />
-            <span class="w-12 text-right font-medium text-slate-900 dark:text-slate-100">
-              {playbackRate().toFixed(2)}x
-            </span>
-          </label>
-
-          <label class="flex min-w-0 max-w-full items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
-            Zoom{" "}
-            <input
-              class="min-w-0"
-              type="range"
-              min="0"
-              max={String(MAX_ZOOM_LEVEL)}
-              step="10"
-              value={zoomLevel()}
-              onInput={(event) => {
-                const nextZoom = Number.parseInt(event.currentTarget.value, 10);
-                setZoomLevel(nextZoom);
-                if (waveSurfer && isReady()) {
-                  waveSurfer.zoom(nextZoom);
-                }
-                schedulePersist();
-              }}
-              data-testid="audio-player-zoom-slider"
-            />
-            <span
-              class="w-16 text-right font-medium text-slate-900 dark:text-slate-100"
-              data-testid="audio-player-zoom-value"
-            >
-              {zoomLevel() === 0 ? "Fit" : `${zoomLevel()} px/s`}
-            </span>
-          </label>
-
           <label
             class="inline-flex items-center gap-2 rounded-full border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
             classList={{
@@ -1705,7 +1736,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         </div>
       </div>
 
-      <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      <div class="grid gap-4 @[52rem]:grid-cols-[minmax(0,1fr)_21rem]">
         <div class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
           <div class="flex flex-wrap items-center gap-2">
             <button
@@ -1773,7 +1804,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           </p>
         </div>
 
-        <div class="flex h-72 min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
+        <div class="@container/marks flex h-72 min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
           <div class="mb-3 flex items-center justify-between gap-2">
             <h4 class="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
               Saved Marks & Regions
@@ -1820,7 +1851,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                         onPointerEnter={(event) =>
                           handleRegionListPointerEnter(region.id, event)
                         }
-                        class="grid w-full grid-cols-[minmax(0,1fr)_6.5rem_auto] items-center gap-2 rounded-lg border px-2 py-1 text-left transition-colors"
+                        class="grid w-full grid-cols-[minmax(0,1fr)_auto] @[18rem]/marks:grid-cols-[minmax(0,1fr)_6.5rem_auto] items-center gap-2 rounded-lg border px-2 py-1 text-left transition-colors"
                         data-selected={
                           selectedRegionIds().includes(region.id)
                             ? "true"
@@ -1845,17 +1876,17 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                           onClick={(event) =>
                             handleRegionListClick(region.id, event)
                           }
-                          class="min-w-0 overflow-hidden text-left text-[13px] font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-slate-100"
+                          class="col-span-2 @[18rem]/marks:col-span-1 min-w-0 overflow-hidden text-left text-[13px] font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:text-slate-100"
                         >
                           <span class="sr-only">
                             {selectedRegionIds().includes(region.id)
                               ? "Selected: "
                               : "Not selected: "}
                           </span>
-                          <span class="truncate">
+                          <span class="block truncate">
                             {getRegionDisplayLabel(region)}
                           </span>
-                          <span class="ml-2 text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                          <span class="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
                             {formatTime(region.start)}
                             <Show
                               when={

@@ -1,3 +1,4 @@
+/** Shared TuneTrees browser locators and workflows for navigation, practice, editing and references. */
 import { expect, type Locator, type Page } from "@playwright/test";
 import { trimTrailingSlashes } from "../../src/lib/utils/url";
 import { applyDeterministicFsrsConfig } from "../helpers/fsrs-test-config";
@@ -240,9 +241,9 @@ export class TuneTreesPage {
   readonly audioPlayerTitle: Locator;
   readonly audioPlayerCloseButton: Locator;
   readonly audioPlayerPlayToggle: Locator;
-  readonly audioPlayerTempoSlider: Locator;
-  readonly audioPlayerZoomSlider: Locator;
-  readonly audioPlayerZoomValue: Locator;
+  readonly audioPlayerTempoInput: Locator;
+  readonly audioPlayerZoomInput: Locator;
+  readonly audioPlayerZoomFit: Locator;
   readonly audioPlayerLoopToggle: Locator;
   readonly audioPlayerWaveform: Locator;
   readonly audioPlayerStop: Locator;
@@ -612,9 +613,9 @@ export class TuneTreesPage {
     this.audioPlayerTitle = page.getByTestId("audio-player-title");
     this.audioPlayerCloseButton = page.getByTestId("audio-player-close-button");
     this.audioPlayerPlayToggle = page.getByTestId("audio-player-play-toggle");
-    this.audioPlayerTempoSlider = page.getByTestId("audio-player-tempo-slider");
-    this.audioPlayerZoomSlider = page.getByTestId("audio-player-zoom-slider");
-    this.audioPlayerZoomValue = page.getByTestId("audio-player-zoom-value");
+    this.audioPlayerTempoInput = page.getByTestId("audio-player-tempo-input");
+    this.audioPlayerZoomInput = page.getByTestId("audio-player-zoom-input");
+    this.audioPlayerZoomFit = page.getByTestId("audio-player-zoom-reset");
     this.audioPlayerLoopToggle = page.getByTestId("audio-player-loop-toggle");
     this.audioPlayerWaveform = page.getByTestId("audio-player-waveform");
     this.audioPlayerStop = page.getByTestId("audio-player-stop-button");

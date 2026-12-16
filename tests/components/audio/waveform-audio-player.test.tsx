@@ -1,3 +1,4 @@
+/** Exercises player transport, keyboard controls and recording saves with a deterministic WaveSurfer. */
 import {
   cleanup,
   fireEvent,
@@ -142,6 +143,7 @@ const {
     zoom: vi.fn(),
     toggleInteraction: vi.fn(),
     getDuration: vi.fn(() => 180),
+    getWidth: vi.fn(() => 900),
     isPlaying: vi.fn(() => false),
     destroy: vi.fn(),
   };
@@ -448,8 +450,8 @@ describe("WaveformAudioPlayer persistence", () => {
     );
     emitWaveEvent("interaction", 17);
     window.dispatchEvent(new Event("pagehide"));
-    fireEvent.input(screen.getByTestId("audio-player-tempo-slider"), {
-      target: { value: "0.75" },
+    fireEvent.change(screen.getByTestId("audio-player-tempo-input"), {
+      target: { value: "75" },
     });
     await waitFor(() => expect(updateAudioAssetState).toHaveBeenCalledOnce());
     const save = () => {
@@ -814,18 +816,41 @@ describe("WaveformAudioPlayer persistence", () => {
         }}
       />
     ));
-    fireEvent.input(screen.getByTestId("audio-player-tempo-slider"), {
-      target: { value: "0.75" },
+    fireEvent.change(screen.getByTestId("audio-player-tempo-input"), {
+      target: { value: "75" },
     });
-    fireEvent.input(screen.getByTestId("audio-player-zoom-slider"), {
-      target: { value: "80" },
+    fireEvent.change(screen.getByTestId("audio-player-zoom-input"), {
+      target: { value: "200" },
     });
     await emitReadyAfterInit();
     view.unmount();
     await waitFor(() => {
       expect(
         JSON.parse(savedRows.get("loading") ?? "{}").settings
-      ).toMatchObject({ playbackRate: 0.75, zoomLevel: 80 });
+      ).toMatchObject({ playbackRate: 0.75, zoomPercent: 200 });
+    });
+  });
+
+  it("honors Fit pressed before a legacy recording has a measured width", async () => {
+    const view = render(() => (
+      <UploadedAudioPlayer
+        track={{
+          referenceId: "loading-fit",
+          referenceTitle: "Legacy zoom",
+          url: "/test.wav",
+          regionsJson: JSON.stringify({ settings: { zoomLevel: 80 } }),
+        }}
+      />
+    ));
+    fireEvent.click(screen.getByTestId("audio-player-zoom-reset"));
+    await emitReadyAfterInit();
+    expect(waveSurferInstance.zoom).toHaveBeenLastCalledWith(0);
+    view.unmount();
+    await audioLifetime.drain();
+    expect(
+      JSON.parse(getLastPersistCall().payload.regionsJson).settings
+    ).toMatchObject({
+      zoomPercent: 100,
     });
   });
 
@@ -843,11 +868,11 @@ describe("WaveformAudioPlayer persistence", () => {
     await emitReadyAfterInit();
 
     fireEvent.click(screen.getByTestId("audio-player-add-region-button"));
-    fireEvent.input(screen.getByTestId("audio-player-tempo-slider"), {
-      target: { value: "1.25" },
+    fireEvent.change(screen.getByTestId("audio-player-tempo-input"), {
+      target: { value: "125" },
     });
-    fireEvent.input(screen.getByTestId("audio-player-zoom-slider"), {
-      target: { value: "80" },
+    fireEvent.change(screen.getByTestId("audio-player-zoom-input"), {
+      target: { value: "200" },
     });
     fireEvent.click(screen.getByText("Loop 1"));
     fireEvent.click(screen.getByTestId("audio-player-loop-toggle"));
@@ -867,7 +892,7 @@ describe("WaveformAudioPlayer persistence", () => {
       regions: Array<{ kind: string; label: string }>;
       settings: {
         playbackRate: number;
-        zoomLevel: number;
+        zoomPercent: number;
         loopEnabled: boolean;
       };
     };
@@ -875,7 +900,7 @@ describe("WaveformAudioPlayer persistence", () => {
     expect(storedState.version).toBe(2);
     expect(storedState.settings).toEqual({
       playbackRate: 1.25,
-      zoomLevel: 80,
+      zoomPercent: 200,
       loopEnabled: true,
     });
     expect(storedState.regions).toHaveLength(1);
@@ -999,6 +1024,8 @@ describe("WaveformAudioPlayer persistence", () => {
       />
     ));
 
+    // Tabbing through the provisional 100% display must leave legacy zoom intact.
+    fireEvent.blur(screen.getByTestId("audio-player-zoom-input"));
     await emitReadyAfterInit();
 
     await waitFor(() => {
@@ -1006,10 +1033,9 @@ describe("WaveformAudioPlayer persistence", () => {
     });
 
     expect(waveSurferInstance.setPlaybackRate).toHaveBeenCalledWith(1.25, true);
-    expect(screen.getByText("1.25x")).toBeDefined();
-    expect(screen.getByTestId("audio-player-zoom-value").textContent).toBe(
-      "80 px/s"
-    );
+    expect(screen.getByDisplayValue("125")).toBeDefined();
+    // 900px / 180s = 5px/s at fit, so a saved 80px/s is 1600%.
+    expect(screen.getByDisplayValue("1600")).toBeDefined();
     expect(
       (screen.getByTestId("audio-player-loop-toggle") as HTMLInputElement)
         .disabled
@@ -1172,8 +1198,8 @@ describe("WaveformAudioPlayer persistence", () => {
 
     regionsPluginInstance.getRegions.mockImplementation(() => []);
 
-    fireEvent.input(screen.getByTestId("audio-player-tempo-slider"), {
-      target: { value: "1.25" },
+    fireEvent.change(screen.getByTestId("audio-player-tempo-input"), {
+      target: { value: "125" },
     });
 
     view.unmount();
@@ -1210,8 +1236,8 @@ describe("WaveformAudioPlayer persistence", () => {
 
     fireEvent.click(screen.getByTestId("audio-player-add-region-button"));
     fireEvent.click(screen.getByTestId("audio-player-add-beat-button"));
-    fireEvent.input(screen.getByTestId("audio-player-tempo-slider"), {
-      target: { value: "1.25" },
+    fireEvent.change(screen.getByTestId("audio-player-tempo-input"), {
+      target: { value: "125" },
     });
 
     waveSurferInstance.destroy.mockImplementationOnce(() => {
@@ -1336,6 +1362,124 @@ describe("WaveformAudioPlayer persistence", () => {
       screen.queryByTestId("audio-player-clear-selection-button")
     ).toBeNull();
   });
+
+  it("places S at the playing head and persists the section as a point", async () => {
+    const view = render(() => (
+      <UploadedAudioPlayer
+        track={{
+          referenceId: "section",
+          referenceTitle: "Section",
+          url: "/test.wav",
+        }}
+      />
+    ));
+    await emitReadyAfterInit();
+    fireEvent.click(screen.getByTestId("audio-player-play-toggle"));
+    emitWaveEvent("timeupdate", 12.375);
+    fireEvent.keyDown(document.body, { key: "S", shiftKey: true });
+    expect(screen.getByText("Section 1")).toBeDefined();
+    view.unmount();
+    await audioLifetime.drain();
+    expect(
+      JSON.parse(getLastPersistCall().payload.regionsJson).regions
+    ).toMatchObject([
+      { kind: "section", start: 12.375, label: "Section 1", end: null },
+    ]);
+  });
+
+  it("leaves text entry, browser shortcuts, composition and held keys alone", async () => {
+    await openPracticeRecording();
+    const tempo = screen.getByTestId("audio-player-tempo-input");
+    const zoom = screen.getByTestId("audio-player-zoom-input");
+    fireEvent.keyDown(tempo, { key: "s" });
+    fireEvent.keyDown(zoom, { key: "s" });
+    fireEvent.keyDown(tempo, { key: "," });
+    fireEvent.keyDown(document.body, { key: "s", metaKey: true });
+    fireEvent.keyDown(document.body, { key: "s", ctrlKey: true });
+    fireEvent.keyDown(document.body, { key: "s", isComposing: true });
+    fireEvent.keyDown(document.body, { key: "s", repeat: true });
+    expect(screen.queryByText("Section 1")).toBeNull();
+    expect(waveSurferInstance.play).not.toHaveBeenCalled();
+  });
+
+  it("restores quarter speed and keeps zoom relative to the viewport without saving a resize", async () => {
+    const view = render(() => (
+      <UploadedAudioPlayer
+        track={{
+          referenceId: "slow",
+          referenceTitle: "Slow",
+          url: "/test.wav",
+          regionsJson: JSON.stringify({
+            settings: { playbackRate: 0.25, zoomPercent: 250, zoomLevel: 80 },
+          }),
+        }}
+      />
+    ));
+    await emitReadyAfterInit();
+    expect(waveSurferInstance.setPlaybackRate).toHaveBeenCalledWith(0.25, true);
+    expect(waveSurferInstance.zoom).toHaveBeenLastCalledWith(12.5);
+    waveSurferInstance.getWidth.mockReturnValueOnce(450);
+    emitWaveEvent("resize");
+    expect(waveSurferInstance.zoom).toHaveBeenLastCalledWith(6.25);
+    view.unmount();
+    await audioLifetime.drain();
+    expect(updateAudioAssetState).not.toHaveBeenCalled();
+  });
+
+  it("applies whole percentages on Enter and restores normal speed and fit", async () => {
+    await openPracticeRecording();
+    const tempo = screen.getByRole("spinbutton", { name: /Tempo/ });
+    fireEvent.input(tempo, { target: { value: "25" } });
+    fireEvent.keyDown(tempo, { key: "Enter" });
+    expect(waveSurferInstance.setPlaybackRate).toHaveBeenLastCalledWith(
+      0.25,
+      true
+    );
+    fireEvent.change(screen.getByRole("spinbutton", { name: /Zoom/ }), {
+      target: { value: "217" },
+    });
+    expect(waveSurferInstance.zoom).toHaveBeenLastCalledWith(10.85);
+    fireEvent.click(screen.getByTestId("audio-player-tempo-reset"));
+    fireEvent.click(screen.getByTestId("audio-player-zoom-reset"));
+    expect(waveSurferInstance.setPlaybackRate).toHaveBeenLastCalledWith(
+      1,
+      true
+    );
+    expect(waveSurferInstance.zoom).toHaveBeenLastCalledWith(0);
+  });
+
+  it.each([
+    ["tempo", "24"],
+    ["tempo", "151"],
+    ["zoom", "99"],
+    ["zoom", "10001"],
+    ["tempo", ""],
+    ["zoom", "150.5"],
+  ])(
+    "rejects an invalid %s value of '%s' without saving it",
+    async (field, value) => {
+      const view = render(() => (
+        <UploadedAudioPlayer
+          track={{
+            referenceId: "invalid",
+            referenceTitle: "Invalid",
+            url: "/test.wav",
+          }}
+        />
+      ));
+      await emitReadyAfterInit();
+      const input = screen.getByTestId(`audio-player-${field}-input`);
+      fireEvent.input(input, { target: { value } });
+      fireEvent.blur(input);
+      expect(input.getAttribute("aria-invalid")).toBe("true");
+      expect(screen.getByRole("alert").textContent).toContain("whole number");
+      fireEvent.keyDown(input, { key: "Escape" });
+      expect(input.getAttribute("aria-invalid")).toBe("false");
+      view.unmount();
+      await audioLifetime.drain();
+      expect(updateAudioAssetState).not.toHaveBeenCalled();
+    }
+  );
 
   it("adds beat and measure marks from keyboard shortcuts", async () => {
     const view = render(() => (
@@ -1712,7 +1856,7 @@ describe("WaveformAudioPlayer persistence", () => {
 
     await emitReadyAfterInit();
 
-    fireEvent.keyDown(screen.getByTestId("audio-player-tempo-slider"), {
+    fireEvent.keyDown(screen.getByTestId("audio-player-play-toggle"), {
       code: "Comma",
       key: ",",
     });

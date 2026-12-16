@@ -1,5 +1,7 @@
+/** Viewport-bounded recording dialog. Wait for pending player saves before returning focus. */
 import { X } from "lucide-solid";
 import { type Component, createSignal, lazy, Show, Suspense } from "solid-js";
+import { Button } from "@/components/ui/button";
 import { isRemovedAudioRecording } from "@/lib/media/audio-save-lifetime";
 import { useAudioPlayer } from "./AudioPlayerContext";
 
@@ -16,6 +18,7 @@ export const AudioPlayerOverlay: Component = () => {
   } = useAudioPlayer();
   const [closingTrack, setClosingTrack] =
     createSignal<ReturnType<typeof currentTrack>>(null);
+  const [expanded, setExpanded] = createSignal(false);
   let dialog: HTMLDialogElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   const [closeError, setCloseError] = createSignal<{
@@ -57,6 +60,7 @@ export const AudioPlayerOverlay: Component = () => {
         <dialog
           ref={(element) => {
             dialog = element;
+            setExpanded(false);
             queueMicrotask(() => {
               if (!element.isConnected || element.open) return;
               element.showModal();
@@ -68,7 +72,7 @@ export const AudioPlayerOverlay: Component = () => {
             event.preventDefault();
             void handleClose();
           }}
-          class="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none items-end justify-center overflow-hidden border-0 bg-transparent p-2 open:flex backdrop:bg-slate-950/35 backdrop:backdrop-blur-[2px] sm:p-4 md:items-start md:p-6"
+          class="fixed inset-0 m-0 h-dvh max-h-none w-full max-w-none items-start justify-center overflow-hidden border-0 bg-transparent p-4 open:flex backdrop:bg-foreground/35 backdrop:backdrop-blur-[2px]"
           data-testid="audio-player-overlay"
         >
           <button
@@ -80,14 +84,21 @@ export const AudioPlayerOverlay: Component = () => {
             }}
             class="absolute inset-0 h-full w-full bg-transparent"
           />
-          <div class="relative z-10 flex h-[min(44rem,calc(100dvh-2rem))] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900">
-            <div class="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 dark:border-slate-700">
+          <div
+            data-testid="audio-player-window"
+            class="relative flex h-full max-h-full w-full max-w-full flex-col overflow-auto rounded-lg border border-border bg-background text-foreground shadow-lg max-sm:h-full! max-sm:w-full! sm:h-[44rem] sm:min-h-[min(22rem,100%)] sm:w-[64rem] sm:min-w-[min(32rem,100%)]"
+            classList={{
+              "sm:resize": !expanded(),
+              "h-full! w-full!": expanded(),
+            }}
+          >
+            <div class="flex shrink-0 items-start justify-between gap-2 border-b border-border px-4 py-2">
               <div class="min-w-0">
-                <p class="text-xs font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400">
+                <p class="text-xs font-semibold uppercase tracking-[0.2em] text-muted-foreground">
                   Audio Reference
                 </p>
                 <h3
-                  class="truncate text-lg font-semibold text-slate-900 dark:text-slate-50"
+                  class="truncate text-lg font-semibold text-foreground"
                   data-testid="audio-player-title"
                 >
                   {track.referenceTitle}
@@ -98,43 +109,53 @@ export const AudioPlayerOverlay: Component = () => {
                     track.originalFilename !== track.referenceTitle
                   }
                 >
-                  <p class="truncate text-sm text-slate-500 dark:text-slate-400">
+                  <p class="truncate text-sm text-muted-foreground">
                     {track.originalFilename}
                   </p>
                 </Show>
               </div>
 
-              <button
-                type="button"
-                onClick={() => {
-                  void handleClose();
-                }}
-                class="inline-flex items-center gap-2 rounded-md border border-slate-200 px-3 py-1.5 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                ref={closeButton}
-                data-testid="audio-player-close-button"
-              >
-                Close
-                <X class="h-4 w-4" />
-              </button>
+              <div class="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  class="hidden min-h-11 px-2 sm:inline-flex"
+                  data-testid="audio-player-expand-button"
+                  onClick={() => setExpanded((value) => !value)}
+                >
+                  {expanded() ? "Restore" : "Expand"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  class="min-h-11 gap-1 px-2"
+                  aria-label="Close Audio Player"
+                  onClick={() => {
+                    void handleClose();
+                  }}
+                  ref={closeButton}
+                  data-testid="audio-player-close-button"
+                >
+                  Close
+                  <X aria-hidden="true" class="size-4" />
+                </Button>
+              </div>
             </div>
 
             <Show when={closingTrack() === track}>
-              <output class="block px-4 pt-2 text-sm text-slate-700 dark:text-slate-200">
+              <output class="block px-4 pt-2 text-sm text-foreground">
                 Saving…
               </output>
             </Show>
             <Show when={closeError()?.track === track}>
-              <p
-                role="alert"
-                class="px-4 pt-2 text-sm text-red-700 dark:text-red-300"
-              >
+              <p role="alert" class="px-4 pt-2 text-sm text-destructive">
                 {closeError()?.message}
               </p>
             </Show>
-            <div class="min-h-0 flex-1 overflow-auto p-2 sm:p-4">
+            <div class="min-h-0 flex-1 overflow-auto p-4 [@media(max-height:24rem)]:flex-none [@media(max-height:24rem)]:overflow-visible">
               <Suspense
                 fallback={
-                  <div class="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-950/40 dark:text-slate-400">
+                  <div class="p-8 text-center text-sm text-muted-foreground">
                     Loading waveform...
                   </div>
                 }
