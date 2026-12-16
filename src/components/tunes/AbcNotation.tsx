@@ -1,3 +1,4 @@
+/** Renders ABC music as responsive SVG, with an optional fitted score for bounded player windows. */
 import abcjs from "abcjs";
 import type { Component } from "solid-js";
 import { createEffect, createSignal, onCleanup, Show } from "solid-js";
@@ -43,58 +44,6 @@ export const AbcNotation: Component<AbcNotationProps> = (props) => {
   let containerRef: HTMLDivElement | undefined;
   const [error, setError] = createSignal<string | null>(null);
 
-  const clearFittedLayout = () => {
-    if (!containerRef) {
-      return;
-    }
-
-    const svg = containerRef.querySelector<SVGSVGElement>("svg");
-    if (svg) {
-      svg.style.transform = "";
-      svg.style.transformOrigin = "";
-    }
-  };
-
-  const fitRenderedNotation = () => {
-    if (!containerRef || !props.fitToContainer) {
-      clearFittedLayout();
-      return;
-    }
-
-    const viewport = containerRef.closest(".rhythm-player-notation");
-    const svg = containerRef.querySelector<SVGSVGElement>("svg");
-
-    if (!(viewport instanceof HTMLDivElement) || !svg) {
-      clearFittedLayout();
-      return;
-    }
-
-    clearFittedLayout();
-
-    const viewportRect = viewport.getBoundingClientRect();
-    const svgRect = svg.getBoundingClientRect();
-    const contentWidth = Math.max(containerRef.scrollWidth, svgRect.width);
-    const contentHeight = Math.max(containerRef.scrollHeight, svgRect.height);
-
-    if (
-      viewportRect.width <= 0 ||
-      viewportRect.height <= 0 ||
-      contentWidth <= 0 ||
-      contentHeight <= 0
-    ) {
-      return;
-    }
-
-    const nextScale = Math.min(
-      viewportRect.width / contentWidth,
-      viewportRect.height / contentHeight,
-      1
-    );
-
-    svg.style.transformOrigin = "top left";
-    svg.style.transform = `scale(${nextScale})`;
-  };
-
   createEffect(() => {
     if (containerRef && props.notation) {
       try {
@@ -121,6 +70,19 @@ export const AbcNotation: Component<AbcNotationProps> = (props) => {
           paddingleft: props.paddingLeft ?? 0,
           paddingright: props.paddingRight ?? 0,
         });
+
+        // abcjs normally reserves a height based on the full width. In a bounded
+        // player the SVG viewBox can fit both axes directly as the window resizes.
+        if (props.fitToContainer) {
+          const svg = containerRef.querySelector("svg");
+          if (svg?.parentElement) {
+            svg.parentElement.style.paddingBottom = "0";
+            svg.parentElement.style.height = "100%";
+            svg.style.width = "100%";
+            svg.style.height = "100%";
+            svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+          }
+        }
       } catch (err) {
         const errorMessage =
           err instanceof Error ? err.message : "Failed to render ABC notation";
@@ -128,56 +90,6 @@ export const AbcNotation: Component<AbcNotationProps> = (props) => {
         console.error("ABC rendering error:", err);
       }
     }
-  });
-
-  createEffect(() => {
-    const notation = props.notation;
-    const fitToContainer = props.fitToContainer ?? false;
-
-    if (!containerRef || !notation) {
-      clearFittedLayout();
-      return;
-    }
-
-    if (!fitToContainer) {
-      clearFittedLayout();
-      return;
-    }
-
-    let frameId: number | null = null;
-    const scheduleFit = () => {
-      if (frameId !== null) {
-        cancelAnimationFrame(frameId);
-      }
-
-      frameId = requestAnimationFrame(() => {
-        fitRenderedNotation();
-        frameId = null;
-      });
-    };
-
-    scheduleFit();
-
-    const viewport = containerRef.closest(".rhythm-player-notation");
-    const resizeObserver =
-      typeof ResizeObserver !== "undefined" &&
-      viewport instanceof HTMLDivElement
-        ? new ResizeObserver(() => {
-            scheduleFit();
-          })
-        : null;
-
-    if (resizeObserver && viewport instanceof HTMLDivElement) {
-      resizeObserver.observe(viewport);
-    }
-
-    onCleanup(() => {
-      if (frameId !== null) {
-        cancelAnimationFrame(frameId);
-      }
-      resizeObserver?.disconnect();
-      clearFittedLayout();
-    });
   });
 
   onCleanup(() => {

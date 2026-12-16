@@ -2,17 +2,7 @@
  * Plays reference recordings with WaveSurfer, transport controls and editable marks.
  * Captures changes to positions, settings and regions for the recording's local save.
  */
-import {
-  MapPin,
-  Pause,
-  Pencil,
-  Play,
-  Repeat,
-  Scissors,
-  Square,
-  Trash2,
-  X,
-} from "lucide-solid";
+import { MapPin, Pencil, Scissors, Trash2, X } from "lucide-solid";
 import type { Component } from "solid-js";
 import {
   createEffect,
@@ -27,6 +17,8 @@ import { toast } from "solid-sonner";
 import WaveSurfer from "wavesurfer.js";
 import RegionsPlugin from "wavesurfer.js/dist/plugins/regions.esm.js";
 import { attachMediaAuthTokenToUrl } from "@/components/notes/media-auth";
+import { PlayerToggle, PlayerToolbar } from "@/components/player/PlayerToolbar";
+import { PlayerDisplay } from "@/components/player/PlayerWindow";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { persistDb } from "@/lib/db/client-sqlite";
@@ -505,10 +497,6 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     );
   const currentTime = () => dragPreview() ?? transport.head();
   const isPlaying = () => transport.mode() === "playing";
-  const primaryButtonLabel = () => {
-    if (isPlaying()) return "Pause (,)";
-    return transport.mode() === "paused" ? "Resume (,)" : "Play (,)";
-  };
   let guides: ReturnType<typeof WaveformGuides.create> | undefined;
   createEffect(() => {
     if (isReady())
@@ -1566,51 +1554,29 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
   return (
     <div
-      class="@container flex min-w-0 flex-col gap-4"
+      class="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3"
       inert={frozen()}
       data-testid="audio-player-panel"
     >
-      <div class="min-w-0 space-y-3">
-        <div class="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/50 p-2 text-foreground">
-          <div class="flex flex-wrap items-center gap-1 @xs:gap-2">
-            <Button
-              type="button"
-              onClick={handlePlayPause}
-              disabled={!isReady() || !transport.canPlay()}
-              class="min-h-11 min-w-20 gap-1 px-1 @xs:min-w-26 @[46rem]:min-w-32 @[46rem]:px-4"
-              data-testid="audio-player-play-toggle"
-            >
-              {isPlaying() ? (
-                <Pause aria-hidden="true" class="hidden size-4 @xs:block" />
-              ) : (
-                <Play aria-hidden="true" class="hidden size-4 @xs:block" />
-              )}
-              {primaryButtonLabel()}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => transport.restart()}
-              disabled={!isReady() || !transport.canRestart()}
-              class="min-h-11 gap-1 px-1 @[46rem]:px-3"
-              data-testid="audio-player-restart-button"
-            >
-              <Repeat aria-hidden="true" class="hidden size-4 @xs:block" />
-              Restart (.)
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={transport.stop}
-              disabled={!isReady() || !transport.canStop()}
-              class="min-h-11 gap-1 px-1 @[46rem]:px-3"
-              data-testid="audio-player-stop-button"
-            >
-              <Square aria-hidden="true" class="hidden size-4 @xs:block" />
-              Stop (/)
-            </Button>
-          </div>
-          <div class="flex min-w-0 flex-wrap items-start gap-2 @[42rem]:ml-auto sm:gap-x-4">
+      <PlayerToolbar
+        player="audio"
+        playing={isPlaying()}
+        paused={transport.mode() === "paused"}
+        canPlay={isReady() && transport.canPlay()}
+        canRestart={isReady() && transport.canRestart()}
+        canStop={isReady() && transport.canStop()}
+        onPlayPause={handlePlayPause}
+        onRestart={() => transport.restart()}
+        onStop={transport.stop}
+        summary={
+          <>
+            {formatTime(currentTime())} / {formatTime(duration())} · Start{" "}
+            {formatTime(transport.start())} · Loop{" "}
+            {loopEnabled() ? "on" : "off"}
+          </>
+        }
+        settings={
+          <>
             <AudioPercentageControl
               label="Tempo"
               min={MIN_TEMPO_PERCENT}
@@ -1635,168 +1601,183 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                 schedulePersist();
               }}
             />
-          </div>
+          </>
+        }
+      >
+        <div class="flex flex-col gap-1 font-medium tabular-nums whitespace-nowrap">
+          Position{" "}
+          <span class="flex h-[var(--control-height)] items-center text-muted-foreground">
+            <span data-testid="audio-player-current-time">
+              {formatTime(currentTime())}
+            </span>
+            <span class="px-1 text-muted-foreground">/</span>
+            <span data-testid="audio-player-duration">
+              {formatTime(duration())}
+            </span>
+          </span>
         </div>
+        <span
+          aria-live="polite"
+          class="flex flex-col gap-1 font-medium tabular-nums whitespace-nowrap"
+          data-testid="audio-player-chosen-start"
+        >
+          Chosen start{" "}
+          <span class="flex h-[var(--control-height)] items-center text-muted-foreground">
+            {formatTime(transport.start())}
+          </span>
+        </span>
+        <PlayerToggle
+          checked={loopEnabled()}
+          disabled={!activeLoopId()}
+          descriptionId={
+            !activeLoopId() && selectedRegionIsLoop()
+              ? "audio-loop-hint"
+              : undefined
+          }
+          onChange={(checked) => {
+            setLoopEnabled(checked);
+            schedulePersist();
+          }}
+          id="audio-player-loop-toggle"
+        >
+          Loop selected region
+        </PlayerToggle>
+      </PlayerToolbar>
+      <output class="sr-only">{transport.announcement()}</output>
+      <Show when={isReady() && !transport.canRestart()}>
+        <output class="text-sm text-foreground">
+          Choose an earlier start to play from there.
+        </output>
+      </Show>
 
+      <Show when={!activeLoopId() && selectedRegionIsLoop()}>
+        <span class="text-sm text-muted-foreground" id="audio-loop-hint">
+          Choose the loop name in the waveform or its saved row to activate the
+          passage.
+        </span>
+      </Show>
+
+      <PlayerDisplay
+        status={
+          <div class="flex w-full min-w-0 items-center gap-2">
+            <span
+              class="font-medium text-foreground"
+              classList={{
+                "@[32rem]:flex-1": audioSourceState() !== "network",
+              }}
+            >
+              Waveform
+            </span>
+            <Show when={audioSourceState() !== "network"}>
+              <output class="shrink-0" data-testid="audio-player-source-status">
+                {audioSourceState() === "pinned"
+                  ? "Available offline"
+                  : "Unavailable offline"}
+              </output>
+            </Show>
+            <span
+              class="min-w-0 flex-1 truncate text-right"
+              title={props.track.originalFilename ?? undefined}
+            >
+              {props.track.originalFilename}
+            </span>
+          </div>
+        }
+      >
         <div
           ref={waveformContainerRef}
           class="audio-player-waveform min-h-[128px] w-full"
           data-testid="audio-player-waveform"
         />
-
-        <Show when={saveFailed()}>
-          <div
-            role="alert"
-            class="flex items-center gap-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300"
+      </PlayerDisplay>
+      <Show when={saveFailed()}>
+        <div
+          role="alert"
+          class="flex items-center gap-2 rounded-md bg-red-50 px-3 py-2 text-sm text-red-700 dark:bg-red-950 dark:text-red-300"
+        >
+          <span>Couldn’t save your player changes.</span>
+          <button
+            type="button"
+            class="min-h-11 px-2 underline"
+            disabled={retryingSave()}
+            onClick={() => void retrySave()}
           >
-            <span>Couldn’t save your player changes.</span>
-            <button
-              type="button"
-              class="min-h-11 px-2 underline"
-              disabled={retryingSave()}
-              onClick={() => void retrySave()}
-            >
-              {retryingSave() ? "Saving…" : "Retry"}
-            </button>
-          </div>
-        </Show>
-        <Show when={errorMessage()}>
-          <p class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
-            {errorMessage()}
-          </p>
-        </Show>
-
-        <Show when={audioSourceState() !== "network"}>
-          <p
-            class="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm text-sky-800 dark:border-sky-900/60 dark:bg-sky-950/40 dark:text-sky-200"
-            data-testid="audio-player-source-status"
-          >
-            {audioSourceState() === "pinned"
-              ? "Playing from pinned offline audio."
-              : "Offline audio is not pinned for this tune yet."}
-          </p>
-        </Show>
-
-        <div class="flex flex-wrap items-center gap-3">
-          <div class="text-sm text-slate-600 dark:text-slate-300">
-            <span data-testid="audio-player-current-time">
-              {formatTime(currentTime())}
-            </span>
-            <span class="px-1 text-slate-400">/</span>
-            <span data-testid="audio-player-duration">
-              {formatTime(duration())}
-            </span>
-          </div>
-
-          <span
-            aria-live="polite"
-            class="text-sm text-foreground"
-            data-testid="audio-player-chosen-start"
-          >
-            Chosen start {formatTime(transport.start())}
-          </span>
-          <output class="sr-only">{transport.announcement()}</output>
-          <Show when={isReady() && !transport.canRestart()}>
-            <output class="text-sm text-foreground">
-              Choose an earlier start to play from there.
-            </output>
-          </Show>
-
-          <label
-            class="inline-flex items-center gap-2 rounded-full border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
-            classList={{
-              "cursor-not-allowed opacity-60": !activeLoopId(),
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={loopEnabled()}
-              disabled={!activeLoopId()}
-              aria-describedby={
-                !activeLoopId() && selectedRegionIsLoop()
-                  ? "audio-loop-hint"
-                  : undefined
-              }
-              onChange={(event) => {
-                setLoopEnabled(event.currentTarget.checked);
-                schedulePersist();
-              }}
-              class="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-              data-testid="audio-player-loop-toggle"
-            />
-            <Repeat class="h-4 w-4" />
-            Loop Selected Region
-          </label>
-          <Show when={!activeLoopId() && selectedRegionIsLoop()}>
-            <span class="text-sm text-muted-foreground" id="audio-loop-hint">
-              Choose the loop name in the waveform or its saved row to activate
-              the passage.
-            </span>
-          </Show>
+            {retryingSave() ? "Saving…" : "Retry"}
+          </button>
         </div>
-      </div>
+      </Show>
+      <Show when={errorMessage()}>
+        <p class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+          {errorMessage()}
+        </p>
+      </Show>
 
-      <div class="grid gap-4 @[52rem]:grid-cols-[minmax(0,1fr)_21rem]">
-        <div class="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
+      <div class="grid grow gap-3 @[52rem]:grid-cols-[minmax(0,1fr)_21rem]">
+        <div class="space-y-3 rounded-lg border border-border bg-background p-3">
           <div class="flex flex-wrap items-center gap-2">
-            <button
+            <Button
               type="button"
               onClick={() => addAnnotation("loop")}
-              class="inline-flex items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              variant="outline"
+              class="min-h-11 gap-1 px-3"
               data-testid="audio-player-add-region-button"
             >
-              <Scissors class="h-4 w-4" />
+              <Scissors aria-hidden="true" class="size-4" />
               Add Loop Region
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={() => addAnnotation("beat")}
-              class="inline-flex items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              variant="outline"
+              class="min-h-11 gap-1 px-3"
               data-testid="audio-player-add-beat-button"
             >
-              <MapPin class="h-4 w-4" />
+              <MapPin aria-hidden="true" class="size-4" />
               Add Beat Mark
-              <span class="hidden text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 md:inline">
+              <span class="hidden text-xs font-semibold uppercase tracking-wide text-muted-foreground @xs:inline">
                 (B)
               </span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={() => addAnnotation("measure")}
-              class="inline-flex items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              variant="outline"
+              class="min-h-11 gap-1 px-3"
               data-testid="audio-player-add-measure-button"
             >
-              <MapPin class="h-4 w-4" />
+              <MapPin aria-hidden="true" class="size-4" />
               Add Measure Mark
-              <span class="hidden text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 md:inline">
+              <span class="hidden text-xs font-semibold uppercase tracking-wide text-muted-foreground @xs:inline">
                 (M)
               </span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={() => addAnnotation("section")}
-              class="inline-flex items-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+              variant="outline"
+              class="min-h-11 gap-1 px-3"
               data-testid="audio-player-add-section-button"
             >
-              <MapPin class="h-4 w-4" />
+              <MapPin aria-hidden="true" class="size-4" />
               Add Section Mark
-              <span class="hidden text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 md:inline">
+              <span class="hidden text-xs font-semibold uppercase tracking-wide text-muted-foreground @xs:inline">
                 (S)
               </span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
               onClick={removeSelectedRegions}
               disabled={selectedRegionIds().length === 0}
-              class="inline-flex items-center gap-2 rounded-md border border-red-200 px-3 py-2 text-sm font-medium text-red-700 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-red-900/70 dark:text-red-300 dark:hover:bg-red-950/40"
+              variant="destructive-ghost"
+              class="min-h-11 gap-1 px-3"
               data-testid="audio-player-remove-region-button"
             >
-              <Trash2 class="h-4 w-4" />
+              <Trash2 aria-hidden="true" class="size-4" />
               Remove Selected
-            </button>
+            </Button>
           </div>
 
-          <p class="text-sm text-slate-500 dark:text-slate-400">
+          <p class="text-sm text-muted-foreground">
             Click a loop name in the waveform or its saved row to activate it.
             Shift-click or drag across rows to multi-select. Use Clear to drop
             the current selection. Drag Start to choose a start point. To resize
@@ -1804,9 +1785,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           </p>
         </div>
 
-        <div class="@container/marks flex h-72 min-h-0 flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-950/40">
+        {/* In the two-column layout, let the tools and available space size the row.
+            A long list should scroll without pushing the waveform out of view. */}
+        <div class="@container/marks flex h-72 min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-background p-3 @[52rem]:h-auto @[52rem]:min-h-56 @[52rem]:[contain:size]">
           <div class="mb-3 flex items-center justify-between gap-2">
-            <h4 class="text-sm font-semibold uppercase tracking-[0.16em] text-slate-500 dark:text-slate-400">
+            <h4 class="text-sm font-semibold text-foreground">
               Saved Marks & Regions
             </h4>
 

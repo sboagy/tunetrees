@@ -333,6 +333,14 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
           {/* Type label */}
           <div class="text-xs text-gray-500 dark:text-gray-400 mt-1">
             {getTypeLabel(itemProps.reference.refType)}
+            <Show
+              when={
+                canEditReference(itemProps.reference) &&
+                itemProps.reference.favorite === 1
+              }
+            >
+              {" · Favorite"}
+            </Show>
           </div>
           <Show when={!canEditReference(itemProps.reference)}>
             <div

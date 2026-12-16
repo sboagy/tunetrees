@@ -629,7 +629,7 @@ describe("WaveformAudioPlayer persistence", () => {
       );
       expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
       expect(screen.getByTestId("audio-player-source-status").textContent).toBe(
-        "Playing from pinned offline audio."
+        "Available offline"
       );
     });
 
@@ -1480,6 +1480,32 @@ describe("WaveformAudioPlayer persistence", () => {
       expect(updateAudioAssetState).not.toHaveBeenCalled();
     }
   );
+
+  it("cancels a number edit before closing More and restoring focus", async () => {
+    render(() => (
+      <UploadedAudioPlayer
+        track={{
+          referenceId: "escape",
+          referenceTitle: "Escape",
+          url: "/test.wav",
+        }}
+      />
+    ));
+    await emitReadyAfterInit();
+    const more = screen.getByTestId("audio-player-overflow-button");
+    // jsdom has no layout. Simulate the visible disclosure on narrow screens.
+    Object.defineProperty(more, "offsetWidth", { value: 60 });
+    fireEvent.click(more);
+    const input = screen.getByTestId("audio-player-tempo-input");
+    input.focus();
+    fireEvent.input(input, { target: { value: "999" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(more.getAttribute("aria-expanded")).toBe("true");
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(more.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(more);
+  });
 
   it("adds beat and measure marks from keyboard shortcuts", async () => {
     const view = render(() => (

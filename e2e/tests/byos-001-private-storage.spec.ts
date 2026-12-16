@@ -1,3 +1,6 @@
+/** BYOS-001: Private Dropbox ingestion, OAuth continuity and durable drafts.
+ * Priority: Critical. HTTP is mocked; adapters, UI and IndexedDB are real.
+ */
 import { randomUUID } from "node:crypto";
 import { expect, type Route } from "@playwright/test";
 import {
@@ -17,9 +20,6 @@ import { setOfflineForTest } from "../helpers/sync-error-guard";
 import { test } from "../helpers/test-fixture";
 import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
-/** BYOS-001: Private Dropbox ingestion, OAuth continuity and durable drafts.
- * Priority: Critical. HTTP is mocked; adapters, UI and IndexedDB are real.
- */
 test.describe("BYOS-001: private storage regressions", () => {
   test.setTimeout(60_000);
   let app: TuneTreesPage;
@@ -93,8 +93,8 @@ test.describe("BYOS-001: private storage regressions", () => {
     await setOfflineForTest(context, true);
     await reference.click();
     await expect(app.audioPlayerPlayToggle).toBeEnabled({ timeout: 10000 });
-    await expect(page.getByTestId("audio-player-source-status")).toContainText(
-      "pinned offline",
+    await expect(page.getByTestId("audio-player-source-status")).toHaveText(
+      "Available offline",
       { timeout: 10000 }
     );
     expect(downloads).toHaveLength(1);

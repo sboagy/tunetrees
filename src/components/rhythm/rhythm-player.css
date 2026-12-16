@@ -1,5 +1,7 @@
+/* Keep ABC glyphs and staff lines readable on both player themes. Playback
+   applies the active beat color directly to the current note and notehead. */
 .rhythm-player-notation {
-  color: rgb(15 23 42);
+  color: hsl(var(--foreground));
 }
 
 .rhythm-player-notation .abcjs-notehead,
@@ -16,8 +18,8 @@
     transform 100ms ease;
   transform-box: fill-box;
   transform-origin: center;
-  fill: rgb(15 23 42);
-  stroke: rgb(15 23 42);
+  fill: currentColor;
+  stroke: currentColor;
   opacity: 1;
 }
 
@@ -38,8 +40,8 @@
 .rhythm-player-notation .abcjs-tab-number,
 .rhythm-player-notation .abcjs-tab-grace,
 .rhythm-player-notation .abcjs-tab-label {
-  fill: rgb(15 23 42);
-  stroke: rgb(15 23 42);
+  fill: currentColor;
+  stroke: currentColor;
 }
 
 .rhythm-player-notation .tnt-active-note {
@@ -51,7 +53,7 @@
 .rhythm-player-notation .abcjs-bar,
 .rhythm-player-notation .abcjs-ledger,
 .rhythm-player-notation .abcjs-clef {
-  stroke: rgb(15 23 42);
+  stroke: currentColor;
 }
 
 .rhythm-player-notation svg {

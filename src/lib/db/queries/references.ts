@@ -2,12 +2,12 @@
  * Reference Database Queries
  *
  * Complete CRUD operations for tune references (URLs to YouTube, sheet music, etc.)
- * Follows same UUID mapping pattern as tags system.
+ * Selects grid title destinations and maintains one favorite per owner and tune.
  *
  * @module lib/db/queries/references
  */
 
-import { and, asc, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import {
   matchesHostname,
   parseAbsoluteUrl,
@@ -19,6 +19,10 @@ import * as schema from "../schema";
 import type { Reference } from "../types";
 
 export type { Reference };
+
+const incrementReferenceVersion = sql.raw(
+  `${schema.reference.syncVersion.name} + 1`
+);
 
 /**
  * Data for creating a new reference
@@ -44,6 +48,61 @@ export interface UpdateReferenceData {
   public?: boolean;
   favorite?: boolean;
   displayOrder?: number;
+}
+
+export type FavoriteReference = Pick<
+  Reference,
+  "id" | "tuneRef" | "title" | "url" | "refType"
+>;
+
+/** One local read for all grids. Legacy or concurrent edits can leave ties. */
+export function getFavoriteReferences(db: SqliteDatabase, userId: string) {
+  const ref = schema.reference;
+  const rows = db
+    .select({
+      id: ref.id,
+      tuneRef: ref.tuneRef,
+      title: ref.title,
+      url: ref.url,
+      refType: ref.refType,
+    })
+    .from(ref)
+    .where(
+      and(eq(ref.userRef, userId), eq(ref.deleted, 0), eq(ref.favorite, 1))
+    )
+    .orderBy(desc(ref.lastModifiedAt), desc(ref.id))
+    .all();
+  const favorites = new Map<string, FavoriteReference>();
+  for (const row of rows) {
+    if (!favorites.has(row.tuneRef)) favorites.set(row.tuneRef, row);
+  }
+  return favorites;
+}
+
+/** Run inside the same transaction as the successful favorite write, including uploads. */
+export function clearOtherFavorites(
+  tx: Pick<SqliteDatabase, "update">,
+  selected: Pick<Reference, "id" | "userRef" | "tuneRef">,
+  now: string
+) {
+  if (!selected.userRef) return;
+  const ref = schema.reference;
+  tx.update(ref)
+    .set({
+      favorite: 0,
+      lastModifiedAt: now,
+      syncVersion: incrementReferenceVersion,
+    })
+    .where(
+      and(
+        eq(ref.userRef, selected.userRef),
+        eq(ref.tuneRef, selected.tuneRef),
+        eq(ref.deleted, 0),
+        eq(ref.favorite, 1),
+        ne(ref.id, selected.id)
+      )
+    )
+    .run();
 }
 
 /**
@@ -122,24 +181,28 @@ export async function createReference(
 ): Promise<Reference> {
   const now = new Date().toISOString();
 
-  const result = db
-    .insert(schema.reference)
-    .values({
-      id: generateId(),
-      url: data.url,
-      tuneRef: data.tuneRef,
-      userRef: userId,
-      refType: data.refType || null,
-      title: data.title || null,
-      comment: data.comment || null,
-      public: data.public ? 1 : 0,
-      favorite: data.favorite ? 1 : 0,
-      deleted: 0,
-      lastModifiedAt: now,
-      syncVersion: 1,
-    })
-    .returning()
-    .get();
+  const result = db.transaction((tx) => {
+    const saved = tx
+      .insert(schema.reference)
+      .values({
+        id: generateId(),
+        url: data.url,
+        tuneRef: data.tuneRef,
+        userRef: userId,
+        refType: data.refType || null,
+        title: data.title || null,
+        comment: data.comment || null,
+        public: data.public ? 1 : 0,
+        favorite: data.favorite ? 1 : 0,
+        deleted: 0,
+        lastModifiedAt: now,
+        syncVersion: 1,
+      })
+      .returning()
+      .get();
+    if (data.favorite && saved) clearOtherFavorites(tx, saved, now);
+    return saved;
+  });
 
   // Sync is handled automatically by SQL triggers populating sync_outbox
 
@@ -157,16 +220,18 @@ export async function createReference(
  * @param db - Database instance
  * @param referenceId - Reference UUID to update
  * @param data - Updated reference data
+ * @param userId - Owner of the reference being edited
  * @returns Updated reference or undefined if not found
  */
 export async function updateReference(
   db: SqliteDatabase,
   referenceId: string, // UUID
-  data: UpdateReferenceData
+  data: UpdateReferenceData,
+  userId: string
 ): Promise<Reference | undefined> {
   const now = new Date().toISOString();
 
-  const updateData: Record<string, unknown> = {
+  const updateData: Partial<typeof schema.reference.$inferInsert> = {
     lastModifiedAt: now,
   };
 
@@ -198,12 +263,25 @@ export async function updateReference(
     updateData.displayOrder = data.displayOrder;
   }
 
-  const result = db
-    .update(schema.reference)
-    .set(updateData)
-    .where(eq(schema.reference.id, referenceId))
-    .returning()
-    .get();
+  const result = db.transaction((tx) => {
+    const saved = tx
+      .update(schema.reference)
+      .set({
+        ...updateData,
+        syncVersion: incrementReferenceVersion,
+      })
+      .where(
+        and(
+          eq(schema.reference.id, referenceId),
+          eq(schema.reference.deleted, 0),
+          eq(schema.reference.userRef, userId)
+        )
+      )
+      .returning()
+      .get();
+    if (data.favorite && saved) clearOtherFavorites(tx, saved, now);
+    return saved;
+  });
 
   // Sync is handled automatically by SQL triggers populating sync_outbox
 

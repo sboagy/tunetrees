@@ -2,7 +2,7 @@
  * REFS-003: Audio Reference Waveform Persistence
  * Priority: Critical
  *
- * Guards the browser save/reopen path for waveform marks, regions, and settings.
+ * Guards favorite title playback and the save/reopen path for marks, regions and settings.
  */
 
 import {
@@ -117,6 +117,12 @@ async function uploadAndOpenAudio(page: Page, userId: string) {
   return { audioReference, referenceId };
 }
 
+async function revealLoopControl(page: Page) {
+  const more = page.getByTestId("audio-player-overflow-button");
+  if (await more.isVisible()) await more.click();
+  await expect(ttPage.audioPlayerLoopToggle).toBeVisible();
+}
+
 async function activateWaveformButton(button: Locator) {
   if (test.info().project.use.hasTouch) await button.tap();
   else await button.click();
@@ -168,6 +174,30 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     });
 
     await showReferenceList(page, ttPage);
+  });
+
+  test("opens the selected favorite audio from the catalog title without reloading", async ({
+    page,
+    testUser,
+  }) => {
+    const { referenceId } = await uploadAndOpenAudio(page, testUser.userId);
+    await ttPage.audioPlayerCloseButton.click();
+    await page.getByTestId(`reference-edit-button-${referenceId}`).click();
+    await ttPage.referenceFavoriteCheckbox.check();
+    await ttPage.referenceSubmitButton.click();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
+    await expect(ttPage.referenceForm).toBeHidden({ timeout: 10000 });
+    await ttPage.sidebarCollapseButton.first().click();
+    const title = ttPage.catalogGrid.getByRole("button", {
+      name: "Open audio player for Banish Misfortune",
+      exact: true,
+    });
+    await expect(title).toBeVisible({ timeout: 10000 });
+    await title.click();
+    await expect(ttPage.audioPlayerTitle).toContainText("tt-e2e-audio-persist");
+    await expect(ttPage.audioPlayerPlayToggle).toBeEnabled({ timeout: 10000 });
+    await ttPage.audioPlayerCloseButton.click();
+    await expect(title).toBeFocused();
   });
 
   test("should persist waveform marks, regions, tempo, and zoom after closing and reopening", async ({
@@ -246,6 +276,7 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       timeout: 10000,
     });
     await expect(loopGuide).toHaveCSS("pointer-events", "none");
+    await revealLoopControl(page);
     await ttPage.audioPlayerLoopToggle.check();
     await ttPage.audioPlayerPlayToggle.click();
     // Observe a real wrap across the four-second region boundary, rather than
@@ -400,6 +431,7 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     expect(earlier).toBeCloseTo(initial - 1, 1);
     await expect(loopGuide).toBeVisible({ timeout: 10000 });
 
+    await revealLoopControl(page);
     await ttPage.audioPlayerLoopToggle.check();
     await ttPage.audioPlayerWaveform.scrollIntoViewIfNeeded();
     const flag = (await startFlag.boundingBox())!;

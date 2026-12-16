@@ -13,12 +13,13 @@ It covers:
 
 ## Scope
 
-The rhythm feature is split across four cooperating areas:
+The rhythm feature uses the following areas.
 
 1. Player orchestration in `src/components/rhythm/`
 2. ABC transformation and synchronization helpers in `src/lib/rhythm/`
-3. Playback engine behavior in `src/lib/services/RhythmService.ts`
+3. Playback engine behavior in `src/lib/services/rhythm-service/RhythmService.ts`
 4. Editable custom-pattern persistence in `src/lib/db/queries/rhythm-patterns.ts`
+5. Shared audio and rhythm player components in `src/components/player/`
 
 ## Architecture Summary
 
@@ -45,6 +46,9 @@ Selection contract:
 
 | File | Role |
 | --- | --- |
+| `src/components/player/PlayerWindow.tsx` | Shared window, resize controls and display frame. RhythmDialog owns focus and nested dialogs. |
+| `src/components/player/PlayerToolbar.tsx` | Shared transport buttons, responsive More disclosure and playback switches. The player supplies the actions and available states. |
+| `src/components/player/PlayerNumberField.tsx` | Whole-number validation and reset behavior. Swing updates immediately. Tempo applies on change, Enter or blur. |
 | `src/components/rhythm/RhythmPlayer.tsx` | Main orchestration component for loading, derivation, transport UI, section selection, highlight sync, and editor dialogs. |
 | `src/components/rhythm/RhythmPatternPicker.tsx` | Controlled selector and action surface for choosing a pattern and opening custom-pattern create/edit flows. |
 | `src/components/tunes/AbcNotation.tsx` | Shared abcjs rendering host used by the player and editor preview. |
@@ -54,7 +58,7 @@ Selection contract:
 | `src/lib/rhythm/playback-abc.ts` | Source-agnostic playback planning, including rotated playback ABC and logical start offsets. |
 | `src/lib/rhythm/structured-playback-model.ts` | Pure runtime section and beat-position model. |
 | `src/lib/rhythm/structured-display-sync.ts` | DOM and SVG synchronization from structured playback position back onto abcjs-rendered labels and noteheads. |
-| `src/lib/services/RhythmService.ts` | Playback engine facade: sample-kit audio, premium loops, count-in, tempo persistence, timing callbacks, and current beat/measure/marker signals. |
+| `src/lib/services/rhythm-service/RhythmService.ts` | Playback engine facade: sample-kit audio, premium loops, count-in, tempo persistence, timing callbacks, and current beat/measure/marker signals. |
 | `src/lib/db/queries/rhythm-patterns.ts` | User-editable custom pattern CRUD and tune-type / genre resolution for saves. |
 | `src/components/rhythm/RhythmPlayer.test.tsx` | Integration-heavy coverage for orchestration, picker state, custom pattern flows, and notation sync. |
 | `src/lib/rhythm/rhythm-pipeline.test.ts` | Direct tests for canonical assembly and source-agnostic notation/playback derivation. |
@@ -200,7 +204,7 @@ Create flow:
 
 Edit flow:
 
-1. User clicks Edit selected custom.
+1. User clicks **Edit Custom Pattern** below the score.
 2. `getEditableRhythmPatternById(...)` loads the persisted row.
 3. The dialog edits the same fields as create.
 4. `updateEditableRhythmPattern(...)` writes the changes.
