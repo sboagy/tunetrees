@@ -10,6 +10,7 @@ import { type Component, createEffect, Show } from "solid-js";
 import { GoalBadge } from "./GoalBadge";
 import { PracticeEvaluationCell } from "./PracticeEvaluationCell";
 import { ScheduledOverridePicker } from "./ScheduledOverridePicker";
+import { TuneTitle } from "./TuneTitle";
 import type { ColumnDef, Table } from "./tanstack-table";
 import type { ICellEditorCallbacks, TablePurpose } from "./types";
 
@@ -248,47 +249,22 @@ export function getCatalogColumns(
       cell: (info) => {
         const tune = info.row.original;
         const title = (info.getValue() as string) || "";
-        // Row shape differs by grid:
-        // - Repertoire/Scheduled: raw VIEW row (snake_case)
-        // - Catalog: Tune row from Drizzle (camelCase)
-        const favoriteUrl = getNullableRowField<string>(
-          tune,
-          "favorite_url",
-          "favoriteUrl"
+        return (
+          <TuneTitle
+            tuneId={getTuneIdFromRow(tune)}
+            title={title}
+            primaryOrigin={getNullableRowField<string>(
+              tune,
+              "primary_origin",
+              "primaryOrigin"
+            )}
+            idForeign={getNullableRowField<string>(
+              tune,
+              "id_foreign",
+              "idForeign"
+            )}
+          />
         );
-        const primaryOrigin = getNullableRowField<string>(
-          tune,
-          "primary_origin",
-          "primaryOrigin"
-        );
-        const idForeign = getNullableRowField<string>(
-          tune,
-          "id_foreign",
-          "idForeign"
-        );
-
-        // Use favorite_url if available, otherwise fallback to irishtune.info
-        // Note: id_foreign is used as the irishtune.info tune id (not a general URL)
-        const href =
-          favoriteUrl ??
-          (primaryOrigin === "irishtune.info" && idForeign
-            ? `https://www.irishtune.info/tune/${idForeign}/`
-            : undefined);
-        if (href) {
-          return (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              class="text-blue-600 dark:text-blue-400 hover:underline font-semibold"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {title}
-            </a>
-          );
-        } else {
-          return title;
-        }
       },
       size: 250,
       minSize: 100,

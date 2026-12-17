@@ -1,3 +1,4 @@
+/** Covers structured rhythm playback, shared transport and preference controls, and custom pattern editing. */
 import {
   cleanup,
   fireEvent,
@@ -2835,7 +2836,7 @@ describe("RhythmPlayer", () => {
     const resumeButton = pausedView.getByTestId("rhythm-player-play-toggle");
 
     await waitFor(() => {
-      expect(resumeButton.textContent).toContain("Play");
+      expect(resumeButton.textContent).toBe("Resume (,)");
       expect(resumeButton.hasAttribute("disabled")).toBe(false);
     });
 
@@ -3292,6 +3293,8 @@ describe("RhythmPlayer", () => {
       target: { value: "120" },
     });
 
+    expect(screen.queryByTestId("rhythm-player-swing-error")).toBeNull();
+    fireEvent.blur(screen.getByTestId("rhythm-player-swing-input"));
     await waitFor(() => {
       expect(screen.getByTestId("rhythm-player-swing-error").textContent).toBe(
         "Enter a whole number from 0 to 100."
@@ -3360,22 +3363,7 @@ describe("RhythmPlayer", () => {
     );
   });
 
-  it("renders compact preference controls in the mobile overflow menu", async () => {
-    Object.defineProperty(globalThis, "matchMedia", {
-      writable: true,
-      configurable: true,
-      value: vi.fn().mockImplementation((query: string) => ({
-        matches: true,
-        media: query,
-        onchange: null,
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      })),
-    });
-
+  it("keeps the inline preferences and their values when expanding and restoring", async () => {
     mocked.loadPatternMock.mockResolvedValue({
       genreName: "Irish Traditional",
       tuneTypeName: "Jig",
@@ -3408,13 +3396,10 @@ describe("RhythmPlayer", () => {
     });
     mocked.serviceStub.swingPercentage = () => 0.17;
 
-    render(() => <RhythmPlayer tuneTypeName="Jig" />);
-
-    const overflowButton = await screen.findByTestId(
-      "rhythm-player-overflow-button"
-    );
-    fireEvent.pointerDown(overflowButton);
-    fireEvent.click(overflowButton);
+    render(() => <RhythmPlayer tuneTypeName="Jig" onClose={vi.fn()} />);
+    const expand = screen.getByRole("button", { name: "Expand" });
+    const swing = screen.getByRole("spinbutton", { name: /Swing/ });
+    await waitFor(() => expect(swing.hasAttribute("disabled")).toBe(false));
 
     expect(screen.getByTestId("rhythm-player-tempo-reset")).toBeTruthy();
     expect(screen.getByTestId("rhythm-player-swing-reset")).toBeTruthy();
@@ -3428,6 +3413,45 @@ describe("RhythmPlayer", () => {
     await waitFor(() => {
       expect(mocked.serviceStub.setSwingPercentage).toHaveBeenCalledWith(0.21);
     });
+    fireEvent.click(expand);
+    expect(expand.textContent).toBe("Restore");
+    expect(screen.getByTestId("rhythm-player-swing-input")).toBe(swing);
+    fireEvent.click(expand);
+    expect(expand.textContent).toBe("Expand");
+    expect(screen.getByTestId("rhythm-player-swing-input")).toBe(swing);
+    expect(swing.getAttribute("aria-invalid")).toBe("false");
+    expect((swing as HTMLInputElement).value).toBe("21");
+  });
+
+  it("rejects invalid tempo changes and accepts a correction after Escape", async () => {
+    const metadata = mocked.buildEditableRhythmPattern();
+    mocked.loadPatternMock.mockResolvedValue({
+      genreName: "Irish Traditional",
+      tuneTypeName: "Reel",
+      rhythmAbc: metadata.abcString,
+      rhythmSignature: "4/4",
+      patternType: "seed",
+      tempoQpm: 112,
+      swingPercentage: 0,
+      sampleKit: "bodhran",
+      premiumAudioUrl: null,
+      premiumAudioTrimMs: 0,
+      premiumAudioSource: null,
+      premiumAudioSourceTempoQpm: null,
+      source: "rhythm_patterns",
+    });
+    render(() => <RhythmPlayer tuneTypeName="Reel" />);
+    const tempo = screen.getByRole("spinbutton", { name: /Tempo/ });
+    await waitFor(() => expect(tempo.hasAttribute("disabled")).toBe(false));
+    fireEvent.change(tempo, { target: { value: "241" } });
+    expect(screen.getByTestId("rhythm-player-tempo-error").textContent).toBe(
+      "Enter a whole number from 30 to 240."
+    );
+    expect(mocked.serviceStub.setTempoQpm).not.toHaveBeenCalled();
+    fireEvent.keyDown(tempo, { key: "Escape" });
+    expect(tempo.getAttribute("aria-invalid")).toBe("false");
+    fireEvent.change(tempo, { target: { value: "132" } });
+    expect(mocked.serviceStub.setTempoQpm).toHaveBeenCalledWith(132);
   });
 
   it("resets tempo to the metadata default", async () => {

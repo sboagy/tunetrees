@@ -133,7 +133,6 @@ test.describe
       const tempoInput = page.getByTestId("rhythm-player-tempo-input");
       const playButton = page.getByTestId("rhythm-player-play-toggle");
       const notation = page.getByTestId("rhythm-player-notation");
-      const overflowButton = page.getByTestId("rhythm-player-overflow-button");
       const tempoQpm = 220;
 
       await expect(page.getByTestId("rhythm-player-title")).toContainText(
@@ -151,24 +150,11 @@ test.describe
       const structureText =
         (await page.getByTestId("rhythm-player-structure").textContent()) ?? "";
 
-      // Mobile moves the start-section and tempo controls into the overflow
-      // menu. Open it only when the inline controls are not currently visible.
-      const needsOverflowMenu = !(await sectionSelect
-        .isVisible()
-        .catch(() => false));
-      if (needsOverflowMenu) {
-        await overflowButton.click();
-      }
-
       await expect(sectionSelect).toHaveValue("A1", {
         timeout: 10_000,
       });
       await tempoInput.fill(String(tempoQpm));
       await tempoInput.press("Tab");
-
-      if (needsOverflowMenu) {
-        await page.keyboard.press("Escape");
-      }
 
       await playButton.click();
 

@@ -58,46 +58,17 @@ async function openRhythmPlayerForTune(
 async function ensureRhythmControlsVisible(page: Page): Promise<{
   tempoInput: Locator;
   swingInput: Locator;
-  startSectionSelect: Locator;
-  usingOverflow: boolean;
 }> {
   const tempoInput = page.getByTestId("rhythm-player-tempo-input");
   const swingInput = page.getByTestId("rhythm-player-swing-input");
-  const startSectionSelect = page.getByTestId(
-    "rhythm-player-start-section-select"
-  );
-
-  const usingOverflow = !(await tempoInput.isVisible().catch(() => false));
-  if (usingOverflow) {
-    await expect(page.getByTestId("rhythm-player-overflow-button")).toBeVisible(
-      {
-        timeout: 10_000,
-      }
-    );
-    await page.getByTestId("rhythm-player-overflow-button").click();
-  }
 
   await expect(tempoInput).toBeVisible({ timeout: 10_000 });
   await expect(swingInput).toBeVisible({ timeout: 10_000 });
-  await expect(startSectionSelect).toBeVisible({ timeout: 10_000 });
 
   return {
     tempoInput,
     swingInput,
-    startSectionSelect,
-    usingOverflow,
   };
-}
-
-async function closeRhythmOverflowIfNeeded(
-  page: Page,
-  usingOverflow: boolean
-): Promise<void> {
-  if (!usingOverflow) {
-    return;
-  }
-
-  await page.keyboard.press("Escape").catch(() => undefined);
 }
 
 async function readSelectedPatternLabel(page: Page): Promise<string> {
@@ -164,8 +135,7 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
   }) => {
     await openRhythmPlayerForTune(page, ttPage, TEST_TUNE_MORRISON_TITLE);
 
-    const { tempoInput, swingInput, usingOverflow } =
-      await ensureRhythmControlsVisible(page);
+    const { tempoInput, swingInput } = await ensureRhythmControlsVisible(page);
     const swingError = page.getByTestId("rhythm-player-swing-error");
     const tempoReset = page.getByTestId("rhythm-player-tempo-reset");
     const swingReset = page.getByTestId("rhythm-player-swing-reset");
@@ -174,6 +144,7 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
     const defaultSwing = await swingInput.inputValue();
 
     await swingInput.fill("101");
+    await swingInput.press("Tab");
     await expect(swingError).toHaveText("Enter a whole number from 0 to 100.", {
       timeout: 10_000,
     });
@@ -185,7 +156,6 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
     await expect(swingInput).toHaveValue("27", { timeout: 10_000 });
     await expect(swingError).toHaveCount(0, { timeout: 10_000 });
 
-    await closeRhythmOverflowIfNeeded(page, usingOverflow);
     await page.getByTestId("rhythm-player-close-button").click();
     await expect(page.getByTestId("rhythm-player-dialog")).toBeHidden({
       timeout: 10_000,
@@ -209,6 +179,37 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
     await expect(reopenedControls.swingInput).toHaveValue(defaultSwing, {
       timeout: 10_000,
     });
+  });
+
+  test("aligns the desktop transport, selects and numeric fields even with an error", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openRhythmPlayerForTune(page, ttPage, TEST_TUNE_MORRISON_TITLE);
+    const toolbar = page.getByTestId("rhythm-player-toolbar");
+    await expect(page.getByTestId("rhythm-player-overflow-button")).toBeHidden({
+      timeout: 10_000,
+    });
+    const controlBounds = () =>
+      toolbar
+        .locator("button:visible, select:visible, input[type=number]:visible")
+        .evaluateAll((controls) =>
+          controls.map((control) => {
+            const { top, bottom } = control.getBoundingClientRect();
+            return [Math.round(top), Math.round(bottom)];
+          })
+        );
+    const initial = await controlBounds();
+    // Three transport buttons, two selects, two inputs and their reset buttons.
+    expect(initial).toHaveLength(9);
+    for (const bounds of initial) expect(bounds).toEqual(initial[0]);
+    const tempo = page.getByTestId("rhythm-player-tempo-input");
+    await tempo.fill("241");
+    await tempo.press("Tab");
+    await expect(page.getByTestId("rhythm-player-tempo-error")).toBeVisible({
+      timeout: 10_000,
+    });
+    expect(await controlBounds()).toEqual(initial);
   });
 
   test("keeps the rhythm dialog and notation visible within a narrow viewport", async ({
@@ -256,8 +257,34 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
       notationMetrics.scrollWidth - notationMetrics.clientWidth
     ).toBeLessThanOrEqual(24);
 
-    const narrowViewportControls = await ensureRhythmControlsVisible(page);
-    expect(narrowViewportControls.usingOverflow).toBe(true);
+    const { tempoInput, swingInput } = await ensureRhythmControlsVisible(page);
+    await expect(tempoInput).toBeInViewport({ timeout: 10_000 });
+    await expect(swingInput).toBeInViewport({ timeout: 10_000 });
+    await expect(notationViewport).toBeInViewport({ timeout: 10_000 });
+    const more = page.getByTestId("rhythm-player-overflow-button");
+    const section = page.getByTestId("rhythm-player-start-section-select");
+    await expect(section).toBeHidden({ timeout: 10_000 });
+    await more.click();
+    await expect(section).toBeVisible({ timeout: 10_000 });
+    const metronome = page.getByTestId("rhythm-player-metronome-select");
+    const countIn = page.getByTestId("rhythm-player-count-in-toggle");
+    await metronome.selectOption("metronome-only");
+    await countIn.uncheck();
+    await page.waitForLoadState("networkidle", { timeout: 15_000 });
+    await countIn.press("Escape");
+    await expect(more).toBeFocused({ timeout: 10_000 });
+    await expect(section).toBeHidden({ timeout: 10_000 });
+    await expect(page.getByTestId("rhythm-player-toolbar")).toContainText(
+      "Metronome only · Count-in off",
+      { timeout: 10_000 }
+    );
+    await more.click();
+    await expect(metronome).toHaveValue("metronome-only", { timeout: 10_000 });
+    await expect(countIn).not.toBeChecked({ timeout: 10_000 });
+    const toolbar = page.getByTestId("rhythm-player-toolbar");
+    expect(
+      await toolbar.evaluate((el) => el.scrollWidth - el.clientWidth)
+    ).toBeLessThanOrEqual(1);
   });
 
   test("saves swing_desc overrides and inherits default swing when descriptor is null", async ({
@@ -269,7 +296,6 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
 
     const controls = await ensureRhythmControlsVisible(page);
     const inheritedDefaultSwing = await controls.swingInput.inputValue();
-    await closeRhythmOverflowIfNeeded(page, controls.usingOverflow);
 
     const patternName = `RHYTHM-002 ${test.info().workerIndex} ${Date.now()}`;
 
@@ -318,7 +344,6 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
         timeout: 10_000,
       }
     );
-    await closeRhythmOverflowIfNeeded(page, inheritedControls.usingOverflow);
 
     await page.getByTestId("rhythm-player-custom-pattern-edit-button").click();
     await expect(editor).toBeVisible({ timeout: 10_000 });
@@ -352,7 +377,6 @@ test.describe("RHYTHM-002: Rhythm player controls and custom pattern editor", ()
     await expect(overriddenControls.swingInput).toHaveValue("24", {
       timeout: 10_000,
     });
-    await closeRhythmOverflowIfNeeded(page, overriddenControls.usingOverflow);
 
     await page.getByTestId("rhythm-player-custom-pattern-edit-button").click();
     await expect(editor).toBeVisible({ timeout: 10_000 });

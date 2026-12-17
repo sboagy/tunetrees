@@ -20,6 +20,7 @@ import { getRecallEvalDisplay } from "./evaluation-display";
 import { GoalBadge } from "./GoalBadge";
 import { PracticeEvaluationCell } from "./PracticeEvaluationCell";
 import { ScheduledOverridePicker } from "./ScheduledOverridePicker";
+import { TuneTitle } from "./TuneTitle";
 import type { ICellEditorCallbacks, TablePurpose } from "./types";
 
 // ── Helpers ──────────────────────────────────────────────────────────────────
@@ -335,16 +336,10 @@ export const TuneStackedList = (props: ITuneStackedListProps) => {
               (props.canSelectRow?.(item) ?? true);
 
             const title = item.title ?? "(Untitled)";
-            const favoriteUrl = item.favorite_url ?? item.favoriteUrl ?? null;
             const primaryOrigin =
               item.primary_origin ?? item.primaryOrigin ?? null;
             const idForeign = item.id_foreign ?? item.idForeign ?? null;
             const privateFor = item.private_for ?? item.privateFor ?? null;
-            const href =
-              favoriteUrl ??
-              (primaryOrigin === "irishtune.info" && idForeign
-                ? `https://www.irishtune.info/tune/${idForeign}/`
-                : null);
             const titleVisible = () => isColVisible("title");
             const idVisible = () => isColVisible("id") && item.id != null;
             const showIdInMetadata = () => titleVisible() && idVisible();
@@ -645,17 +640,13 @@ export const TuneStackedList = (props: ITuneStackedListProps) => {
                               </Show>
                             }
                           >
-                            <Show when={href} fallback={<span>{title}</span>}>
-                              <a
-                                href={href!}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                class="pointer-events-auto relative z-20 text-blue-600 dark:text-blue-400 hover:underline"
-                                onClick={(event) => event.stopPropagation()}
-                              >
-                                {title}
-                              </a>
-                            </Show>
+                            <TuneTitle
+                              tuneId={String(itemId)}
+                              title={title}
+                              primaryOrigin={primaryOrigin}
+                              idForeign={idForeign}
+                              stacked
+                            />
                           </Show>
                         </div>
                       </div>

@@ -16,15 +16,12 @@ import {
   createResource,
   createSignal,
   For,
-  on,
   onCleanup,
   Show,
 } from "solid-js";
 import { toast } from "solid-sonner";
-import { useAudioPlayer } from "@/components/audio/AudioPlayerContext";
 import { useUserSettingsDialog } from "@/contexts/UserSettingsDialogContext";
 import { useAuth } from "@/lib/auth/AuthContext";
-import { resolveByosAudioForPlayback } from "@/lib/byos/audio";
 import { validateByosAudioFile } from "@/lib/byos/audio-validation";
 import {
   deleteAudioDraft,
@@ -44,11 +41,7 @@ import {
   useUIPreferences,
 } from "@/lib/context/UIPreferencesContext";
 import { getDb } from "@/lib/db/client-sqlite";
-import {
-  getMediaAssetByReferenceId,
-  getMediaAssetsByTune,
-  type MediaAsset,
-} from "@/lib/db/queries/media-assets";
+import { getMediaAssetsByTune } from "@/lib/db/queries/media-assets";
 import {
   type CreateReferenceData,
   createReference,
@@ -59,20 +52,16 @@ import {
   updateReferenceOrder,
 } from "@/lib/db/queries/references";
 import { generateId } from "@/lib/utils/uuid";
+import { defaultAudioTitle, useReferences } from "./ReferenceContext";
 import { ReferenceForm, type ReferenceFormData } from "./ReferenceForm";
 import { ReferenceList } from "./ReferenceList";
 
 export const ReferencesPanel: Component = () => {
   const { currentTuneId, setCurrentTuneId } = useCurrentTune();
   const { openUserSettings } = useUserSettingsDialog();
-  const { openTrack, prepareTrackChange } = useAudioPlayer();
-  const {
-    session,
-    user,
-    localDb,
-    retryDetachedAudioSave,
-    remoteSyncDownCompletionVersion,
-  } = useAuth();
+  const { openReference, audioSaveState, favoriteFor, refreshFavorites } =
+    useReferences();
+  const { user, localDb, remoteSyncDownCompletionVersion } = useAuth();
   const { sidebarFontSize } = useUIPreferences();
   const currentUserId = () => user()?.id ?? null;
 
@@ -152,8 +141,6 @@ export const ReferencesPanel: Component = () => {
       .catch(() => toast.error("Could not restore the audio draft."));
   });
   const INTERNAL_REFERENCE_DRAG_TYPE = "application/x-tunetrees-reference-id";
-  const defaultAudioTitle = (filename: string) =>
-    filename.replace(/\.[^.]+$/, "");
 
   const openAddForm = (initialData?: Partial<ReferenceFormData>) => {
     draftTuneId = currentTuneId();
@@ -229,32 +216,39 @@ export const ReferencesPanel: Component = () => {
     return /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(file.name);
   };
 
-  // Load references for current tune
+  const referenceSource = createMemo(() => ({
+    tuneId: currentTuneId(),
+    userId: user()?.id,
+    revision: revision(),
+    sync: remoteSyncDownCompletionVersion(),
+  }));
   const [references, { refetch }] = createResource(
-    () => ({
-      tuneId: currentTuneId(),
-      userId: user()?.id,
-      revision: revision(),
-    }),
-    async (params) => {
-      if (!params.tuneId || !params.userId) return [];
-      const db = getDb();
-      return await getReferencesByTune(db, params.tuneId, params.userId);
+    referenceSource,
+    async ({ tuneId, userId }) => {
+      if (!tuneId || !userId) return [];
+      const rows = await getReferencesByTune(getDb(), tuneId, userId);
+      // Older clients allowed more than one favorite. Show the same winner
+      // as the grid without rewriting any records just by viewing the tune.
+      const selected = favoriteFor(tuneId)?.id;
+      return rows.map((row) =>
+        row.userRef === userId && row.favorite === 1 && row.id !== selected
+          ? { ...row, favorite: 0 }
+          : row
+      );
+    }
+  );
+  const [mediaAssets, { refetch: refetchMediaAssets }] = createResource(
+    referenceSource,
+    async ({ tuneId, userId }) => {
+      if (!tuneId || !userId) return [];
+      return getMediaAssetsByTune(getDb(), tuneId, userId);
     }
   );
 
-  const [mediaAssets, { refetch: refetchMediaAssets }] = createResource(
-    () => ({
-      tuneId: currentTuneId(),
-      userId: user()?.id,
-      revision: revision(),
-    }),
-    async (params) => {
-      if (!params.tuneId || !params.userId) return [];
-      const db = getDb();
-      return await getMediaAssetsByTune(db, params.tuneId, params.userId);
-    }
-  );
+  const reloadReferences = async () => {
+    refreshFavorites();
+    await Promise.all([refetch(), refetchMediaAssets()]);
+  };
 
   const mediaAssetsByReferenceId = createMemo(() => {
     return new Map(
@@ -322,9 +316,7 @@ export const ReferencesPanel: Component = () => {
       setAddDraft(undefined);
       setIsAdding(false);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to create reference:", error);
       toast.error(
@@ -338,26 +330,31 @@ export const ReferencesPanel: Component = () => {
   // Handle updating a reference
   const handleUpdateReference = async (data: ReferenceFormData) => {
     const refToEdit = editingReference();
-    if (!refToEdit) return;
+    const owner = currentUserId();
+    if (!refToEdit || !owner || owner !== refToEdit.userRef) return;
 
     try {
       const db = getDb();
-      await updateReference(db, refToEdit.id, {
-        url: data.url,
-        title: data.title || undefined,
-        refType: data.refType,
-        comment: data.comment || undefined,
-        favorite: data.favorite,
-        public: data.public,
-      });
+      const saved = await updateReference(
+        db,
+        refToEdit.id,
+        {
+          url: data.url,
+          title: data.title || undefined,
+          refType: data.refType,
+          comment: data.comment || undefined,
+          favorite: data.favorite,
+          public: data.public,
+        },
+        owner
+      );
+      if (!saved) throw new Error("This reference is no longer available.");
 
       // Reset form
       setAddDraft(undefined);
       setEditingReference(null);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to update reference:", error);
       toast.error(
@@ -374,9 +371,7 @@ export const ReferencesPanel: Component = () => {
       const db = getDb();
       await deleteReference(db, referenceId);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to delete reference:", error);
       toast.error(
@@ -391,130 +386,13 @@ export const ReferencesPanel: Component = () => {
       const db = getDb();
       await updateReferenceOrder(db, referenceIds);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to reorder references:", error);
       toast.error(
         error instanceof Error ? error.message : "Failed to reorder references."
       );
     }
-  };
-
-  type AudioSaveState = "failed" | "retrying";
-  const [audioSaveStates, setAudioSaveStates] = createSignal(
-    new Map<string, AudioSaveState>()
-  );
-  createEffect(
-    on([localDb, () => user()?.id], () => setAudioSaveStates(new Map()))
-  );
-  const setAudioSaveState = (key: string, state?: AudioSaveState) => {
-    setAudioSaveStates((previous) => {
-      if (previous.get(key) === state) return previous;
-      const next = new Map(previous);
-      if (state) next.set(key, state);
-      else next.delete(key);
-      return next;
-    });
-  };
-  const failureKey = (referenceId: string, owner = user()?.id) =>
-    JSON.stringify([owner, referenceId]);
-  let openRequest = 0;
-  createEffect(() => {
-    currentTuneId();
-    ++openRequest;
-  });
-  onCleanup(() => ++openRequest);
-  const resolvePlaybackUrl = (
-    referenceUrl: string,
-    asset: MediaAsset | undefined,
-    listenerId: string | undefined
-  ) => {
-    if (asset?.storageKind !== "byos") return referenceUrl;
-    if (!listenerId) throw new Error("Missing audio listener");
-    return resolveByosAudioForPlayback(asset, {
-      userId: listenerId,
-      getAppAccessToken: () => session()?.access_token,
-    });
-  };
-
-  const handleOpenReference = async (
-    reference: Reference,
-    invoker: HTMLButtonElement
-  ) => {
-    if (reference.refType !== "audio") {
-      globalThis.open(reference.url, "_blank", "noopener,noreferrer");
-      return;
-    }
-
-    const db = localDb();
-    const listenerId = user()?.id;
-    const key = failureKey(reference.id, listenerId);
-    const previous = audioSaveStates().get(key);
-    if (previous === "retrying") return;
-    if (previous === "failed") setAudioSaveState(key, "retrying");
-    const request = ++openRequest;
-    const tuneId = currentTuneId();
-    const ownsDb = () => user()?.id === listenerId && localDb() === db;
-    const isCurrentOpen = () =>
-      openRequest === request && currentTuneId() === tuneId && ownsDb();
-    try {
-      await prepareTrackChange();
-    } catch {
-      if (ownsDb()) setAudioSaveState(key, previous);
-      return;
-    }
-    if (!ownsDb()) return;
-    try {
-      if (db) await retryDetachedAudioSave(db, reference.id);
-    } catch {
-      if (ownsDb()) setAudioSaveState(key, "failed");
-      return;
-    }
-    if (!ownsDb()) return;
-    setAudioSaveState(key);
-    if (!isCurrentOpen()) return;
-    const freshMediaAsset =
-      db && listenerId
-        ? await getMediaAssetByReferenceId(db, reference.id, listenerId)
-        : undefined;
-    if (!isCurrentOpen()) return;
-    const mediaAsset =
-      freshMediaAsset || mediaAssetsByReferenceId().get(reference.id);
-
-    let playbackUrl: string;
-    try {
-      playbackUrl = await resolvePlaybackUrl(
-        reference.url,
-        mediaAsset,
-        listenerId
-      );
-    } catch {
-      if (isCurrentOpen())
-        toast.error("This audio is unavailable on this device.");
-      return;
-    }
-
-    if (!isCurrentOpen()) return;
-    openTrack(
-      {
-        listenerId,
-        assetId: freshMediaAsset?.id,
-        referenceId: reference.id,
-        referenceTitle:
-          reference.title ||
-          defaultAudioTitle(
-            mediaAsset?.originalFilename || `audio-${reference.id}.mp3`
-          ),
-        url: playbackUrl,
-        regionsJson: freshMediaAsset?.regionsJson,
-        durationSeconds: mediaAsset?.durationSeconds,
-        contentType: mediaAsset?.contentType,
-        originalFilename: mediaAsset?.originalFilename,
-      },
-      invoker
-    );
   };
 
   // Handle edit button click
@@ -756,8 +634,12 @@ export const ReferencesPanel: Component = () => {
             references={references() || []}
             onEdit={handleEditClick}
             onDelete={handleDeleteReference}
-            onOpenReference={handleOpenReference}
-            audioSaveState={(id) => audioSaveStates().get(failureKey(id))}
+            onOpenReference={(ref, invoker) =>
+              openReference(ref, invoker, {
+                asset: mediaAssetsByReferenceId().get(ref.id),
+              })
+            }
+            audioSaveState={audioSaveState}
             onReorder={
               canReorderReferences() ? handleReorderReferences : undefined
             }

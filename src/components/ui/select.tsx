@@ -19,6 +19,7 @@ import type { ParentProps, ValidComponent } from "solid-js";
 import { splitProps } from "solid-js";
 import { cn } from "@/lib/utils";
 
+export const SelectLabel = SelectPrimitive.Label;
 export const SelectValue = SelectPrimitive.Value;
 export const SelectDescription = SelectPrimitive.Description;
 export const SelectErrorMessage = SelectPrimitive.ErrorMessage;

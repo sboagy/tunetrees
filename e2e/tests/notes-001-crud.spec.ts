@@ -1,10 +1,3 @@
-// spec: e2e/tests/notes-references-test-plan.md
-
-import { expect, type Locator, type Page } from "@playwright/test";
-import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
-import { test } from "../helpers/test-fixture";
-import { TuneTreesPage } from "../page-objects/TuneTreesPage";
-
 /**
  * NOTES-001: Notes CRUD Operations
  * Priority: Critical
@@ -12,6 +5,12 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
  * Tests for creating, reading, editing, and deleting notes.
  * Uses the Catalog tab to select a public tune (Banish Misfortune).
  */
+// spec: e2e/tests/notes-references-test-plan.md
+
+import { expect, type Locator, type Page } from "@playwright/test";
+import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
+import { test } from "../helpers/test-fixture";
+import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
 let ttPage: TuneTreesPage;
 
@@ -65,7 +64,7 @@ test.describe("NOTES-001: Notes CRUD Operations", () => {
 
     const tuneRow = ttPage.getRows("catalog").first();
     await expect(tuneRow).toBeVisible({ timeout: 5000 });
-    await tuneRow.click();
+    await ttPage.selectGridRow(tuneRow, { timeout: 10_000 });
 
     // On mobile, expand the sidebar (collapsed by default)
     await ttPage.ensureSidebarExpanded();
@@ -142,9 +141,11 @@ test.describe("NOTES-001: Notes CRUD Operations", () => {
   test("should persist pasted images as worker media URLs instead of base64 html", async ({
     page,
   }, testInfo) => {
+    // This fixture grants Chromium clipboard permissions and pastes with Ctrl/Cmd+V.
+    // Mobile paste uses a touch menu, which this keyboard test doesn't exercise.
     test.skip(
       testInfo.project.name !== "chromium",
-      "Synthetic clipboard image paste is only covered in the desktop Chromium project"
+      "Image paste requires the desktop Chromium clipboard permissions and keyboard shortcut"
     );
 
     await ttPage.notesAddButton.click();

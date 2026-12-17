@@ -1,3 +1,4 @@
+/** Web Audio setup, sample decoding, click synthesis and timing for the players. */
 import type { SampleKitSyntheticEntry } from "@/lib/services/rhythm-service/kits";
 
 export function buildSampleUrl(
@@ -19,9 +20,22 @@ export function msToSeconds(value: number): number {
   return value / 1000;
 }
 
-export function waitForMilliseconds(milliseconds: number): Promise<void> {
+export function waitForMilliseconds(
+  milliseconds: number,
+  signal: AbortSignal
+): Promise<void> {
   return new Promise((resolve) => {
-    globalThis.setTimeout(resolve, milliseconds);
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const timer = globalThis.setTimeout(finish, milliseconds);
+    function finish() {
+      globalThis.clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
+    }
+    signal.addEventListener("abort", finish, { once: true });
   });
 }
 
