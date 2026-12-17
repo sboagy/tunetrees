@@ -2,6 +2,18 @@
 
 Feature verification for [#1042](https://github.com/sboagy/tunetrees/issues/1042), [#1031](https://github.com/sboagy/tunetrees/issues/1031) and [#1011](https://github.com/sboagy/tunetrees/issues/1011). Scope is the audio reference dialog, toolbar and section shortcut opened from References. Base `205caf5c` plus worktree edits.
 
+## Saved loops and interruptible count-ins
+
+Checked locally on `eab10441` plus worktree changes. The isolated Chromium fixture used the real player dialogs, WaveSurfer, Web Audio, rhythm service and ABC timing with a seekable 12-second WAV and a 4/4 sample pattern at 110 QPM. Output was muted. The tests used local fixtures for identity, media and rhythm pattern data.
+
+| Surface and entry | Rules | Finding and reproduction | Change and retest |
+| --- | --- | --- | --- |
+| Audio → Saved Marks & Regions | F3, R2, R4 | P2. The old toolbar switch separated the repeat setting from the passage it applied to. | **Pass.** Turn on Loop for one saved passage, then another. Only the second switch stays on. Its start becomes the chosen start. Turning it off leaves the passage cued for one pass. The waveform guide reads Repeat or Play once. Point marks have no switch. |
+| Audio → toolbar or More | V3a, F3, R1a | P2. Musicians needed time to get into position before a recording starts. | **Pass.** The optional 4-beat count-in starts off for each recording. Four clicks at 80 BPM give three seconds before Play or Restart, independent of playback rate. The waveform footer shows each beat. Loop wraps and normal Resume do not count in. |
+| Both players → transport during count-in | R2, R3, R4 | P1. Rhythm controls were unavailable during the count and a pending start could outlive Stop. | **Pass.** Pause cancels the count. Resume after that pause and Restart begin a fresh count. Stop and Close cancel pending playback. Checked buttons and comma, period and slash shortcuts in Chromium. Touch emulation showed four audio pulses over 3 seconds and a rhythm bar over 2.18 seconds. Tests cover stale starts and resuming the selected section. |
+
+**Layout and scope.** Checked both dialogs at 1280 and 320 CSS pixels in dark mode, including More, the saved list and touch targets. The existing recording format is unchanged. The count-in is a session control. Cross-device sync and draft editing are outside this change. **Not tested** with a physical audio output, screen reader, mobile keyboard or the authenticated end-to-end suite.
+
 ## Original audio player checks
 
 See the [design system](../design/tunetrees-design-system.md#12-audit-and-acceptance-protocol) for the acceptance matrix.

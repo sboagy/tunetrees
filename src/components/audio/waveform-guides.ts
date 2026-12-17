@@ -1,3 +1,4 @@
+/** WaveSurfer overlay for the draggable start flag and selected passage's bounds and repeat state. */
 import WaveSurfer from "wavesurfer.js";
 
 export const WaveformGuides = WaveSurfer.definePlugin(
@@ -105,7 +106,7 @@ export const WaveformGuides = WaveSurfer.definePlugin(
     flag.addEventListener(
       "pointermove",
       (event) => {
-        if (!drag || drag.id !== event.pointerId) return;
+        if (drag?.id !== event.pointerId) return;
         if (Math.abs(event.clientX - drag.downX) >= 3) drag.moved = true;
         if (drag.moved)
           drawStart(clampTime(pointerTime(event.clientX) - drag.offset));
@@ -115,7 +116,7 @@ export const WaveformGuides = WaveSurfer.definePlugin(
     flag.addEventListener(
       "pointerup",
       (event) => {
-        if (!drag || drag.id !== event.pointerId) return;
+        if (drag?.id !== event.pointerId) return;
         const { moved, offset } = drag;
         drag = null;
         if (moved)
@@ -176,7 +177,6 @@ export const WaveformGuides = WaveSurfer.definePlugin(
     frame.setAttribute("part", "active-loop-frame");
     const label = document.createElement("span");
     label.setAttribute("part", "active-loop-label");
-    label.textContent = "Active loop";
     frame.appendChild(label);
     guide.appendChild(frame);
     wrapper.appendChild(guide);
@@ -185,13 +185,15 @@ export const WaveformGuides = WaveSurfer.definePlugin(
     return {
       setActiveLoop(
         loop: { start: number; end: number } | null,
-        duration: number
+        duration: number,
+        repeating: boolean
       ) {
         if (!loop || duration <= 0) {
           guide.hidden = true;
           return;
         }
         guide.hidden = false;
+        label.textContent = repeating ? "Repeat" : "Play once";
         // Keep the badge on the waveform even for a very short passage at an edge.
         frame.style.justifyContent =
           loop.start > duration / 2 ? "flex-end" : "flex-start";

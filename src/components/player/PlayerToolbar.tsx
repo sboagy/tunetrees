@@ -168,28 +168,38 @@ export function PlayerToggle(props: {
   id: string;
   checked: boolean;
   disabled: boolean;
-  descriptionId?: string;
+  inline?: boolean;
+  ariaLabel?: string;
   onChange: (checked: boolean) => void;
   children: JSX.Element;
 }) {
   return (
-    <label class="flex w-fit shrink-0 flex-col gap-1 font-medium has-disabled:cursor-not-allowed has-disabled:opacity-60">
+    <label
+      class="flex w-fit shrink-0 cursor-pointer font-medium has-disabled:cursor-not-allowed has-disabled:opacity-60"
+      classList={{
+        "flex-col gap-1": !props.inline,
+        "min-h-8 items-center gap-2 justify-self-center text-sm [@media(any-pointer:coarse)]:min-h-11":
+          props.inline,
+      }}
+    >
       {props.children}
       <span class="flex h-[var(--control-height)] items-center gap-2">
         <input
           type="checkbox"
           role="switch"
           aria-checked={props.checked}
+          aria-label={props.ariaLabel}
           class="h-4 w-7 cursor-pointer appearance-none rounded-full bg-muted-foreground p-0.5 before:block before:size-3 before:rounded-full before:bg-background checked:bg-primary checked:before:translate-x-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed"
           checked={props.checked}
           disabled={props.disabled}
           data-testid={props.id}
-          aria-describedby={props.descriptionId}
           onChange={(event) => props.onChange(event.currentTarget.checked)}
         />
-        <span aria-hidden="true" class="text-sm font-normal">
-          {props.checked ? "On" : "Off"}
-        </span>
+        <Show when={!props.inline}>
+          <span aria-hidden="true" class="text-sm font-normal">
+            {props.checked ? "On" : "Off"}
+          </span>
+        </Show>
       </span>
     </label>
   );

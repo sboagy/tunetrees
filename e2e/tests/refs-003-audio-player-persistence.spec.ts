@@ -44,7 +44,7 @@ async function showReferenceList(page: Page, ui: TuneTreesPage) {
     .filter({ hasText: "Banish Misfortune" })
     .first();
   await expect(tuneRow).toBeVisible();
-  await tuneRow.click();
+  await ui.selectGridRow(tuneRow, { timeout: 10_000 });
 
   await ui.ensureSidebarExpanded();
   await ui.ensureTuneInfoExpanded();
@@ -115,12 +115,6 @@ async function uploadAndOpenAudio(page: Page, userId: string) {
 
   await expect(page.getByTestId("audio-player-duration")).toHaveText("0:12");
   return { audioReference, referenceId };
-}
-
-async function revealLoopControl(page: Page) {
-  const more = page.getByTestId("audio-player-overflow-button");
-  if (await more.isVisible()) await more.click();
-  await expect(ttPage.audioPlayerLoopToggle).toBeVisible();
 }
 
 async function activateWaveformButton(button: Locator) {
@@ -259,7 +253,10 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     await ttPage.audioPlayerAddRegionButton.click();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
     await expect(ttPage.audioPlayerRegionList).toContainText("Loop 1");
-    await expect(ttPage.audioPlayerLoopToggle).toBeDisabled();
+    const firstLoopToggle = ttPage.audioPlayerLoopToggle("Loop 1");
+    await expect(firstLoopToggle).not.toBeChecked({
+      timeout: 10_000,
+    });
     const loopName = ttPage.audioPlayerWaveform.getByRole("button", {
       name: "Activate Loop 1",
       exact: true,
@@ -272,12 +269,15 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       })
     ).toBeVisible({ timeout: 10000 });
     const loopGuide = ttPage.audioPlayerWaveform.locator('[part="loop-guide"]');
-    await expect(loopGuide.getByText("Active loop")).toBeVisible({
+    await expect(loopGuide.getByText("Play once")).toBeVisible({
       timeout: 10000,
     });
     await expect(loopGuide).toHaveCSS("pointer-events", "none");
-    await revealLoopControl(page);
-    await ttPage.audioPlayerLoopToggle.check();
+    await firstLoopToggle.check();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
+    await expect(loopGuide.getByText("Repeat")).toBeVisible({
+      timeout: 10_000,
+    });
     await ttPage.audioPlayerPlayToggle.click();
     // Observe a real wrap across the four-second region boundary, rather than
     // only checking that the loop checkbox changes its appearance.
@@ -288,8 +288,11 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       timeout: 10000,
     });
     await expect(ttPage.audioPlayerPlayToggle).toHaveText("Pause (,)");
-    await ttPage.audioPlayerLoopToggle.uncheck();
-    await expect(loopGuide).toBeVisible({ timeout: 10000 });
+    await firstLoopToggle.uncheck();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
+    await expect(loopGuide.getByText("Play once")).toBeVisible({
+      timeout: 10_000,
+    });
     await expect(ttPage.audioPlayerPlayToggle).toHaveText("Play (,)", {
       timeout: 10000,
     });
@@ -305,7 +308,9 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     const body = ttPage.audioPlayerWaveform.locator('[part~="region"]').first();
     const rect = (await body.boundingBox())!;
     await body.click({ position: { x: rect.width / 2, y: rect.height * 0.8 } });
-    await expect(ttPage.audioPlayerLoopToggle).toBeDisabled();
+    await expect(firstLoopToggle).not.toBeChecked({
+      timeout: 10_000,
+    });
     await expect(loopGuide).toBeHidden();
     await expect(
       ttPage.audioPlayerRegionList.getByRole("button", {
@@ -318,7 +323,7 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     await expect(ttPage.audioPlayerPlayToggle).toHaveText("Pause (,)");
     await expect(cursor).toHaveText("0:00");
     await expect(loopGuide).toBeVisible({ timeout: 10000 });
-    await expect(ttPage.audioPlayerLoopToggle).not.toBeChecked();
+    await expect(firstLoopToggle).not.toBeChecked();
     await stop.click();
     await ttPage.audioPlayerAddBeatButton.click();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
@@ -431,8 +436,10 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     expect(earlier).toBeCloseTo(initial - 1, 1);
     await expect(loopGuide).toBeVisible({ timeout: 10000 });
 
-    await revealLoopControl(page);
-    await ttPage.audioPlayerLoopToggle.check();
+    const secondLoopToggle = ttPage.audioPlayerLoopToggle("Loop 2");
+    await secondLoopToggle.check();
+    await page.waitForLoadState("networkidle", { timeout: 15000 });
+    await expect(firstLoopToggle).not.toBeChecked();
     await ttPage.audioPlayerWaveform.scrollIntoViewIfNeeded();
     const flag = (await startFlag.boundingBox())!;
     await dragWaveform(
@@ -445,7 +452,7 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       earlier + 2,
       1
     );
-    await expect(ttPage.audioPlayerLoopToggle).toBeChecked();
+    await expect(secondLoopToggle).toBeChecked();
     await startFlag.press("ArrowLeft");
     expect(Number(await startFlag.getAttribute("aria-valuenow"))).toBeCloseTo(
       earlier + 1,
@@ -462,8 +469,9 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
       5 * second
     );
     await expect(loopGuide).toBeHidden();
-    await expect(ttPage.audioPlayerLoopToggle).toBeDisabled();
-    await expect(ttPage.audioPlayerLoopToggle).not.toBeChecked();
+    await expect(secondLoopToggle).not.toBeChecked({
+      timeout: 10_000,
+    });
     await expect(ttPage.audioPlayerPlayToggle).toHaveText("Play (,)");
   });
 

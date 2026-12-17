@@ -932,7 +932,7 @@ describe("WaveformAudioPlayer persistence", () => {
     expect(audioPauseMock).toHaveBeenCalled();
   });
 
-  it("disables looping until a loop region is selected", async () => {
+  it("offers repeat on saved regions only and activates one directly", async () => {
     render(() => (
       <UploadedAudioPlayer
         track={{
@@ -945,19 +945,14 @@ describe("WaveformAudioPlayer persistence", () => {
 
     await emitReadyAfterInit();
 
-    const loopToggle = screen.getByTestId(
-      "audio-player-loop-toggle"
-    ) as HTMLInputElement;
-    expect(loopToggle.disabled).toBe(true);
-
+    expect(screen.queryByTestId("audio-player-loop-toggle")).toBeNull();
     fireEvent.click(screen.getByTestId("audio-player-add-beat-button"));
-    expect(loopToggle.disabled).toBe(true);
-
+    expect(screen.queryByTestId("audio-player-loop-toggle")).toBeNull();
     fireEvent.click(screen.getByTestId("audio-player-add-region-button"));
-    expect(loopToggle.disabled).toBe(true);
-    fireEvent.click(screen.getByText("Loop 1"));
-    expect(loopToggle.disabled).toBe(false);
-
+    const loopToggle = screen.getByRole("switch", {
+      name: "Loop: Loop 1",
+    }) as HTMLInputElement;
+    expect(loopToggle.checked).toBe(false);
     fireEvent.click(loopToggle);
     expect(loopToggle.checked).toBe(true);
   });
@@ -1036,14 +1031,7 @@ describe("WaveformAudioPlayer persistence", () => {
     expect(screen.getByDisplayValue("125")).toBeDefined();
     // 900px / 180s = 5px/s at fit, so a saved 80px/s is 1600%.
     expect(screen.getByDisplayValue("1600")).toBeDefined();
-    expect(
-      (screen.getByTestId("audio-player-loop-toggle") as HTMLInputElement)
-        .disabled
-    ).toBe(true);
-    expect(
-      (screen.getByTestId("audio-player-loop-toggle") as HTMLInputElement)
-        .checked
-    ).toBe(false);
+    expect(screen.queryByTestId("audio-player-loop-toggle")).toBeNull();
     expect(screen.getByText("Beat 1")).toBeDefined();
   });
 
@@ -1581,6 +1569,92 @@ describe("WaveformAudioPlayer persistence", () => {
     return view;
   }
 
+  it("moves repeat between saved passages without carrying it to a name selection", async () => {
+    await openPracticeRecording();
+    fireEvent.click(screen.getByTestId("audio-player-add-region-button"));
+    const passage = screen.getByRole("switch", {
+      name: "Loop: Passage",
+    }) as HTMLInputElement;
+    const other = screen.getByRole("switch", {
+      name: "Loop: Loop 2",
+    }) as HTMLInputElement;
+    fireEvent.click(other);
+    fireEvent.click(screen.getByTestId("audio-player-play-toggle"));
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(0, 4);
+    fireEvent.click(passage);
+    expect(other.checked).toBe(false);
+    expect(passage.checked).toBe(true);
+    expect(waveSurferInstance.play).toHaveBeenLastCalledWith(30, 50);
+    fireEvent.click(screen.getByText("Loop 2"));
+    expect(passage.checked).toBe(false);
+    expect(other.checked).toBe(false);
+  });
+
+  it("cancels and restarts a four-click lead-in without counting automatic repeats", async () => {
+    const view = await openPracticeRecording();
+    const stop = vi.fn();
+    const start = vi.fn();
+    const close = vi.fn(async () => {});
+    class CountContext {
+      state = "running";
+      sampleRate = 8000;
+      currentTime = 0;
+      destination = {};
+      createBuffer(_channels: number, size: number) {
+        return { getChannelData: () => new Float32Array(size) };
+      }
+      createBufferSource() {
+        return { start, stop, connect: vi.fn() };
+      }
+      createGain() {
+        return { gain: { value: 1 }, connect: vi.fn() };
+      }
+      close = close;
+    }
+    vi.stubGlobal("AudioContext", CountContext);
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByTestId("audio-player-loop-toggle"));
+      fireEvent.click(screen.getByTestId("audio-player-count-in-toggle"));
+      const play = screen.getByTestId("audio-player-play-toggle");
+      fireEvent.click(play);
+      expect(start.mock.calls).toEqual([[0], [0.75], [1.5], [2.25]]);
+      expect(play.textContent).toContain("Pause");
+      await vi.advanceTimersByTimeAsync(750);
+      expect(
+        screen.getByTestId("audio-player-count-in-indicator").textContent
+      ).toContain("2 / 4");
+      fireEvent.keyDown(document, { key: "," });
+      expect(stop).toHaveBeenCalledTimes(4);
+      expect(play.textContent).toContain("Resume");
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(waveSurferInstance.play).not.toHaveBeenCalled();
+      fireEvent.click(play);
+      await vi.advanceTimersByTimeAsync(1000);
+      fireEvent.keyDown(document, { key: "." });
+      await vi.advanceTimersByTimeAsync(2500);
+      expect(waveSurferInstance.play).not.toHaveBeenCalled();
+      fireEvent.keyDown(document, { key: "/" });
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(play.textContent).toContain("Play");
+      expect(waveSurferInstance.play).not.toHaveBeenCalled();
+      fireEvent.click(play);
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(waveSurferInstance.play).toHaveBeenCalledExactlyOnceWith(30, 50);
+      waveSurferInstance.getCurrentTime.mockReturnValue(50);
+      emitWaveEvent("pause");
+      expect(waveSurferInstance.play).toHaveBeenCalledTimes(2);
+      fireEvent.click(screen.getByTestId("audio-player-restart-button"));
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(waveSurferInstance.play).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("cannot activate a saved loop before ready restores the playhead", async () => {
     render(() => (
       <UploadedAudioPlayer
@@ -1677,8 +1751,8 @@ describe("WaveformAudioPlayer persistence", () => {
     ).toBe("true");
     expect(
       (screen.getByTestId("audio-player-loop-toggle") as HTMLInputElement)
-        .disabled
-    ).toBe(true);
+        .checked
+    ).toBe(false);
   });
 
   it("releases a repeating loop on the first drag-hover without seeking to the hovered mark", async () => {
@@ -1695,7 +1769,7 @@ describe("WaveformAudioPlayer persistence", () => {
     fireEvent.pointerUp(document);
     expect(point.getAttribute("data-selected")).toBe("true");
     expect(repeat.checked).toBe(false);
-    expect(repeat.disabled).toBe(true);
+    expect(repeat.disabled).toBe(false);
     expect(waveSurferInstance.play).not.toHaveBeenCalledWith(70, undefined);
     expect(screen.getByRole("button", { name: "Pause (,)" })).toBeDefined();
   });

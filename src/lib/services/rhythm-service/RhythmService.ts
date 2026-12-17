@@ -1,3 +1,7 @@
+/** Loads rhythm patterns and coordinates count-in, sample or premium playback,
+ * ABC timing callbacks, transport commands and per-tune-type settings.
+ */
+
 import abcjs, {
   type AnimationOptions,
   type BeatCallback,
@@ -19,7 +23,6 @@ import {
   getAudioContextConstructor,
   getAudioElementConstructor,
   msToSeconds,
-  waitForMilliseconds,
 } from "@/lib/services/rhythm-service/audio-helpers";
 import {
   readStoredRhythmMetronomeMode,
@@ -29,7 +32,6 @@ import {
   clampTempo,
   createCountInBuffers,
   eventHasAccent,
-  getCountInPulseIndices,
   getDefaultSwingPercentage,
   getEventPulseIndex,
   getHumanizationDelaySeconds,
@@ -56,6 +58,7 @@ import {
   readStoredRhythmTempo,
   writeStoredRhythmTempo,
 } from "@/lib/services/rhythm-service/tempo-storage";
+import { playCountIn } from "./count-in";
 
 function clampSwingPercentage(value: number): number {
   if (!Number.isFinite(value)) {
@@ -200,7 +203,6 @@ export function createRhythmService(
 ): RhythmService {
   const resolvedAbcjs: ResolvedAbcjsModule = options.abcjsModule ?? abcjs;
   const fetchImpl = options.fetchImpl ?? fetch;
-  const waitImpl = options.waitImpl ?? waitForMilliseconds;
   const sampleBaseUrl = options.sampleBaseUrl ?? DEFAULT_SAMPLE_BASE_URL;
 
   const [metadata, setMetadata] = createSignal<RhythmPatternMetadata | null>(
@@ -227,6 +229,8 @@ export function createRhythmService(
   let timingCallbacks: TimingCallbacksInstance | null = null;
   let lastKnownPositionMs = 0;
   let pendingStartPlayback: Promise<void> | null = null;
+  let pendingController: AbortController | null = null;
+  let interruptedStart: PlaybackStartOptions | null = null;
   let ownedAudioContext: AudioContext | null = null;
   let sampleBuffers = new Map<number, AudioBuffer>();
   let metronomeBuffer: AudioBuffer | null = null;
@@ -313,7 +317,18 @@ export function createRhythmService(
     }
   };
 
+  // Stop, restart and owner changes must invalidate both the audible clicks
+  // and the suspended start before another command can claim playback.
+  const cancelStart = () => {
+    pendingController?.abort();
+    pendingController = null;
+    pendingStartPlayback = null;
+    resetCountInState();
+  };
+
   const stopPlayback = (resetPosition = true) => {
+    cancelStart();
+    interruptedStart = null;
     if (timingCallbacks) {
       timingCallbacks.stop();
       timingCallbacks = null;
@@ -329,7 +344,6 @@ export function createRhythmService(
       activePlaybackRhythmAbc = null;
     }
     currentEventIndex = 0;
-    resetCountInState();
     setCurrentBeatIndex(0);
     setCurrentPlaybackMarker(null);
     setCurrentPulse(0);
@@ -430,7 +444,8 @@ export function createRhythmService(
     return ownedAudioContext;
   }
 
-  async function ensureSamplesLoaded(): Promise<void> {
+  async function ensureSamplesLoaded(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
     const activeSampleKit = normalizeSampleKit(metadata()?.sampleKit);
     const kitMapping = getSampleKitMapping(activeSampleKit);
 
@@ -443,6 +458,7 @@ export function createRhythmService(
     }
 
     const audioContext = await ensureAudioContext();
+    signal.throwIfAborted();
     const decodedFileCache = new Map<string, Promise<AudioBuffer>>();
     const decodedEntries = await Promise.all(
       Object.entries(kitMapping).map(async ([pitch, entry]) => {
@@ -466,6 +482,8 @@ export function createRhythmService(
       })
     );
 
+    // A newer start may already be playing a different kit while these files decode.
+    signal.throwIfAborted();
     sampleBuffers = new Map(decodedEntries);
     loadedSampleKit = activeSampleKit;
     setIsReady(true);
@@ -570,55 +588,26 @@ export function createRhythmService(
   async function runCountIn(
     audioContext: AudioContext,
     currentMetadata: RhythmPatternMetadata,
-    measureCount: number
-  ): Promise<void> {
-    if (measureCount <= 0) {
-      return;
-    }
-
+    signal: AbortSignal
+  ) {
+    const measures = options.initialCountInMeasures ?? 0;
     const signature = parseRhythmSignatureParts(
       currentMetadata.rhythmSignature
     );
-    if (!signature) {
-      return;
-    }
-
-    const pulseDurationMs =
-      (60_000 / Math.max(1, tempoQpm())) * (4 / signature.denominator);
-    const pulseCount = signature.numerator * measureCount;
-    const accentPulseIndices = getCountInPulseIndices(signature, pulseCount);
-    const countInBuffers = createCountInBuffers((entry) =>
-      createSyntheticClickBuffer(audioContext, entry)
-    );
-    if (!countInBuffers) {
-      return;
-    }
-    const { primaryBuffer, secondaryBuffer } = countInBuffers;
-    const countInStartTime = audioContext.currentTime;
-
+    if (!signature || measures <= 0 || signal.aborted) return;
+    setCountInTotalPulses(signature.numerator * measures);
     setIsCountIn(true);
-    setCountInTotalPulses(pulseCount);
-    setCountInPulse(0);
-
-    for (let pulseIndex = 0; pulseIndex < pulseCount; pulseIndex += 1) {
-      const source = audioContext.createBufferSource();
-      const gainNode = audioContext.createGain();
-      const isAccentPulse = accentPulseIndices.has(
-        pulseIndex % signature.numerator
-      );
-      source.buffer = isAccentPulse ? primaryBuffer : secondaryBuffer;
-      gainNode.gain.value = isAccentPulse ? 1 : 0.75;
-      source.connect(gainNode);
-      gainNode.connect(audioContext.destination);
-      source.start(
-        countInStartTime + msToSeconds(pulseIndex * pulseDurationMs)
-      );
-
-      setCountInPulse(pulseIndex + 1);
-      await waitImpl(pulseDurationMs);
-    }
-
-    resetCountInState();
+    setIsPlaying(true);
+    const { waitImpl } = options;
+    await playCountIn(audioContext, {
+      signal,
+      signature,
+      measures,
+      tempoQpm: tempoQpm(),
+      onPulse: setCountInPulse,
+      wait: waitImpl ? (ms) => waitImpl(ms) : undefined,
+    });
+    if (!signal.aborted) resetCountInState();
   }
 
   function buildTimingCallbacks(
@@ -711,6 +700,7 @@ export function createRhythmService(
   }
 
   async function startPlayback(
+    signal: AbortSignal,
     positionMs?: number,
     useCountIn = false,
     startOptions?: PlaybackStartOptions
@@ -721,6 +711,8 @@ export function createRhythmService(
     }
 
     claimGlobalPlayback();
+    // A fresh start supersedes any section paused during its count-in.
+    interruptedStart = null;
     activePlaybackRhythmAbc = startOptions?.playbackRhythmAbc?.trim() || null;
     playbackStartBeatIndex = Math.max(0, startOptions?.startBeatIndex ?? 0);
     playbackStartMeasure = Math.max(0, startOptions?.startMeasure ?? 0);
@@ -740,23 +732,24 @@ export function createRhythmService(
       : resolvePremiumLoopSelection(currentMetadata);
 
     if (!shouldSuppressRhythmAudio && !premiumLoopSelection) {
-      await ensureSamplesLoaded();
+      await ensureSamplesLoaded(signal);
+      signal.throwIfAborted();
     }
     if (shouldPlayMetronome) {
       await ensureMetronomeBuffersLoaded();
+      signal.throwIfAborted();
     }
 
     const audioContext = await ensureAudioContext();
+    signal.throwIfAborted();
     if (audioContext.state === "suspended") {
       await audioContext.resume();
+      signal.throwIfAborted();
     }
 
     if (useCountIn) {
-      await runCountIn(
-        audioContext,
-        currentMetadata,
-        options.initialCountInMeasures ?? 0
-      );
+      await runCountIn(audioContext, currentMetadata, signal);
+      signal.throwIfAborted();
     }
 
     let usingPremiumLoop = false;
@@ -767,20 +760,15 @@ export function createRhythmService(
           tempoQpm(),
           positionMs
         );
+        signal.throwIfAborted();
         usingPremiumLoop = true;
       } catch {
-        // Premium loop unavailable (e.g. 404, CORS, autoplay rejection) –
-        // clean up and fall through to the WebAudio sample path so rhythm
-        // playback continues.
+        signal.throwIfAborted();
+        // A cached kit may belong to the previous pattern. Validate it on fallback.
         stopPremiumLoopAudio(true);
+        await ensureSamplesLoaded(signal);
+        signal.throwIfAborted();
       }
-    }
-    if (
-      !shouldSuppressRhythmAudio &&
-      !usingPremiumLoop &&
-      sampleBuffers.size === 0
-    ) {
-      await ensureSamplesLoaded();
     }
 
     timingCallbacks?.stop();
@@ -806,15 +794,23 @@ export function createRhythmService(
       return pendingStartPlayback;
     }
 
+    const controller = new AbortController();
+    pendingController = controller;
     const nextStart = startPlayback(
+      controller.signal,
       positionMs,
       useCountIn,
       startOptions
-    ).finally(() => {
-      if (pendingStartPlayback === nextStart) {
-        pendingStartPlayback = null;
-      }
-    });
+    )
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted) throw cause;
+      })
+      .finally(() => {
+        if (pendingStartPlayback === nextStart) {
+          pendingController = null;
+          pendingStartPlayback = null;
+        }
+      });
     pendingStartPlayback = nextStart;
     return nextStart;
   }
@@ -893,7 +889,26 @@ export function createRhythmService(
     stopPlayback(true);
   }
 
+  function currentStartOptions(): PlaybackStartOptions {
+    return {
+      startPositionMs: lastKnownPositionMs,
+      startBeatIndex: playbackStartBeatIndex,
+      startMeasure: playbackStartMeasure,
+      playbackRhythmAbc: activePlaybackRhythmAbc ?? undefined,
+    };
+  }
+
   function pause(): void {
+    if (isCountIn() || (pendingController && !timingCallbacks && isPlaying())) {
+      interruptedStart = currentStartOptions();
+      cancelStart();
+      stopPremiumLoopAudio(true);
+      if (activeRhythmPlayback?.ownerId === serviceInstanceId)
+        activeRhythmPlayback = null;
+      setIsPlaying(false);
+      setIsPaused(true);
+      return;
+    }
     if (!timingCallbacks) {
       stopPremiumLoopAudio(false);
       if (activeRhythmPlayback?.ownerId === serviceInstanceId) {
@@ -915,6 +930,10 @@ export function createRhythmService(
 
   async function resume(): Promise<void> {
     setError(null);
+    if (interruptedStart) {
+      await play(interruptedStart);
+      return;
+    }
     if (!timingCallbacks || !isPaused()) {
       await play();
       return;
@@ -949,6 +968,12 @@ export function createRhythmService(
   }
 
   async function restart(startOptions?: PlaybackStartOptions): Promise<void> {
+    if (isCountIn() || interruptedStart) {
+      const start = startOptions ?? interruptedStart ?? currentStartOptions();
+      stop();
+      await play(start);
+      return;
+    }
     const startPositionMs = Math.max(0, startOptions?.startPositionMs ?? 0);
     lastKnownPositionMs = startPositionMs;
     playbackStartBeatIndex = Math.max(0, startOptions?.startBeatIndex ?? 0);

@@ -1,4 +1,9 @@
-import { setOfflineForTest } from "../helpers/sync-error-guard";
+/**
+ * REFS-001: References CRUD Operations
+ * Priority: Critical
+ *
+ * Tests for creating, reading, editing, and deleting references.
+ */
 // spec: e2e/tests/notes-references-test-plan.md
 
 import { expect } from "@playwright/test";
@@ -8,15 +13,9 @@ import {
   saveMockGoogleStorageSettings,
 } from "../helpers/byos-provider";
 import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
+import { setOfflineForTest } from "../helpers/sync-error-guard";
 import { test } from "../helpers/test-fixture";
 import { TuneTreesPage } from "../page-objects/TuneTreesPage";
-
-/**
- * REFS-001: References CRUD Operations
- * Priority: Critical
- *
- * Tests for creating, reading, editing, and deleting references.
- */
 
 let ttPage: TuneTreesPage;
 
@@ -47,7 +46,7 @@ test.describe("REFS-001: References CRUD Operations", () => {
       ttPage.catalogGrid
     );
     await expect(tuneRow).toBeVisible({ timeout: 30000 });
-    await tuneRow.click();
+    await ttPage.selectGridRow(tuneRow, { timeout: 10_000 });
 
     // On mobile, expand the sidebar (collapsed by default)
     await ttPage.ensureSidebarExpanded();

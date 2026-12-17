@@ -434,6 +434,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     }
     waveSurfer.zoom(percent === 100 ? 0 : (scale * percent) / 100);
   }
+  const [countInEnabled, setCountInEnabled] = createSignal(false);
   const [loopEnabled, setLoopEnabled] = createSignal(
     initialStoredState.settings.loopEnabled
   );
@@ -488,15 +489,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     activeLoop,
     loopEnabled,
     setErrorMessage,
-    () => recordPosition(transport.head())
+    () => recordPosition(transport.head()),
+    countInEnabled
   );
-  const selectedRegionIsLoop = () =>
-    regions().some(
-      (row) =>
-        row.id === selectedRegionId() && getAudioRegionKind(row) === "loop"
-    );
   const currentTime = () => dragPreview() ?? transport.head();
-  const isPlaying = () => transport.mode() === "playing";
+  const isPlaying = transport.running;
   let guides: ReturnType<typeof WaveformGuides.create> | undefined;
   createEffect(() => {
     if (isReady())
@@ -504,7 +501,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   });
 
   createEffect(() => {
-    if (isReady()) guides?.setActiveLoop(activeLoop(), duration());
+    if (isReady())
+      guides?.setActiveLoop(activeLoop(), duration(), loopEnabled());
   });
 
   const mediaOwner = Symbol();
@@ -561,7 +559,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       schedulePersist();
     }
     // setTime clears WaveSurfer's end for a pass already in progress.
-    if (isPlaying() && waveSurfer)
+    if (transport.mode() === "playing" && waveSurfer)
       waveSurfer.setTime(waveSurfer.getCurrentTime());
   };
 
@@ -818,7 +816,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
   function backgroundCheckpoint() {
     if (frozen() || !registration || !isReady()) return;
-    if (isPlaying() && waveSurfer) recordPosition(waveSurfer.getCurrentTime());
+    if (transport.mode() === "playing" && waveSurfer)
+      recordPosition(waveSurfer.getCurrentTime());
     cancelPersistTimer();
     void captureSave()().catch((error) => {
       if (frozen()) return;
@@ -980,6 +979,12 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       typeof row.end === "number" &&
       row.end > row.start
     ) {
+      // Choosing a different passage cues a single pass. Repeat belongs to
+      // the switch on the specific row that was turned on.
+      if (activeLoopId() !== row.id && loopEnabled()) {
+        setLoopEnabled(false);
+        schedulePersist();
+      }
       setActiveLoopId(row.id);
     } else {
       releaseLoop();
@@ -1445,7 +1450,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       regionsPlugin.on("region-update", (region) => {
         // Follow the drag visually. Transport adopts the edited bounds on release.
         if (region.id === activeLoopId()) {
-          guides?.setActiveLoop(region, duration());
+          guides?.setActiveLoop(region, duration(), loopEnabled());
           guides?.setPosition(region.start, duration());
         }
       });
@@ -1561,7 +1566,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       <PlayerToolbar
         player="audio"
         playing={isPlaying()}
-        paused={transport.mode() === "paused"}
+        paused={transport.paused()}
         canPlay={isReady() && transport.canPlay()}
         canRestart={isReady() && transport.canRestart()}
         canStop={isReady() && transport.canStop()}
@@ -1571,8 +1576,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         summary={
           <>
             {formatTime(currentTime())} / {formatTime(duration())} · Start{" "}
-            {formatTime(transport.start())} · Loop{" "}
-            {loopEnabled() ? "on" : "off"}
+            {formatTime(transport.start())} · Count-in{" "}
+            {countInEnabled() ? "on" : "off"}
           </>
         }
         settings={
@@ -1627,20 +1632,12 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           </span>
         </span>
         <PlayerToggle
-          checked={loopEnabled()}
-          disabled={!activeLoopId()}
-          descriptionId={
-            !activeLoopId() && selectedRegionIsLoop()
-              ? "audio-loop-hint"
-              : undefined
-          }
-          onChange={(checked) => {
-            setLoopEnabled(checked);
-            schedulePersist();
-          }}
-          id="audio-player-loop-toggle"
+          checked={countInEnabled()}
+          disabled={!isReady()}
+          onChange={setCountInEnabled}
+          id="audio-player-count-in-toggle"
         >
-          Loop selected region
+          4-beat count-in
         </PlayerToggle>
       </PlayerToolbar>
       <output class="sr-only">{transport.announcement()}</output>
@@ -1648,13 +1645,6 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         <output class="text-sm text-foreground">
           Choose an earlier start to play from there.
         </output>
-      </Show>
-
-      <Show when={!activeLoopId() && selectedRegionIsLoop()}>
-        <span class="text-sm text-muted-foreground" id="audio-loop-hint">
-          Choose the loop name in the waveform or its saved row to activate the
-          passage.
-        </span>
       </Show>
 
       <PlayerDisplay
@@ -1666,7 +1656,14 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                 "@[32rem]:flex-1": audioSourceState() !== "network",
               }}
             >
-              Waveform
+              <Show when={transport.countInPulse()} fallback="Waveform">
+                <span
+                  class="tabular-nums"
+                  data-testid="audio-player-count-in-indicator"
+                >
+                  Count-in {transport.countInPulse()} / 4
+                </span>
+              </Show>
             </span>
             <Show when={audioSourceState() !== "network"}>
               <output class="shrink-0" data-testid="audio-player-source-status">
@@ -1778,10 +1775,11 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           </div>
 
           <p class="text-sm text-muted-foreground">
-            Click a loop name in the waveform or its saved row to activate it.
-            Shift-click or drag across rows to multi-select. Use Clear to drop
-            the current selection. Drag Start to choose a start point. To resize
-            the loop where Start meets its edge, drag the edge below the flag.
+            Choose a passage by name to cue it. Turn on Loop to repeat one
+            passage at a time. Shift-click or drag across rows to multi-select.
+            Use Clear to drop the current selection. Drag Start to choose a
+            start point. To resize the loop where Start meets its edge, drag the
+            edge below the flag.
           </p>
         </div>
 
@@ -1888,11 +1886,28 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                         <Show
                           when={!isRangeAnnotation(kind)}
                           fallback={
-                            <span class="rounded-full bg-slate-100 px-2 py-1 text-center text-[10px] font-semibold uppercase tracking-wide text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                              {activeLoopId() === region.id
-                                ? "Active loop"
-                                : "Loop"}
-                            </span>
+                            <PlayerToggle
+                              inline
+                              id="audio-player-loop-toggle"
+                              ariaLabel={`Loop: ${getRegionDisplayLabel(region)}`}
+                              checked={
+                                activeLoopId() === region.id && loopEnabled()
+                              }
+                              disabled={
+                                !isReady() ||
+                                frozen() ||
+                                !region.end ||
+                                region.end <= region.start
+                              }
+                              onChange={(checked) => {
+                                if (checked && activeLoopId() !== region.id)
+                                  applyRegionListSelection(region.id);
+                                setLoopEnabled(checked);
+                                schedulePersist();
+                              }}
+                            >
+                              Loop
+                            </PlayerToggle>
                           }
                         >
                           <select

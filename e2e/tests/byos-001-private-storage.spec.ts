@@ -40,7 +40,9 @@ test.describe("BYOS-001: private storage regressions", () => {
       "Banish Misfortune",
       { timeout: 10000 }
     );
-    await app.getRows("catalog").first().click();
+    await app.selectGridRow(app.getRows("catalog").first(), {
+      timeout: 10_000,
+    });
     await app.ensureSidebarExpanded();
     await app.ensureTuneInfoExpanded();
     await configureMockDropboxByos(page, testUser.userId);

@@ -244,7 +244,6 @@ export class TuneTreesPage {
   readonly audioPlayerTempoInput: Locator;
   readonly audioPlayerZoomInput: Locator;
   readonly audioPlayerZoomFit: Locator;
-  readonly audioPlayerLoopToggle: Locator;
   readonly audioPlayerWaveform: Locator;
   readonly audioPlayerStop: Locator;
   readonly audioPlayerCurrentTime: Locator;
@@ -616,7 +615,6 @@ export class TuneTreesPage {
     this.audioPlayerTempoInput = page.getByTestId("audio-player-tempo-input");
     this.audioPlayerZoomInput = page.getByTestId("audio-player-zoom-input");
     this.audioPlayerZoomFit = page.getByTestId("audio-player-zoom-reset");
-    this.audioPlayerLoopToggle = page.getByTestId("audio-player-loop-toggle");
     this.audioPlayerWaveform = page.getByTestId("audio-player-waveform");
     this.audioPlayerStop = page.getByTestId("audio-player-stop-button");
     this.audioPlayerCurrentTime = page.getByTestId("audio-player-current-time");
@@ -2418,6 +2416,26 @@ export class TuneTreesPage {
         { timeout, intervals: [100, 250, 500, 1000] }
       )
       .toBe(true);
+  }
+
+  audioPlayerLoopToggle(label: string): Locator {
+    return this.audioPlayerRegionList.getByRole("switch", {
+      name: `Loop: ${label}`,
+      exact: true,
+    });
+  }
+
+  /** Double-click the row itself, leaving title links and inline controls alone. */
+  async doubleClickGridRow(row: Locator) {
+    const timeout = 10_000;
+    await expect(row).toBeVisible({ timeout });
+    const activator = row.locator('[data-testid^="stacked-row-activate-"]');
+    if (await activator.isVisible()) {
+      // The stacked row's padded gutter exposes the button behind the content.
+      await activator.dblclick({ position: { x: 8, y: 8 }, timeout });
+      return;
+    }
+    await row.dblclick({ timeout });
   }
 
   /**
