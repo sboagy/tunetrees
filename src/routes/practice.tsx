@@ -21,6 +21,7 @@ import {
 } from "solid-js";
 import { toast } from "solid-sonner";
 import { AIChatDrawer } from "../components/ai/AIChatDrawer";
+import { SyncRecoveryDialog } from "../components/auth/SyncRecoveryDialog";
 import { TunesGridScheduled } from "../components/grids";
 import { GRID_CONTENT_CONTAINER } from "../components/grids/shared-toolbar-styles";
 import type { ITuneOverview } from "../components/grids/types";
@@ -344,6 +345,8 @@ const PracticePage: Component = () => {
   const { wallClockDate, deviceZone, checkClock } = usePracticeClock();
   const todayWindow = () =>
     windowForDate(dayLabel(wallClockDate(), deviceZone()));
+  const [showSyncHelp, setShowSyncHelp] = createSignal(false);
+  const interrupted = () => practiceStartupSync() === "interrupted";
   const syncFailed = () =>
     waitingForSync() && practiceStartupSync() === "failed";
   function getQueueLoadRetry() {
@@ -352,6 +355,8 @@ const PracticePage: Component = () => {
     return undefined;
   }
   const queueLoadMessage = () => {
+    if (interrupted())
+      return "Practice changes are paused. Close the picker for sync help.";
     if (queueReady.error) return "Could not load your saved queues.";
     if (syncFailed()) return "Could not sync practice queues.";
     if (waitingForSync() && selectedWindow())
@@ -570,8 +575,30 @@ const PracticePage: Component = () => {
         prepareStart={prepareStart}
       />
 
+      <Show when={interrupted()}>
+        <div class="flex flex-wrap items-center gap-x-3 px-4 py-2 text-sm">
+          <output data-testid="practice-sync-interrupted">
+            <strong>Practice sync interrupted.</strong> You can browse saved
+            queues. Practice changes are paused on this device.
+          </output>
+          <Button
+            variant="outline"
+            data-testid="practice-sync-help"
+            onClick={() => setShowSyncHelp(true)}
+          >
+            How to fix this
+          </Button>
+        </div>
+      </Show>
+      <Show when={showSyncHelp()}>
+        <SyncRecoveryDialog
+          initial="help"
+          onClose={() => setShowSyncHelp(false)}
+        />
+      </Show>
       <Show
         when={
+          !interrupted() &&
           waitingForSync() &&
           (selectedWindow() || syncFailed()) &&
           !queueReady.error
@@ -632,7 +659,7 @@ const PracticePage: Component = () => {
               </div>
             </Match>
             <Match when={!selectedWindow() && queueLoadMessage()}>
-              <Show when={!syncFailed()}>
+              <Show when={!syncFailed() && !interrupted()}>
                 <output class="block p-4 text-sm">{queueLoadMessage()}</output>
               </Show>
             </Match>

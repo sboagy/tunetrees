@@ -11,6 +11,8 @@ import type { AuthError, Session, User } from "@supabase/supabase-js";
 import { type Accessor, useContext } from "solid-js";
 import type { SqliteDatabase } from "../db/client-sqlite";
 import type { RegisterAudioSave } from "../media/audio-save-lifetime";
+import type { SyncProblem } from "../sync/practice-sync-status";
+import type { ResetReview } from "../sync/reset-review";
 import { type PracticeStartupSync, TTAuthContext } from "./TTAuthProvider";
 
 export { TTAuthProvider as AuthProvider } from "./TTAuthProvider";
@@ -45,6 +47,7 @@ interface AuthState {
   initialSyncComplete: Accessor<boolean>;
   /** Whether online practice edits are ready for the current database. */
   practiceStartupSync: Accessor<PracticeStartupSync>;
+  syncProblem: Accessor<SyncProblem | undefined>;
 
   /** Anonymous mode - user is using app without account */
   isAnonymous: Accessor<boolean>;
@@ -124,7 +127,7 @@ interface AuthState {
   }) => Promise<void>;
 
   /** Clear the local SQLite mirror while keeping the auth session, then rebuild from sync. */
-  forceCleanLocalReset: () => Promise<void>;
+  forceCleanLocalReset: (review?: ResetReview) => Promise<void>;
 
   /** Catalog sync pending (true if initial sync excluded catalog tables until after onboarding) */
   catalogSyncPending: Accessor<boolean>;

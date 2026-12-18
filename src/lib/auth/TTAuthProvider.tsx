@@ -75,6 +75,16 @@ import {
   type SyncService,
 } from "../sync";
 import { ownsActiveSync } from "../sync/completion-owner";
+import {
+  firstRejectedUploadTitle,
+  nextPracticeSync,
+  nextSyncProblem,
+  type PracticeStartupSync,
+  practiceInterrupted,
+  type SyncCompletion,
+  type SyncProblem,
+} from "../sync/practice-sync-status";
+import { assertResetReview, type ResetReview } from "../sync/reset-review";
 
 // ---------------------------------------------------------------------------
 // Legacy anonymous user storage keys (kept for migration from old local-only approach)
@@ -92,7 +102,7 @@ const ANONYMOUS_SESSION_KEY = "tunetrees:anonymous:session";
 // (also exported from AuthContext.tsx for consumer convenience)
 // ---------------------------------------------------------------------------
 
-export type PracticeStartupSync = "pending" | "ready" | "failed";
+export type { PracticeStartupSync } from "../sync/practice-sync-status";
 
 export interface AuthState {
   /** Current authenticated user (reactive) */
@@ -116,6 +126,7 @@ export interface AuthState {
   initialSyncComplete: Accessor<boolean>;
   /** Whether online practice edits are ready for the current database. */
   practiceStartupSync: Accessor<PracticeStartupSync>;
+  syncProblem: Accessor<SyncProblem | undefined>;
   /** Anonymous mode - user is using app without account */
   isAnonymous: Accessor<boolean>;
   /** Increment remote sync down completion version to trigger UI refresh */
@@ -179,7 +190,7 @@ export interface AuthState {
     tables?: string[];
   }) => Promise<void>;
   /** Clear the local SQLite mirror while keeping the auth session, then rebuild from sync. */
-  forceCleanLocalReset: () => Promise<void>;
+  forceCleanLocalReset: (review?: ResetReview) => Promise<void>;
   /** Catalog sync pending (true if initial sync excluded catalog tables until after onboarding) */
   catalogSyncPending: Accessor<boolean>;
   /** Trigger catalog sync after onboarding completion (pulls catalog tables with genre filter) */
@@ -356,51 +367,6 @@ function isUserAnonymous(user: User | null): boolean {
   return hasNoEmail && (hasNoIdentities || hasOnlyAnonymousIdentity);
 }
 
-function formatSyncErrorToast(message: string): {
-  title: string;
-  description: string;
-} {
-  const attemptMatch = /Sync upload failed \(attempt (\d+)\)/i.exec(message);
-
-  let title = "Sync error";
-  if (attemptMatch?.[1]) {
-    title = `Sync upload failed (attempt ${attemptMatch[1]})`;
-  } else if (/Background sync error/i.test(message)) {
-    title = "Background sync error";
-  }
-
-  if (
-    /constraint=tune_set_kind_check/i.test(message) ||
-    /CHECK constraint failed: set_kind/i.test(message)
-  ) {
-    return {
-      title,
-      description:
-        "Your setlist is saved locally, but the sync server still has the older tune_set kind constraint. Apply the latest Supabase migration or reset the local Supabase DB, then retry sync.",
-    };
-  }
-
-  if (/Sync failed: 500/i.test(message)) {
-    return {
-      title,
-      description:
-        "Your changes are still saved locally, but the sync server rejected this upload. Check the console or worker logs for the detailed backend error.",
-    };
-  }
-
-  if (/Background sync error/i.test(message)) {
-    return {
-      title,
-      description: "Your local changes may not be uploaded yet.",
-    };
-  }
-
-  return {
-    title,
-    description: message,
-  };
-}
-
 function getDisplayNameFromAuthUser(authUser: User): string | null {
   const metadataName = authUser.user_metadata?.name;
   if (typeof metadataName === "string" && metadataName.trim().length > 0) {
@@ -490,6 +456,7 @@ const TTInner: ParentComponent = (props) => {
   const [syncResultVersion, setSyncResultVersion] = createSignal(0);
   const [practiceStartupSync, setPracticeStartupSync] =
     createSignal<PracticeStartupSync>("pending");
+  const [syncProblem, setSyncProblem] = createSignal<SyncProblem>();
   const [initialSyncComplete, setInitialSyncComplete] = createSignal(false);
   const [catalogSyncPending, setCatalogSyncPending] = createSignal(false);
   const [anonymousCatalogSyncRequested, setAnonymousCatalogSyncRequested] =
@@ -554,11 +521,14 @@ const TTInner: ParentComponent = (props) => {
     audioLifetime = createAudioSaveLifetime(db, owner);
     publishedOwner = owner;
     publishedForInjection = injected;
-    setPracticeStartupSync(
+    setSyncProblem(undefined);
+    const interrupted =
+      !injected && !rhizome.isAnonymous() && practiceInterrupted(owner);
+    const initial =
       injected || import.meta.env.VITE_DISABLE_SYNC === "true"
         ? "ready"
-        : "pending"
-    );
+        : "pending";
+    setPracticeStartupSync(interrupted ? "interrupted" : initial);
     setLocalDb(db);
     setHandoff(false);
   }
@@ -1266,31 +1236,14 @@ const TTInner: ParentComponent = (props) => {
       config: unknown
     ) => { service: SyncService; stop: () => void };
 
-    type SyncCompletion = {
-      success?: boolean;
-      errors?: unknown[];
-      timestamp?: string;
-      affectedTables?: string[];
-      scoped?: boolean;
-      rowSync?: {
-        held: string[];
-        legacyComplete?: boolean;
-        incompleteBaseline?: boolean;
-      };
-    };
     function updatePracticeStartup(result: SyncCompletion) {
-      // The refresh counter includes scoped pulls and failures, and spans logins.
-      // Only the first complete pull for this database unlocks online edits.
-      if (!result.scoped && practiceStartupSync() !== "ready") {
-        const complete =
-          result.success &&
-          !result.errors?.length &&
-          (isAnonymousUser ||
-            (result.rowSync?.legacyComplete !== false &&
-              !result.rowSync?.incompleteBaseline &&
-              !result.rowSync?.held.length));
-        setPracticeStartupSync(complete ? "ready" : "failed");
+      const previous = practiceStartupSync();
+      const next = nextPracticeSync(previous, result, isAnonymousUser);
+      if ((previous === "interrupted") !== (next === "interrupted")) {
+        practiceInterrupted(authUserId, next === "interrupted");
       }
+      setPracticeStartupSync(next);
+      setSyncProblem((problem) => nextSyncProblem(problem, result));
     }
 
     const recordSyncStatus = (result: SyncCompletion) => {
@@ -1328,15 +1281,19 @@ const TTInner: ParentComponent = (props) => {
       realtimeEnabled:
         !isAnonymousUser && import.meta.env.VITE_REALTIME_ENABLED === "true",
       syncIntervalMs: isAnonymousUser ? 30000 : 5000,
-      notifyError: (message: string, _options?: { duration?: number }) => {
+      // The periodic "upload" notification can describe a failed read after
+      // confirmed writes. Use the completion below for persistent feedback.
+      notifyError: (message: string) => {
         if (!isCurrentSync()) return;
-        const toastContent = formatSyncErrorToast(message);
-        toast.error(toastContent.title, {
-          description: toastContent.description,
-          duration: Infinity,
-          closeButton: true,
-          id: "sync-error",
-        });
+        const title = firstRejectedUploadTitle(message);
+        if (title) {
+          toast.error(title, {
+            id: "sync-upload-rejected",
+            description:
+              "The server rejected an upload. Keep your local changes and check Database Status.",
+          });
+        }
+        setSyncProblem((problem) => problem ?? "delayed");
       },
       pullOnly: isAnonymousUser,
       parentRecovery: {
@@ -1367,6 +1324,7 @@ const TTInner: ParentComponent = (props) => {
         // Publish transport completion before any asynchronous reconciliation. UI refresh
         // callbacks can finish out of order and must not impersonate a newer sync result.
         recordSyncStatus(result);
+        updatePracticeStartup(result);
         setSyncResultVersion((previous) => previous + 1);
         const completedPullMode = completionPullMode;
         const completedPullGeneration = completionPullGeneration;
@@ -1457,7 +1415,6 @@ const TTInner: ParentComponent = (props) => {
         }
 
         setRemoteSyncDownCompletionVersion((prev) => prev + 1);
-        updatePracticeStartup(result);
         markSyncBaselineEvent("sync-version:incremented", {
           version: remoteSyncDownCompletionVersion(),
           userId: authUserId,
@@ -2279,13 +2236,73 @@ const TTInner: ParentComponent = (props) => {
     }
   };
 
+  async function replaceLocalDatabase(
+    currentUser: User,
+    ownsReset: () => boolean
+  ) {
+    if (autoPersistCleanup) {
+      autoPersistCleanup();
+      autoPersistCleanup = null;
+    }
+
+    setLocalDb(null);
+    setUserIdInt(null);
+    setInitialSyncComplete(false);
+    setLastSyncTimestamp(null);
+    setLastSyncMode(null);
+    setLastSyncSuccess(null);
+    setLastSyncErrorCount(0);
+    setLastSyncErrorSummary(null);
+
+    // A blocked switch may leave the runtime pointing at the previous account.
+    // Delete only the explicitly confirmed account, then reload the runtime.
+    const needsReload = !!upgradeBlocked();
+    resetClearing = needsReload
+      ? discardBlockedDatabase(currentUser.id)
+      : clearSqliteDb();
+    try {
+      await resetClearing;
+    } finally {
+      resetClearing = null;
+    }
+    if (!ownsReset()) {
+      throw new Error("The session changed while resetting local data.");
+    }
+    if (needsReload) {
+      globalThis.location.reload();
+      return;
+    }
+
+    if (isUserAnonymous(currentUser)) {
+      await initializeAnonymousDatabase(currentUser.id);
+    } else {
+      await initializeLocalDatabase(currentUser);
+    }
+
+    if (navigator.onLine && syncServiceInstance) {
+      await forceSyncDown({ full: true });
+    }
+  }
+
+  function verifyRestoredSync(review: ResetReview) {
+    if (
+      rhizome.user()?.id !== review.owner ||
+      !exposedDb() ||
+      practiceStartupSync() !== "ready" ||
+      syncProblem()
+    ) {
+      throw new Error("The replacement database has not completed sync.");
+    }
+  }
+
   let resetOperation: Promise<void> | null = null;
-  const runCleanLocalReset = async () => {
+  const runCleanLocalReset = async (review?: ResetReview) => {
     const currentUser = rhizome.user();
     if (!currentUser) {
       throw new Error("Cannot reset local database without an active session");
     }
 
+    if (review) assertResetReview(review, currentUser.id, exposedDb());
     try {
       catalogSelectionReconciledKey = null;
       reconcileRunCount = 0;
@@ -2302,6 +2319,8 @@ const TTInner: ParentComponent = (props) => {
       setHandoff(true);
       try {
         await drains;
+        // An in-flight save may have changed the outbox during teardown.
+        if (review) assertResetReview(review, currentUser.id, localDb());
       } catch (error) {
         // SQLite has not been cleared. Keep failed saves/services for retry.
         if (
@@ -2327,54 +2346,16 @@ const TTInner: ParentComponent = (props) => {
           "Local reset did not run because the active session changed"
         );
       }
-      if (autoPersistCleanup) {
-        autoPersistCleanup();
-        autoPersistCleanup = null;
-      }
-
-      setLocalDb(null);
-      setUserIdInt(null);
-      setInitialSyncComplete(false);
-      setLastSyncTimestamp(null);
-      setLastSyncMode(null);
-      setLastSyncSuccess(null);
-      setLastSyncErrorCount(0);
-      setLastSyncErrorSummary(null);
-
-      // A blocked switch may leave the runtime pointing at the previous account.
-      // Delete only the explicitly confirmed account, then reload the runtime.
-      const needsReload = !!upgradeBlocked();
-      resetClearing = needsReload
-        ? discardBlockedDatabase(currentUser.id)
-        : clearSqliteDb();
-      try {
-        await resetClearing;
-      } finally {
-        resetClearing = null;
-      }
-      if (!ownsReset()) return;
-      if (needsReload) {
-        globalThis.location.reload();
-        return;
-      }
-
-      if (isUserAnonymous(currentUser)) {
-        await initializeAnonymousDatabase(currentUser.id);
-      } else {
-        await initializeLocalDatabase(currentUser);
-      }
-
-      if (navigator.onLine && syncServiceInstance) {
-        await forceSyncDown({ full: true });
-      }
+      await replaceLocalDatabase(currentUser, ownsReset);
+      if (review) verifyRestoredSync(review);
     } catch (error) {
       console.error("❌ [ForceCleanLocalReset] Local reset failed:", error);
       throw error;
     }
   };
 
-  const forceCleanLocalReset = () => {
-    resetOperation ??= runCleanLocalReset().finally(() => {
+  const forceCleanLocalReset = (review?: ResetReview) => {
+    resetOperation ??= runCleanLocalReset(review).finally(() => {
       resetOperation = null;
     });
     return resetOperation;
@@ -2449,6 +2430,7 @@ const TTInner: ParentComponent = (props) => {
     remoteSyncDownCompletionVersion,
     initialSyncComplete,
     practiceStartupSync,
+    syncProblem,
     catalogSyncPending,
     lastSyncTimestamp,
     lastSyncMode,

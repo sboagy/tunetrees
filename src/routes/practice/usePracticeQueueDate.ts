@@ -157,7 +157,8 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       : null;
   });
   const waitingForSync = () =>
-    online() && props.practiceStartupSync() !== "ready";
+    props.practiceStartupSync() === "interrupted" ||
+    (online() && props.practiceStartupSync() !== "ready");
   const [queueReady, { refetch }] = createResource(snapshotSource, async () => {
     refreshQueueWindowState();
     return true as const;
