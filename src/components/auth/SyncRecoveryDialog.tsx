@@ -1,12 +1,7 @@
 /** Practice guidance and the shared, explicit local reset confirmation (A3/A4, E4a, B1a). */
 import { createSignal, onCleanup, Show } from "solid-js";
-import { toast } from "solid-sonner";
 import { useAuth } from "@/lib/auth/AuthContext";
-import {
-  type ResetReview,
-  ResetReviewChangedError,
-  reviewLocalReset,
-} from "@/lib/sync/reset-review";
+import { type ResetReview, reviewLocalReset } from "@/lib/sync/reset-review";
 import {
   AlertDialog,
   AlertDialogCloseButton,
@@ -35,8 +30,7 @@ export function SyncRecoveryDialog(props: {
     globalThis.removeEventListener("offline", update);
   });
 
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal("");
+  let submitted = false;
   const [acknowledged, setAcknowledged] = createSignal(false);
   const [review, setReview] = createSignal<ResetReview>();
   const current = () =>
@@ -61,34 +55,27 @@ export function SyncRecoveryDialog(props: {
   if (props.initial === "reset") beginReview();
 
   function close() {
-    if (!busy()) props.onClose();
+    if (!submitted) props.onClose();
   }
 
   async function reset() {
     const reviewed = review();
     if (
       !reviewed ||
-      busy() ||
+      submitted ||
       !online() ||
       !navigator.onLine ||
       current() !== reviewed.db ||
       (needsAcknowledgement() && !acknowledged())
     )
       return;
-    setBusy(true);
+    submitted = true;
+    props.onClose();
+    // The provider keeps progress and any failure visible after this unmounts.
     try {
       await forceCleanLocalReset(reviewed);
-      toast.success("Local database restored");
-      props.onClose();
     } catch (cause) {
       console.error("Local reset could not finish", cause);
-      setError(
-        cause instanceof ResetReviewChangedError
-          ? cause.message
-          : "Couldn’t finish the reset. Close this message and check Database Status before trying again."
-      );
-    } finally {
-      setBusy(false);
     }
   }
 
@@ -120,7 +107,7 @@ export function SyncRecoveryDialog(props: {
               ? "Reset this device’s local database?"
               : "Restore practice sync"}
           </AlertDialogTitle>
-          <AlertDialogCloseButton disabled={busy()} />
+          <AlertDialogCloseButton />
           <AlertDialogDescription>
             {review()
               ? `TuneTrees will erase the local database for ${account} on this device and download a fresh copy. This reset leaves the server and your other devices unchanged.`
@@ -165,7 +152,6 @@ export function SyncRecoveryDialog(props: {
                 <input
                   type="checkbox"
                   checked={acknowledged()}
-                  disabled={busy()}
                   onChange={(e) => setAcknowledged(e.currentTarget.checked)}
                 />
                 <span>I understand that I may lose these changes.</span>
@@ -179,22 +165,11 @@ export function SyncRecoveryDialog(props: {
           <Show when={!online()}>
             <p>Connect to the internet to reset this device.</p>
           </Show>
-          <Show
-            when={
-              !busy() &&
-              (!current() || (review() && review()?.db !== current()))
-            }
-          >
+          <Show when={!current() || (review() && review()?.db !== current())}>
             <p>
               The account or database is unavailable or has changed. Close this
               message and check the account.
             </p>
-          </Show>
-          <Show when={error()}>
-            <p role="alert">{error()}</p>
-          </Show>
-          <Show when={busy()}>
-            <output>Resetting and downloading your data…</output>
           </Show>
         </div>
         <AlertDialogFooter class="gap-2">
@@ -202,7 +177,6 @@ export function SyncRecoveryDialog(props: {
             ref={cancel}
             data-testid="sync-recovery-dismiss"
             variant="outline"
-            disabled={busy()}
             onClick={close}
           >
             {review() ? "Cancel" : "Close"}
@@ -224,8 +198,6 @@ export function SyncRecoveryDialog(props: {
               data-testid="confirm-local-reset"
               disabled={
                 !online() ||
-                busy() ||
-                !!error() ||
                 current() !== review()?.db ||
                 (needsAcknowledgement() && !acknowledged())
               }

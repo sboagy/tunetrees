@@ -37,6 +37,11 @@ import {
 } from "solid-js";
 import { toast } from "solid-sonner";
 import { DatabaseUpgradeBlocked } from "@/components/auth/DatabaseUpgradeBlocked";
+import {
+  createLocalResetStatus,
+  LocalResetStatus,
+  type ReportResetProgress,
+} from "@/components/auth/LocalResetStatus";
 import { catalogTables, protectedOutboxTables } from "@/lib/sync/catalog-scope";
 import {
   clearDb as clearSqliteDb,
@@ -2236,9 +2241,11 @@ const TTInner: ParentComponent = (props) => {
     }
   };
 
+  const resetStatus = createLocalResetStatus(() => rhizome.user()?.id);
   async function replaceLocalDatabase(
     currentUser: User,
-    ownsReset: () => boolean
+    ownsReset: () => boolean,
+    report?: ReportResetProgress
   ) {
     if (autoPersistCleanup) {
       autoPersistCleanup();
@@ -2257,6 +2264,7 @@ const TTInner: ParentComponent = (props) => {
     // A blocked switch may leave the runtime pointing at the previous account.
     // Delete only the explicitly confirmed account, then reload the runtime.
     const needsReload = !!upgradeBlocked();
+    report?.("resetting");
     resetClearing = needsReload
       ? discardBlockedDatabase(currentUser.id)
       : clearSqliteDb();
@@ -2273,6 +2281,7 @@ const TTInner: ParentComponent = (props) => {
       return;
     }
 
+    report?.("downloading");
     if (isUserAnonymous(currentUser)) {
       await initializeAnonymousDatabase(currentUser.id);
     } else {
@@ -2296,7 +2305,10 @@ const TTInner: ParentComponent = (props) => {
   }
 
   let resetOperation: Promise<void> | null = null;
-  const runCleanLocalReset = async (review?: ResetReview) => {
+  const runCleanLocalReset = async (
+    review?: ResetReview,
+    report?: ReportResetProgress
+  ) => {
     const currentUser = rhizome.user();
     if (!currentUser) {
       throw new Error("Cannot reset local database without an active session");
@@ -2346,7 +2358,7 @@ const TTInner: ParentComponent = (props) => {
           "Local reset did not run because the active session changed"
         );
       }
-      await replaceLocalDatabase(currentUser, ownsReset);
+      await replaceLocalDatabase(currentUser, ownsReset, report);
       if (review) verifyRestoredSync(review);
     } catch (error) {
       console.error("❌ [ForceCleanLocalReset] Local reset failed:", error);
@@ -2355,7 +2367,13 @@ const TTInner: ParentComponent = (props) => {
   };
 
   const forceCleanLocalReset = (review?: ResetReview) => {
-    resetOperation ??= runCleanLocalReset(review).finally(() => {
+    resetOperation ??= (
+      review
+        ? resetStatus.track(review.owner, (report) =>
+            runCleanLocalReset(review, report)
+          )
+        : runCleanLocalReset()
+    ).finally(() => {
       resetOperation = null;
     });
     return resetOperation;
@@ -2490,7 +2508,9 @@ const TTInner: ParentComponent = (props) => {
 
   return (
     <TTAuthContext.Provider value={authState}>
+      <LocalResetStatus status={resetStatus} />
       <div
+        inert={!!resetStatus.phase()}
         data-auth-initialized={!rhizome.loading()}
         data-sync-version={remoteSyncDownCompletionVersion()}
         data-sync-result-version={syncResultVersion()}

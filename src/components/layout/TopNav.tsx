@@ -1193,6 +1193,7 @@ export const TopNav: Component = () => {
                 aria-label="Database and sync status"
                 aria-describedby="database-sync-description"
                 aria-expanded={showDbMenu()}
+                id="database-status-button"
                 data-testid="database-status-button"
               >
                 {/* Database Icon */}
