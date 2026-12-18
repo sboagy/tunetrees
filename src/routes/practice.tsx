@@ -646,6 +646,7 @@ const PracticePage: Component = () => {
             </Match>
             <Match when={flashcardMode()}>
               <FlashcardView
+                fullQueue={practiceRows}
                 tunes={filteredPracticeList}
                 fieldVisibility={flashcardFieldVisibility()}
                 evaluations={evaluations()}

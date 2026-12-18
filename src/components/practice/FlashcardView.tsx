@@ -37,6 +37,8 @@ export interface FlashcardViewProps {
   onPracticeAgain?: (tuneId: string) => void;
   onRetryEvaluation?: (tuneId: string) => void;
   tunes: Accessor<ITuneOverview[]>;
+  /** Queue order before Show Submitted and tune-set filtering. */
+  fullQueue?: Accessor<ITuneOverview[]>;
   onRecallEvalChange?: (tuneId: string, value: string) => void;
   fieldVisibility?: FlashcardFieldVisibilityByFace;
   // Shared evaluation state (same as TunesGridScheduled)
@@ -56,14 +58,24 @@ export const FlashcardView: Component<FlashcardViewProps> = (props) => {
 
   // Navigate by the same tune ID as the grid and sidebar. A list refresh can
   // reorder the cards, but must never write an old index back over a new choice.
-  const currentIndex = createMemo((previous: number) => {
+  const currentIndex = createMemo(() => {
     const list = tunes();
     const selectedId = currentTuneId();
-    if (!list.length) return 0;
+    if (!list.length || !selectedId) return 0;
     const index = list.findIndex((tune) => tune.id === selectedId);
-    // If Submit removed the selected card, stay in its slot or at the new end.
-    return index < 0 ? Math.min(previous, list.length - 1) : index;
-  }, 0);
+    if (index >= 0) return index;
+
+    // Earlier cards can disappear in the same update. Find the next visible
+    // tune in queue order, falling back to the last card without wrapping.
+    const queue = props.fullQueue?.() ?? list;
+    const position = queue.findIndex((tune) => tune.id === selectedId);
+    if (position < 0) return 0;
+    const successors = new Set(
+      queue.slice(position + 1).map((tune) => tune.id)
+    );
+    const next = list.findIndex((tune) => successors.has(tune.id));
+    return next < 0 ? list.length - 1 : next;
+  });
   const currentTune = () => tunes()[currentIndex()];
 
   createEffect(() => {

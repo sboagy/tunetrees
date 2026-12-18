@@ -385,52 +385,47 @@ test.describe
       });
 
       const app = new TuneTreesPage(page);
-      await page.waitForTimeout(500);
-      // Submit one tune first
-      const gridEvalTrigger = app.practiceGrid
-        .getByTestId(/^recall-eval-[0-9a-f-]+$/i)
-        .first();
-      await expect(gridEvalTrigger).toBeVisible({ timeout: 10000 });
-      await gridEvalTrigger.click();
-
-      // Wait for the evaluation options dropdown to appear before clicking
-      const goodOption = page.getByTestId("recall-eval-option-good");
-      await expect(goodOption).toBeVisible({ timeout: 10000 });
-      await goodOption.click();
-      await page.waitForTimeout(300);
+      const ready = { timeout: 15000 };
+      const rating = /^recall-eval-[0-9a-f-]+$/i;
+      await app.setShowSubmitted(false, 0);
+      const gridRatings = app.practiceGrid.getByTestId(rating);
+      await expect(gridRatings).toHaveCount(2, ready);
+      await gridRatings.first().click();
+      await page.getByTestId("recall-eval-option-good").click();
+      await page.waitForLoadState("networkidle", ready);
+      await expect(app.submitEvaluationsButton).toBeEnabled(ready);
       await app.submitEvaluationsButton.click();
-      await page.waitForTimeout(1500);
+      await page.waitForLoadState("networkidle", ready);
+      await expect(gridRatings).toHaveCount(1, ready);
 
-      // Open flashcard
-      await app.enableFlashcardMode();
-
+      await app.enableFlashcardMode(0);
       const counter = app.flashcardHeaderCounter;
+      const liveRating = app.flashcardView.getByTestId(rating);
+      await expect(counter).toHaveText("1 of 1", ready);
+      await expect(liveRating).toBeVisible(ready);
+      const title = await app.getFlashcardTitle();
 
-      // Rapid toggle Show Submitted
-      for (let i = 0; i < 5; i++) {
-        await app.toggleShowSubmitted(100);
+      // Showing or hiding another tune must keep this card editable.
+      for (const count of ["2 of 2", "1 of 1", "2 of 2", "1 of 1", "2 of 2"]) {
+        await app.toggleShowSubmitted(0);
+        await expect(counter).toHaveText(count, ready);
+        await expect(app.flashcardTitle).toHaveText(title, ready);
+        await expect(liveRating).toBeEnabled(ready);
       }
-      await page.waitForTimeout(300);
 
-      // Verify flashcard still functional
-      await expect(counter).toBeVisible();
-      const counterText = await counter.textContent();
-      expect(counterText).toMatch(/\d+ of \d+/);
+      await app.flashcardPrevButton.click();
+      await expect(counter).toHaveText("1 of 2", ready);
+      await expect(
+        app.flashcardView.getByTestId(/^practice-again-/)
+      ).toBeVisible(ready);
+      await expect(liveRating).toHaveCount(0, ready);
 
-      // Verify the current card has been submitted (no live evaluation input)
-      const liveEvalInput = page
-        .getByTestId(/^recall-eval-[0-9a-f-]+$/i)
-        .first();
-      await expect(liveEvalInput).not.toBeVisible();
-
-      // go back to unsubmitted card
-      await app.toggleShowSubmitted(100);
-
-      // Verify can still select evaluation, IF we're showing an unsubmitted card
-      await app.selectFlashcardEvaluation("good");
-      await page.waitForTimeout(300);
-      const evalButton2 = page.getByTestId(/^recall-eval-[0-9a-f-]+$/i).first();
-      await expect(evalButton2).toContainText(/Good/i);
+      await app.toggleShowSubmitted(0);
+      await expect(counter).toHaveText("1 of 1", ready);
+      await expect(app.flashcardTitle).toHaveText(title, ready);
+      await app.selectFlashcardEvaluation("good", 0);
+      await page.waitForLoadState("networkidle", ready);
+      await expect(liveRating).toContainText(/Good/i, ready);
     });
 
     test("09. Empty repertoire shows appropriate message", async ({
