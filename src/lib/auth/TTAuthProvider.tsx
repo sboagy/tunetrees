@@ -92,6 +92,8 @@ const ANONYMOUS_SESSION_KEY = "tunetrees:anonymous:session";
 // (also exported from AuthContext.tsx for consumer convenience)
 // ---------------------------------------------------------------------------
 
+export type PracticeStartupSync = "pending" | "ready" | "failed";
+
 export interface AuthState {
   /** Current authenticated user (reactive) */
   user: Accessor<User | null>;
@@ -110,8 +112,10 @@ export interface AuthState {
   ) => Promise<void>;
   /** Remote sync down completion version - increments when syncDown completes (triggers UI updates) */
   remoteSyncDownCompletionVersion: Accessor<number>;
-  /** Initial sync completed (true after first successful sync down) */
+  /** Local profile available at startup, or the first sync callback has run. */
   initialSyncComplete: Accessor<boolean>;
+  /** Whether online practice edits are ready for the current database. */
+  practiceStartupSync: Accessor<PracticeStartupSync>;
   /** Anonymous mode - user is using app without account */
   isAnonymous: Accessor<boolean>;
   /** Increment remote sync down completion version to trigger UI refresh */
@@ -484,6 +488,8 @@ const TTInner: ParentComponent = (props) => {
   const [remoteSyncDownCompletionVersion, setRemoteSyncDownCompletionVersion] =
     createSignal(0);
   const [syncResultVersion, setSyncResultVersion] = createSignal(0);
+  const [practiceStartupSync, setPracticeStartupSync] =
+    createSignal<PracticeStartupSync>("pending");
   const [initialSyncComplete, setInitialSyncComplete] = createSignal(false);
   const [catalogSyncPending, setCatalogSyncPending] = createSignal(false);
   const [anonymousCatalogSyncRequested, setAnonymousCatalogSyncRequested] =
@@ -548,6 +554,11 @@ const TTInner: ParentComponent = (props) => {
     audioLifetime = createAudioSaveLifetime(db, owner);
     publishedOwner = owner;
     publishedForInjection = injected;
+    setPracticeStartupSync(
+      injected || import.meta.env.VITE_DISABLE_SYNC === "true"
+        ? "ready"
+        : "pending"
+    );
     setLocalDb(db);
     setHandoff(false);
   }
@@ -1255,11 +1266,34 @@ const TTInner: ParentComponent = (props) => {
       config: unknown
     ) => { service: SyncService; stop: () => void };
 
-    const recordSyncStatus = (result: {
+    type SyncCompletion = {
       success?: boolean;
       errors?: unknown[];
       timestamp?: string;
-    }) => {
+      affectedTables?: string[];
+      scoped?: boolean;
+      rowSync?: {
+        held: string[];
+        legacyComplete?: boolean;
+        incompleteBaseline?: boolean;
+      };
+    };
+    function updatePracticeStartup(result: SyncCompletion) {
+      // The refresh counter includes scoped pulls and failures, and spans logins.
+      // Only the first complete pull for this database unlocks online edits.
+      if (!result.scoped && practiceStartupSync() !== "ready") {
+        const complete =
+          result.success &&
+          !result.errors?.length &&
+          (isAnonymousUser ||
+            (result.rowSync?.legacyComplete !== false &&
+              !result.rowSync?.incompleteBaseline &&
+              !result.rowSync?.held.length));
+        setPracticeStartupSync(complete ? "ready" : "failed");
+      }
+    }
+
+    const recordSyncStatus = (result: SyncCompletion) => {
       setLastSyncSuccess(result?.success ?? null);
       const errorCount = result?.errors?.length ?? 0;
       setLastSyncErrorCount(errorCount);
@@ -1320,18 +1354,7 @@ const TTInner: ParentComponent = (props) => {
         assertRequestOwner();
         return overrides;
       },
-      onSyncComplete: async (result: {
-        success?: boolean;
-        errors?: unknown[];
-        timestamp?: string;
-        affectedTables?: string[];
-        scoped?: boolean;
-        rowSync?: {
-          held: string[];
-          legacyComplete?: boolean;
-          incompleteBaseline?: boolean;
-        };
-      }) => {
+      onSyncComplete: async (result: SyncCompletion) => {
         // Teardown does not cancel in-flight oosync requests. Ignore their
         // callbacks once the user, DB, service, or lifetime has changed.
         if (!isCurrentSync()) return;
@@ -1434,6 +1457,7 @@ const TTInner: ParentComponent = (props) => {
         }
 
         setRemoteSyncDownCompletionVersion((prev) => prev + 1);
+        updatePracticeStartup(result);
         markSyncBaselineEvent("sync-version:incremented", {
           version: remoteSyncDownCompletionVersion(),
           userId: authUserId,
@@ -2173,29 +2197,37 @@ const TTInner: ParentComponent = (props) => {
       console.warn("⚠️ [ForceSyncDown] Sync service not available");
       return;
     }
+    // Capture this before syncDown can publish a successful completion.
+    const retryDb =
+      !opts?.tables && practiceStartupSync() === "failed" ? exposedDb() : null;
     try {
       const scope = opts?.tables ? { tables: opts.tables } : undefined;
       const download = () =>
         opts?.full ? service.forceFullSyncDown(scope) : service.syncDown();
-      let result: Awaited<ReturnType<SyncService["syncDown"]>>;
-      try {
-        result = await download();
-      } catch (error) {
-        if (
-          error instanceof SyncInProgressError ||
-          (error instanceof Error && error.name === "SyncInProgressError")
-        ) {
-          await waitForSyncIdle();
-          if (!isCurrent() || syncServiceInstance !== service) return;
-          result = await download();
-        } else {
+      const ownsService = () => isCurrent() && syncServiceInstance === service;
+      const downloadWhenIdle = async () => {
+        try {
+          return await download();
+        } catch (error) {
+          if (
+            error instanceof SyncInProgressError ||
+            (error instanceof Error && error.name === "SyncInProgressError")
+          ) {
+            await waitForSyncIdle();
+            if (ownsService()) return download();
+            return undefined;
+          }
           throw error;
         }
-      }
-      if (!isCurrent() || syncServiceInstance !== service) return;
+      };
+      const result = await downloadWhenIdle();
+      if (!result || !ownsService()) return;
       if (!result.success) {
         throw new Error(result.errors.join("; ") || "Sync download failed");
       }
+      // Exhausted startup attempts leave no periodic timers. The service
+      // ignores startAutoSync if its startup loop or timers are still active.
+      if (retryDb && exposedDb() === retryDb) service.startAutoSync();
       setRemoteSyncDownCompletionVersion((prev) => prev + 1);
       const ts = service.getLastSyncDownTimestamp();
       if (ts) setLastSyncTimestamp(ts);
@@ -2416,6 +2448,7 @@ const TTInner: ParentComponent = (props) => {
     },
     remoteSyncDownCompletionVersion,
     initialSyncComplete,
+    practiceStartupSync,
     catalogSyncPending,
     lastSyncTimestamp,
     lastSyncMode,

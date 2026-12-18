@@ -131,10 +131,7 @@ export function usePracticeEvaluations(
     };
     return { isCurrent, finish };
   };
-  const [evaluations, setEvaluations] = createSignal<Record<string, string>>(
-    {}
-  );
-  const [didHydrateEvaluations, setDidHydrateEvaluations] = createSignal(false);
+  const [overrides, setOverrides] = createSignal<Record<string, string>>({});
 
   // A failed request falls back to what is actually staged. A snapshot of the
   // UI taken when the request began is not safe to restore: it may hold
@@ -169,7 +166,7 @@ export function usePracticeEvaluations(
     } catch {
       // Leave staged unknown; the override is dropped below.
     }
-    setEvaluations((prev) => {
+    setOverrides((prev) => {
       const next = { ...prev };
       // Without a readable row, defer to the practice list's staged data.
       if (staged === undefined) delete next[tuneId];
@@ -187,15 +184,13 @@ export function usePracticeEvaluations(
     setRepeating(new Set<string>());
     setErrors({});
     attempted.clear();
-    setDidHydrateEvaluations(false);
-    setEvaluations({});
+    setOverrides({});
   });
 
-  createEffect(() => {
-    if (didHydrateEvaluations()) return;
-
-    const list = props.filteredPracticeList();
-    if (!list || list.length === 0) return;
+  // A second device may replace or clear a cached draft on the first pull.
+  // Only explicit local edits should take precedence over refreshed rows.
+  const evaluations = createMemo(() => {
+    const list = props.filteredPracticeList() ?? [];
 
     const hydrated: Record<string, string> = {};
     for (const tune of list) {
@@ -209,10 +204,7 @@ export function usePracticeEvaluations(
       }
     }
 
-    if (Object.keys(hydrated).length > 0) {
-      setEvaluations((prev) => ({ ...hydrated, ...prev }));
-    }
-    setDidHydrateEvaluations(true);
+    return { ...hydrated, ...overrides() };
   });
 
   const isStaging = createMemo(() => requests().size > 0);
@@ -226,7 +218,7 @@ export function usePracticeEvaluations(
       }
     }
 
-    for (const [tuneId, evaluation] of Object.entries(evaluations())) {
+    for (const [tuneId, evaluation] of Object.entries(overrides())) {
       if (evaluation) {
         stagedTuneIds.add(tuneId);
       } else {
@@ -304,10 +296,7 @@ export function usePracticeEvaluations(
       return next;
     });
 
-    setEvaluations({
-      ...evaluations(),
-      [tuneId]: evaluation,
-    });
+    setOverrides((prev) => ({ ...prev, [tuneId]: evaluation }));
 
     const request = beginRequest(`evaluation:${tuneId}`);
     const db = props.localDb();
@@ -373,7 +362,7 @@ export function usePracticeEvaluations(
       next.delete(`evaluation:${tuneId}`);
       return next;
     });
-    setEvaluations((prev) => {
+    setOverrides((prev) => {
       const next = { ...prev };
       delete next[tuneId];
       return next;
@@ -488,7 +477,7 @@ export function usePracticeEvaluations(
       )
         return;
       setRepeating((prev) => new Set(prev).add(tuneId));
-      setEvaluations((prev) => ({ ...prev, [tuneId]: "" }));
+      setOverrides((prev) => ({ ...prev, [tuneId]: "" }));
     },
     retryEvaluation: (tuneId) =>
       handleRecallEvalChange(tuneId, attempted.get(tuneId) ?? ""),
@@ -513,7 +502,7 @@ export function usePracticeEvaluations(
         // the same rating selected again, retain their requests and overrides.
         setRepeating(new Set<string>());
         setRevision((value) => value + 1);
-        setEvaluations((prev) => {
+        setOverrides((prev) => {
           const next = { ...prev };
           for (const tuneId of Object.keys(next)) {
             if (revisions.get(tuneId) === snapshot.get(tuneId))

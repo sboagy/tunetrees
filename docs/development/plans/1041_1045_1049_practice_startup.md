@@ -1,6 +1,6 @@
 # Open saved practice queues promptly and preserve local work
 
-**December 17, 2026 · Phase 1 investigation · proposed TuneTrees PR to `main`**
+**December 17, 2026 · Phase 2 local validation · proposed TuneTrees PR to `main`**
 
 A returning musician should be able to open the queue they left on this device even while a slow upload is finishing. An upgrade should preserve their work. When the server can no longer continue a sync, the musician needs to know what is still safe and what to do next.
 
@@ -14,7 +14,7 @@ A returning musician should be able to open the queue they left on this device e
 
 **Reviewed baseline.** [TuneTrees 5bac4d4e](https://github.com/sboagy/tunetrees/tree/5bac4d4e1ad4b9600a7ac34f46a2e229a98123c0) and [oosync 52f7fe9b](https://github.com/sboagy/oosync/tree/52f7fe9b303c0d7fe3b4f342ed390e1d6f81b7af) on `1045_sync_upload_failed_oosync`. The installed dependency matches this revision. Editing its sibling checkout does not update the app. On December 17, the production bundle reported `5bac4d4`, staging reported `51569e9` and [the difference](https://github.com/sboagy/tunetrees/compare/5bac4d4e...51569e91) was a development lockfile update. The logs do not identify the exact bundle each browser had cached. All three issues were open without comments at review. The earlier local #1045 attempt was set aside. This plan uses the clean baseline.
 
-## Phase 1 · Follow one queue through startup
+## Phase 1 · Follow one queue through startup at the baseline
 
 1. **Open the account’s local database.** TuneTrees stores SQLite in IndexedDB. On a compatible restart the app can read the saved profile and repertoire before the network responds. On a version change oosync checks whether a rebuild could lose local data. If that check stops startup, investigate #1049 first.
 2. **Find the saved queue.** The [Practice page](../../../src/routes/practice/usePracticePageGate.tsx) can open once the local profile and repertoire are ready. But [queue selection](../../../src/routes/practice/usePracticeQueueDate.ts) requires another signal while online. It waits for the first sync completion before calling `readQueueWindows`. Offline, it can read immediately. The [picker](../../../src/components/practice/QueueDateSelector.tsx) treats the initial empty array as “No saved queues on this device” even while Start says it is waiting. An empty array at this point says nothing about what is on disk.
@@ -106,10 +106,30 @@ These are recommendations for discussion. No runtime change is part of Phase 1. 
 
 ### Phase 2 · Open existing practice locally (#1041)
 
-- [ ] Separate the ability to read in [usePracticeQueueDate](../../../src/routes/practice/usePracticeQueueDate.ts) from the decision to mutate in [Practice](../../../src/routes/practice.tsx). Read when the current account, local database and repertoire are ready. Preserve existing offline use. Treat a fresh profile with an incomplete download as still loading. Show an empty message only after an authoritative read.
-- [ ] **Decision for review.** Start by allowing browsing and opening locally saved queues while online sync is pending. Keep existing protection for Start, rebuild and Delete until their destinations can be checked. Test ratings and Submit during sync before expanding editing behavior. Never silently lose a draft. Do not accidentally enable destructive commands by relaxing a shared readiness check.
-- [ ] Refresh in place after sync. Preserve exact window selection, same-date siblings, deliberate empty queues and filters. If another device retired the selection, reconcile to a surviving queue or a genuine empty state. Cancel stale callbacks across owner and repertoire changes.
-- [ ] Extend queue selection, practice hydration, picker and [PRACTICE-005](../../../e2e/tests/practice-005-date-rollover-banner.spec.ts) coverage. Hold the first sync response open and prove the cached queue is usable before release. Verify empty, failed, slow and offline paths, keyboard and touch. Confirm that the wait no longer scales with the held request. Report Android and desktop measurements separately before closing #1041.
+- [x] Read saved windows in [usePracticeQueueDate](../../../src/routes/practice/usePracticeQueueDate.ts) when the local account, database and repertoire are available. A new profile still downloading shows a loading message. The grid and picker reserve empty messages for a completed read.
+- [x] **Decision for the trial.** Allow browsing, selecting and previewing queues during online startup. Wait for the first complete sync of this database before changing ratings, submitting, changing goals or dates, adding tunes, starting, rebuilding or deleting. Existing offline practice remains available. During an initial failure the musician can browse cached queues and retry from the picker.
+- [x] Refresh in place. Retain the exact window, same-date siblings, deliberate empty queues and filters. If the selection was retired, fall back to a surviving queue or the genuine empty state. Ignore stale callbacks across account and repertoire changes. Re-read saved ratings on refresh while preserving local edits.
+- [x] Extend [selection](../../../tests/routes/practice/queue-selection-ownership.test.ts), [hydration](../../../tests/routes/practice/practice-hydration.test.ts), [picker](../../../tests/components/queue-date-selector.test.tsx), [sync ownership](../../../tests/lib/auth/sync-completion-lifecycle.test.tsx) and [PRACTICE-005](../../../e2e/tests/practice-005-date-rollover-banner.spec.ts) coverage. Hold the first sync response through keyboard and touch interactions. Verify that edits remain unavailable until release.
+- [ ] Measure on the affected Android device and repeat the real practice scenarios above on both platforms before closing #1041. Check whether browsing during a long sync is sufficient for practice.
+
+**Implementation.** [TTAuthProvider](../../../src/lib/auth/TTAuthProvider.tsx) resets practice readiness when publishing a database. The existing completion counter still refreshes the screen. It can advance after a failure or a limited sync, so it cannot grant permission to edit. Later background syncs leave a ready session usable. This change does not speed up uploads, replace checkpoints or rebuild databases.
+
+#### Local results on December 17
+
+Desktop Chromium on macOS, Vite and Worker on localhost, working tree based on `d328fc7d`. A temporary Playwright timing run reused the signed-in test fixture and a saved two-tune queue with one rating. No extra sync diagnostics were requested. After reload, hold the first POST response for at least the specified interval and through the keyboard and touch checks. Times below are test-runner milliseconds from calling reload, median (range) for three alternating trials per interval. The final column measures when Start became enabled. These times include navigation and have a different starting point from the staging captures.
+
+| Added delay | Draft visible | Keyboard preview open | Start available |
+| --- | ---: | ---: | ---: |
+| 1 second | 1,070 (1,060–1,072) | 1,104 (1,096–1,107) | 2,109 (2,088–2,113) |
+| 6 seconds | 1,063 (1,060–1,083) | 1,102 (1,098–1,120) | 7,104 (7,095–7,136) |
+
+All six runs opened the queue before release, including a tap at 390 × 844. The extra five seconds affected editing. Preview timing stayed within the same range. Physical Android timing remains unknown.
+
+Additional local browser probes checked a fresh download, a simulated HTTP 503 with a successful picker retry, and rating offline during a held request, then reconnecting and reloading. In two independent Chromium contexts, one changed the rating while the other was reloading. The new rating appeared in place. A second reload with the open queue deleted by its peer selected the surviving queue and restored its draft. The full TuneTrees quality gate passed with 1,702 unit tests. The timing, failure and two-browser probes used temporary harnesses with the existing signed-in fixture.
+
+The standard PRACTICE-005 startup test passed three consecutive Chromium runs after waiting for the dialog to finish moving focus before keyboard navigation. It holds the response until keyboard and touch interactions finish, without a wall-clock performance threshold. The draft retention and last-queue deletion tests passed too.
+
+**Retry after startup stops.** After three failed startup exchanges, the pinned service stops scheduling background work. A successful unrestricted manual retry now calls the existing `startAutoSync()` for the same live database and service. The service ignores the call if scheduling is already active. In a separate localhost Chromium probe, three HTTP 503 responses exhausted startup. After Retry, two successive rating changes each uploaded automatically and the pending count returned to zero without a manual sync.
 
 ### Phase 3 · Give accurate sync feedback (#1045)
 

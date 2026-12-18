@@ -362,6 +362,108 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     ).toBeVisible({ timeout: 10000 });
   });
 
+  test.describe("cached practice startup", () => {
+    test.use({ hasTouch: true });
+
+    test("opens a saved draft by keyboard and touch before the first sync response", async ({
+      page,
+      context,
+    }) => {
+      const tune = primaryTuneIds[0];
+      const ready = { timeout: 10000 };
+      await ttPage.setRowEvaluation(
+        ttPage.getRowInPracticeGridByTuneId(tune),
+        "again"
+      );
+      await page.waitForLoadState("networkidle", { timeout: 15000 });
+      await expect(ttPage.submitEvaluationsButton).toBeEnabled({
+        timeout: 10000,
+      });
+      await triggerManualSync(page);
+      await waitForSync(page);
+      currentDate = await advanceDays(context, 1, currentDate);
+
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const endpoint = "**/api/sync";
+      await page.route(endpoint, async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        const response = await route.fetch();
+        await gate;
+        await route.fulfill({ response });
+      });
+      const request = page.waitForRequest(
+        (req) => req.method() === "POST" && req.url().endsWith("/api/sync")
+      );
+      const rating = page.getByTestId(`recall-eval-${tune}`);
+      const picker = page.getByRole("dialog", {
+        name: "Select Practice Queue",
+      });
+      // The browser clock is controlled for rollover. Measure in the test runner.
+      const started = performance.now();
+      try {
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect(rating).toHaveText(/Again/i, { timeout: 15000 });
+        const draftMs = Math.round(performance.now() - started);
+        await request;
+        await expect(rating).toBeDisabled(ready);
+        await expect(ttPage.submitEvaluationsButton).toBeDisabled(ready);
+        await expect(
+          page.getByRole("button", { name: "Add More", exact: true })
+        ).toBeDisabled(ready);
+        await ttPage.practiceQueuePicker.press("Enter");
+        // Let the dialog finish moving focus before sending another Enter.
+        await expect(
+          picker.getByRole("button", { name: "Practice Queue Help" })
+        ).toBeFocused(ready);
+        await expect(picker.getByTestId("queue-refresh-today")).toBeDisabled(
+          ready
+        );
+        await expect(ttPage.practiceStartQueue).toBeDisabled(ready);
+        await page.keyboard.press("Tab"); // Close dialog
+        await page.keyboard.press("Tab"); // Most Recent
+        await expect(picker.getByTestId("queue-latest-option")).toBeFocused(
+          ready
+        );
+        await page.keyboard.press("Enter");
+        await expect(
+          picker.getByText("Unsubmitted", { exact: true })
+        ).toBeVisible(ready);
+        const openedMs = Math.round(performance.now() - started);
+        console.log(
+          `[Practice startup] Cached draft ${draftMs}ms, keyboard preview ${openedMs}ms, first response still held`
+        );
+        await picker
+          .getByRole("button", { name: /^More Actions for / })
+          .click();
+        await expect(
+          page.getByRole("menuitem", { name: "Delete Queue" })
+        ).toBeDisabled(ready);
+        await page.keyboard.press("Escape");
+        await picker.getByRole("button", { name: "Close dialog" }).click();
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        await ttPage.practiceQueuePicker.tap();
+        await picker.getByTestId("queue-latest-option").tap();
+        await expect(
+          picker.getByText("Unsubmitted", { exact: true })
+        ).toBeVisible(ready);
+        await expect(ttPage.practiceStartQueue).toBeDisabled(ready);
+      } finally {
+        release();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+      await expect(ttPage.practiceStartQueue).toBeEnabled({ timeout: 20000 });
+      await picker.getByRole("button", { name: "Close dialog" }).tap();
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect(rating).toBeEnabled({ timeout: 10000 });
+      await expect(rating).toHaveText(/Again/i, ready);
+      await expect(ttPage.submitEvaluationsButton).toBeEnabled(ready);
+    });
+  });
+
   test("should offer Start in the picker on rollover and keep queue stable while incomplete", async ({
     page,
     context,

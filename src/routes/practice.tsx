@@ -80,6 +80,8 @@ const PracticePage: Component = () => {
     practiceListStagedChanged,
     remoteSyncDownCompletionVersion,
     initialSyncComplete,
+    practiceStartupSync,
+    forceSyncDown,
     syncPracticeScope,
     repertoireListChanged,
     incrementRepertoireListChanged,
@@ -106,6 +108,31 @@ const PracticePage: Component = () => {
 
   const userId = createMemo(() => userIdInt() ?? user()?.id ?? null);
 
+  const {
+    recentWindows,
+    selection,
+    selectedWindow,
+    destination,
+    hasMoreRecentQueueDates,
+    windowForDate,
+    queueReady,
+    canStart,
+    waitingForSync,
+    setManualDate,
+    selectStarted,
+    captureQueueSelection,
+    selectLatestQueueDate,
+    refetchQueueWindows,
+    loadMoreRecentQueueDates,
+  } = usePracticeQueueDate({
+    localDb,
+    userId,
+    currentRepertoireId,
+    initialSyncComplete,
+    practiceStartupSync,
+    remoteSyncDownCompletionVersion,
+  });
+
   const [repertoires] = createResource(
     () => {
       const db = localDb();
@@ -130,7 +157,7 @@ const PracticePage: Component = () => {
     currentRepertoireId,
     initialSyncComplete,
     userId,
-    remoteSyncDownCompletionVersion,
+    waitingForSync,
     repertoires,
     repertoiresLoading: () => repertoires.loading,
     repertoiresVersion,
@@ -165,29 +192,6 @@ const PracticePage: Component = () => {
 
   createEffect(() => {
     localStorage.setItem(SHOW_SUBMITTED_STORAGE_KEY, String(showSubmitted()));
-  });
-
-  const {
-    recentWindows,
-    selection,
-    selectedWindow,
-    destination,
-    hasMoreRecentQueueDates,
-    windowForDate,
-    queueReady,
-    canStart,
-    setManualDate,
-    selectStarted,
-    captureQueueSelection,
-    selectLatestQueueDate,
-    refetchQueueWindows,
-    loadMoreRecentQueueDates,
-  } = usePracticeQueueDate({
-    localDb,
-    userId,
-    currentRepertoireId,
-    initialSyncComplete,
-    remoteSyncDownCompletionVersion,
   });
 
   const windowStart = createMemo(() => {
@@ -257,7 +261,7 @@ const PracticePage: Component = () => {
     filteredPracticeList,
     userId,
     windowStart: () => windowStart() ?? "",
-    isSubmitting: submissionPending,
+    isSubmitting: () => submissionPending() || waitingForSync(),
     settingsVersion: () =>
       `${repertoireListChanged()}:${remoteSyncDownCompletionVersion()}`,
     incrementPracticeListStagedChanged,
@@ -281,7 +285,7 @@ const PracticePage: Component = () => {
     destination,
     captureQueueSelection,
     evaluationsCount,
-    isStaging,
+    isStaging: () => isStaging() || waitingForSync(),
     hasEvaluationErrors,
     onSubmittingChange: setSubmissionPending,
     prepareClearEvaluations,
@@ -299,7 +303,7 @@ const PracticePage: Component = () => {
   ) => {
     const db = localDb();
     const repertoireId = currentRepertoireId();
-    if (!db || !repertoireId) return;
+    if (!db || !repertoireId || waitingForSync()) return;
 
     try {
       suppressNextViewRefresh("practice");
@@ -340,15 +344,27 @@ const PracticePage: Component = () => {
   const { wallClockDate, deviceZone, checkClock } = usePracticeClock();
   const todayWindow = () =>
     windowForDate(dayLabel(wallClockDate(), deviceZone()));
+  const syncFailed = () =>
+    waitingForSync() && practiceStartupSync() === "failed";
+  function getQueueLoadRetry() {
+    if (queueReady.error) return () => selectLatestQueueDate();
+    if (syncFailed()) return () => forceSyncDown();
+    return undefined;
+  }
+  const queueLoadMessage = () => {
+    if (queueReady.error) return "Could not load your saved queues.";
+    if (syncFailed()) return "Could not sync practice queues.";
+    if (waitingForSync() && selectedWindow())
+      return "Syncing practice queues. You can browse now and make changes when sync finishes.";
+    if (!canStart()) return "Loading saved queues…";
+    return undefined;
+  };
   const startUnavailableReason = () => {
     if (submissionPending() || isStaging())
       return "Finishing your practice changes…";
     if (hasEvaluationErrors())
       return "Retry the failed rating before changing queues.";
-    if (canStart()) return undefined;
-    return queueReady.error
-      ? "Could not load your saved queues."
-      : "Waiting for your saved queues to load.";
+    return queueLoadMessage();
   };
 
   let onRecoveredStart:
@@ -526,6 +542,7 @@ const PracticePage: Component = () => {
         onSubmitEvaluations={handleSubmitEvaluations}
         onAddTunes={handleAddTunes}
         captureQueueSelection={captureQueueSelection}
+        queuesLoading={!!queueLoadMessage()}
         startUnavailableReason={startUnavailableReason()}
         todayWindow={todayWindow()}
         recentWindows={recentWindows()}
@@ -548,11 +565,23 @@ const PracticePage: Component = () => {
         onFlashcardFieldVisibilityChange={setFlashcardFieldVisibility}
         today={wallClockDate()}
         getSaveRecovery={getSaveRecovery}
-        retryLoad={queueReady.error ? () => selectLatestQueueDate() : undefined}
+        retryLoad={getQueueLoadRetry()}
         prepareDelete={prepareDelete}
         prepareStart={prepareStart}
       />
 
+      <Show
+        when={
+          waitingForSync() &&
+          (selectedWindow() || syncFailed()) &&
+          !queueReady.error
+        }
+      >
+        <output class="px-4 py-2 text-sm">
+          {queueLoadMessage()}{" "}
+          {syncFailed() && "Open Select Practice Queue to retry."}
+        </output>
+      </Show>
       <Show when={againNotice()}>
         <output class="border-b border-border px-4 py-2 text-sm">
           {againNotice()}{" "}
@@ -572,14 +601,14 @@ const PracticePage: Component = () => {
             {(problem) => (
               <PracticeSubmitRecovery
                 recovery={problem}
-                pending={submissionPending() || isStaging()}
+                pending={submissionPending() || isStaging() || waitingForSync()}
                 onClearNotes={clearReviewedNotes}
               />
             )}
           </Show>
           <Button
             variant="outline"
-            disabled={submissionPending() || isStaging()}
+            disabled={submissionPending() || isStaging() || waitingForSync()}
             onClick={handleSubmitEvaluations}
           >
             Retry Submit
@@ -601,6 +630,11 @@ const PracticePage: Component = () => {
                   Most Recent Queue
                 </Button>
               </div>
+            </Match>
+            <Match when={!selectedWindow() && queueLoadMessage()}>
+              <Show when={!syncFailed()}>
+                <output class="block p-4 text-sm">{queueLoadMessage()}</output>
+              </Show>
             </Match>
             <Match when={queueReady.state === "ready" && !selectedWindow()}>
               <p class="p-4 text-sm" data-testid="practice-no-queue">
@@ -633,8 +667,10 @@ const PracticePage: Component = () => {
                 getEvaluationModel={getEvaluationModel}
                 onPracticeAgain={practiceAgain}
                 onRetryEvaluation={retryEvaluation}
-                onGoalChange={handleGoalChange}
-                onScheduledChange={handleScheduledChange}
+                onGoalChange={waitingForSync() ? undefined : handleGoalChange}
+                onScheduledChange={
+                  waitingForSync() ? undefined : handleScheduledChange
+                }
                 onTuneSelect={handleTuneSelect}
                 evaluations={evaluations()}
                 onTableInstanceChange={setTableInstance}
