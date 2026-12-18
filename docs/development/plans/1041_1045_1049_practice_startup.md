@@ -1,0 +1,130 @@
+# Open saved practice queues promptly and preserve local work
+
+**December 17, 2026 · Phase 1 investigation · proposed TuneTrees PR to `main`**
+
+A returning musician should be able to open the queue they left on this device even while a slow upload is finishing. An upgrade should preserve their work. When the server can no longer continue a sync, the musician needs to know what is still safe and what to do next.
+
+| Issue | Where it happens | What would resolve it |
+| --- | --- | --- |
+| [#1041 · Slow startup sync](https://github.com/sboagy/tunetrees/issues/1041) | Practice is open, but the list can stay empty until the first sync completes. | Separate time to usable practice from time to synced data. Remove avoidable waiting and measure the result on desktop and the affected Android device. |
+| [#1045 · Upload failed on startup](https://github.com/sboagy/tunetrees/issues/1045) | A sync request can accept writes and then reject the browser’s place in the server’s history. | Identify the actual failure, preserve local changes and offer an understandable way forward without repeated misleading alerts. |
+| [#1049 · Upgrade blocked](https://github.com/sboagy/tunetrees/issues/1049) | Opening the browser database can stop before there is any network sync. | Upgrade compatible devices without requiring a discard. Protect local work and explain any genuine block. |
+
+**Scope.** Keep one TuneTrees branch, `1045_sync_upload_failed`, with independently testable changes. Link all three issues and close each on its own evidence. A change to shared storage or Worker behavior belongs in a companion oosync PR. Land and pin it before merging dependent TuneTrees code. If the upgrade needs a wider migration design, ship the proven startup improvements independently and leave #1049 open. No new recovery service, silent rebuild or automatic checkpoint replacement is proposed.
+
+**Reviewed baseline.** [TuneTrees 5bac4d4e](https://github.com/sboagy/tunetrees/tree/5bac4d4e1ad4b9600a7ac34f46a2e229a98123c0) and [oosync 52f7fe9b](https://github.com/sboagy/oosync/tree/52f7fe9b303c0d7fe3b4f342ed390e1d6f81b7af) on `1045_sync_upload_failed_oosync`. The installed dependency matches this revision. Editing its sibling checkout does not update the app. On December 17, the production bundle reported `5bac4d4`, staging reported `51569e9` and [the difference](https://github.com/sboagy/tunetrees/compare/5bac4d4e...51569e91) was a development lockfile update. The logs do not identify the exact bundle each browser had cached. All three issues were open without comments at review. The earlier local #1045 attempt was set aside. This plan uses the clean baseline.
+
+## Phase 1 · Follow one queue through startup
+
+1. **Open the account’s local database.** TuneTrees stores SQLite in IndexedDB. On a compatible restart the app can read the saved profile and repertoire before the network responds. On a version change oosync checks whether a rebuild could lose local data. If that check stops startup, investigate #1049 first.
+2. **Find the saved queue.** The [Practice page](../../../src/routes/practice/usePracticePageGate.tsx) can open once the local profile and repertoire are ready. But [queue selection](../../../src/routes/practice/usePracticeQueueDate.ts) requires another signal while online. It waits for the first sync completion before calling `readQueueWindows`. Offline, it can read immediately. The [picker](../../../src/components/practice/QueueDateSelector.tsx) treats the initial empty array as “No saved queues on this device” even while Start says it is waiting. An empty array at this point says nothing about what is on disk.
+3. **Exchange changes.** An outbox is the list of edits still awaiting confirmation. With pending edits [oosync’s service](https://github.com/sboagy/oosync/blob/52f7fe9b/src/sync/service.ts) starts by submitting them. One request can both upload edits and fetch updates. The [Worker](https://github.com/sboagy/oosync/blob/52f7fe9b/worker/src/index.ts) verifies tracked tables, loads ownership information, applies writes in order, reads queues and drafts, refreshes collections and handles other tables. Its transaction timer includes more than database execution of the writes.
+4. **Update the screen.** [TTAuthProvider](../../../src/lib/auth/TTAuthProvider.tsx) publishes a completion counter. Completion alone does not prove a successful, complete download. The queue reader selects an exact saved window and [the grid](../../../src/routes/practice/usePracticeListData.ts) queries its tunes. A later sync can cause another read without navigating the browser.
+
+### Desktop evidence
+
+Two staging Chrome captures from December 17 with sync diagnostics enabled. Times start at `auth-provider:mounted`, excluding any earlier navigation, bundle fetch or service worker work. The first nonzero grid count is a proxy for visibility. Neither capture times the first successful interaction.
+
+| Milestone | 16:53 run | 18:22 run |
+| --- | ---: | ---: |
+| SQLite ready | 72 ms | 187 ms |
+| Repertoire query returned | 133 ms | 346 ms |
+| First request started | 163 ms | 410 ms |
+| First request duration | 5,092 ms | 4,207 ms |
+| Worker transaction within that request | 4,386 ms | 4,028 ms |
+| First sync completion callback started | 5,285 ms | 4,656 ms |
+| Queue window first logged | 5,359 ms | 4,762 ms |
+| First practice list query | 23 ms | 56 ms |
+| Grid first reported rows | 5,479 ms (12) | 4,936 ms (9) |
+| Grid stabilized | 5,779 ms | 5,237 ms |
+| Later one-change request / transaction | 1,905 / 1,377 ms | 1,551 / 1,276 ms |
+
+The first request in each run carried ten changes and succeeded on the first attempt. The Worker transaction occupied about 86% and 96% of those requests. The later requests are different workloads. These samples do not isolate the cost per change. A faster Worker would help sync, but the app can avoid waiting to read local data independently.
+
+The second capture includes the nine-row queue before and after one navigation. A prior request started at 18:22:37.299. Navigation was logged 4.458 seconds later with no completion for that request in the capture. The next startup reported ten pending changes again. Both startups logged a profile repair, which can enqueue a profile update. Equal counts do not identify the same writes. We cannot tell whether the earlier request committed, whether its acknowledgement was persisted or which tables made up the ten. The queue window and count matched after refresh. The log does not verify all row identities. There is no second recorded navigation, history rejection or blocked upgrade in this capture.
+
+An isolated test of the existing hook with one and two saved queues and a delayed completion returned zero local reads while online. Advancing only the completion counter made one read and exposed all the same rows. The [existing test](../../../tests/routes/practice/queue-selection-ownership.test.ts) explicitly expects zero reads until the offline event. Distinguish local visibility from permission to start or delete when revising it.
+
+### Controlled experiments
+
+**Upload cost and replay (#1041).** Used the installed Worker with the [incremental fixture](../../../scripts/test-incremental.mjs) adapted in a temporary harness. PostgreSQL 17.6 ran in a separate disposable container. Used the baseline queue columns and unique key (owner, repertoire, window start, tune), the incremental migration and generated Worker metadata. No shared, staging or production database was used. These are individual observations, not a prediction of staging speed.
+
+| Delay added to each database response chunk | No writes | One new entry | Nine new entries | Replay same nine | Ten new entries |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 13 ms | 35 ms | 133 ms | 129 ms | 139 ms |
+| 20 ms | 118 ms | 326 ms | 1,581 ms | 1,588 ms | 1,752 ms |
+| 60 ms | 332 ms | 917 ms | 4,466 ms | 4,482 ms | 4,903 ms |
+
+These are Worker transaction timings. To repeat, warm up the in-process Worker, request only `daily_practice_queue` with a current version 2 checkpoint and send new IDs for each batch. For the replay, submit the same nine IDs, data and pre-write checkpoint twice. Use a loopback relay between the Worker and disposable Postgres to delay only responses. Record `sync.push`, `sync.transaction`, row count and revision before and after. Keep upload order and owner checks intact. Do not run a reset against a shared database.
+
+- At 60 ms, ten writes took 4,440 ms in the push phase alone. A statement trace showed an outer savepoint, a nested savepoint, a key lookup, the insert or update, and a release per successful queue write. [The Worker serializes rows](https://github.com/sboagy/oosync/blob/52f7fe9b/worker/src/index.ts#L1428-L1453) and [protects retries and ownership](https://github.com/sboagy/oosync/blob/52f7fe9b/worker/src/upsert.ts#L127-L171). More time waiting between the Worker and Postgres amplifies this cost. We did not measure that link on staging. The fixture excludes the full application’s other tables, policies and concurrent devices.
+- Replaying nine accepted entries added zero rows but advanced the revision by 18 and took about as long as inserting them. This models a lost acknowledgement after commit. It does not prove that the browser repeated writes in the recorded session or that a late replay is safe after another device edits the same entry.
+- **Next measurement.** Use existing `WORKER_DEBUG_PERF` phase timings in an authorized test environment to separate connection, writes, reads and commit. Compare a no-op, one write and a queue-sized batch. Check database placement and request latency before redesigning writes. Avoid parallelizing dependent changes or weakening identity checks based on this simulation.
+
+**Browser reload during upload.** A separate, isolated Playwright Chromium probe used SQLite WASM, IndexedDB and the installed sync engine with the [incremental test fixture](https://github.com/sboagy/oosync/blob/52f7fe9b/src/sync/incremental.test.ts). One update was saved before sync. The transport was simulated and the browser actually reloaded. The observations below concern the client side.
+
+| Reload point | In memory just before reload | Restored from IndexedDB |
+| --- | --- | --- |
+| Request sent, no reply | One pending, revision 1 | One pending, revision 1 |
+| Reply processed, save paused | Zero pending, revision 2 | One pending, revision 1 |
+| Save completed | Zero pending, revision 2 | Zero pending, revision 2 |
+
+The pending cases resent the same key once on the next successful attempt and advanced to revision 2. Both original row keys survived. A client without a response cannot tell an uncommitted request from a lost reply. This is why replay can be correct. Do not clear a pending change merely because it was sent. The earlier Worker experiment separately covers accepted writes being repeated. Neither experiment models competing edits on a second device.
+
+**Interrupted history (#1045).** A checkpoint pairs a table’s history ID with the last revision the browser received. Replacing the table can give revision 1 a new meaning. In the disposable fixture, truncating the queue rotated its history. The old checkpoint returned `reconcile_required`, while the current head returned `unchanged`. Sending one new write with the stale checkpoint returned a confirmed upload, one stored row and `reconcile_required` in the same response. An empty outbox does not establish agreement between browser and server.
+
+The [Worker check](https://github.com/sboagy/oosync/blob/52f7fe9b/worker/src/row-sync.ts#L237-L253) also covers progress ahead of the server and an invalidated continuation. The [local seed](../../../supabase/seeds/baseline_local_20260217.sql#L6397-L6408) and [staging refresh](../../../scripts/lib/incremental-restore.mjs) intentionally rotate histories. The exact operation behind the original report is unknown. [Ordinary production promotion](../../../.github/workflows/deploy-production.yml) applies pending migrations without this refresh. A forced full read still carries the checkpoint. Do not erase it to bypass the check.
+
+**Browser upgrade (#1049).** Version 30 used schema 2.7. The sole [new SQLite migration](../../../drizzle/migrations/sqlite/0031_queue_time_zone.sql) in 31 adds nullable `queue_time_zone`. The SQL applied to the old schema in memory. The [current runtime](https://github.com/sboagy/oosync/blob/52f7fe9b/src/runtime/browser-sqlite.ts#L1292-L1409) instead checks for safe disposal, rebuilds when database versions differ and separately clears data on a schema migration. Address both branches. Skipping the version check alone could still clear the data.
+
+Four isolated SQLite WASM / fake IndexedDB tests used the December 5 migration list, version 30 bytes, prior sync timestamp, authenticated initialization, representative tracking triggers, the installed runtime and [TuneTrees’ actual approval policy](../../../src/lib/db/upgrade-policy.ts). These tested the safety check with minimal fixture rows and stubbed application hooks, not full device upgrades.
+
+| Existing data | Observed on opening with version 31 |
+| --- | --- |
+| Empty control | New database created, all 32 migration files requested |
+| Goal override only | `local_data` at `goal_user_settings` |
+| Staged rating only | `local_data` at `table_transient_data` |
+| Pending upload | `outbox` |
+
+All three blocked fixtures retained the original database bytes and version and requested no migration files. The production message establishes `local_data` only. The actual table and outcome after the proposed discard remain unknown. Do not infer that any previous backup covers device-only edits.
+
+### Progress and measurement protocol
+
+- [x] Compare the two desktop captures, identify the online queue wait and separate it from the grid query.
+- [x] Reproduce replay cost, a mixed push/pull result and blocked upgrades in isolation. Run existing targeted checks (165 passing tests in 10 files). Temporary probes are investigation evidence, not permanent regression tests.
+- [x] Reload an isolated Chromium fixture before the reply, before local persistence and after persistence. Check the stored pending change, revision and retry.
+- [ ] Repeat end to end with disposable TuneTrees profiles and the Worker. Interrupt before server commit, after commit before response, and after acknowledgement before local save. Compare queue IDs, drafts, pending edits, checkpoints and convergence after reopening, including an intervening edit on another device.
+- [ ] Measure Android and matched desktop baselines and repeat after each change. No Android device was available during this pass.
+
+For each platform record build, environment, browser or installed PWA, network and whether diagnostics were enabled. Use the same account and network where possible. Keep the returning profile intact. Compare three runs each for a quiet restart, reload immediately after Start, reload after Delete with another queue remaining, and a separate fresh profile. Also check offline and delayed initial responses. Never reset a musician’s profile for this comparison.
+
+Use `?ttSyncDiagnostics=true` to collect `[TTBaseline]` events and `?ttSyncDiagnostics=false` to turn them off. Keep the setting consistent across comparisons. Record navigation to mount separately, then SQLite ready, repertoire ready, first successful queue interaction, pending count, request durations, retries, Worker phases, local apply and durable save, and sync completion. Mark unavailable fields unknown. Report median and range, keeping browser and server timers separate. Use preserved navigation events to distinguish a page reload from a second grid read. Keep account IDs, tune data, tokens and raw snapshots out of shared reports.
+
+## Implementation sequence and review decisions
+
+These are recommendations for discussion. No runtime change is part of Phase 1. Follow both repositories’ [synchronization design constraints](../../../ARCHITECTURE.md#synchronization-design-philosophy-and-complexity-constraints). Agree on user-visible behavior and any expanded sync guarantees first.
+
+### Phase 2 · Open existing practice locally (#1041)
+
+- [ ] Separate the ability to read in [usePracticeQueueDate](../../../src/routes/practice/usePracticeQueueDate.ts) from the decision to mutate in [Practice](../../../src/routes/practice.tsx). Read when the current account, local database and repertoire are ready. Preserve existing offline use. Treat a fresh profile with an incomplete download as still loading. Show an empty message only after an authoritative read.
+- [ ] **Decision for review.** Start by allowing browsing and opening locally saved queues while online sync is pending. Keep existing protection for Start, rebuild and Delete until their destinations can be checked. Test ratings and Submit during sync before expanding editing behavior. Never silently lose a draft. Do not accidentally enable destructive commands by relaxing a shared readiness check.
+- [ ] Refresh in place after sync. Preserve exact window selection, same-date siblings, deliberate empty queues and filters. If another device retired the selection, reconcile to a surviving queue or a genuine empty state. Cancel stale callbacks across owner and repertoire changes.
+- [ ] Extend queue selection, practice hydration, picker and [PRACTICE-005](../../../e2e/tests/practice-005-date-rollover-banner.spec.ts) coverage. Hold the first sync response open and prove the cached queue is usable before release. Verify empty, failed, slow and offline paths, keyboard and touch. Confirm that the wait no longer scales with the held request. Report Android and desktop measurements separately before closing #1041.
+
+### Phase 3 · Give accurate sync feedback (#1045)
+
+- [ ] Distinguish confirmed writes, rejected writes and interrupted reads in the service result and [auth provider](../../../src/lib/auth/TTAuthProvider.tsx). Preserve genuine upload errors and unrelated sync progress. A scoped success, held table or incomplete baseline cannot clear an unresolved practice problem.
+- [ ] **Decision for review.** Prefer the existing database status indicator and a persistent explanation in the affected workflow. Discuss whether to announce it once and when an app-wide banner is justified. Record the agreed distinction in [§7 B1/B2 and E4](../../design/tunetrees-design-system.md) before implementation. Avoid repeated alerts or advising the musician to resubmit.
+- [ ] Test changed history, ahead-of-server revision, interrupted pagination, mixed outcomes, offline restart and reconnect. Check the [manual recovery procedure](../../reference/sync.md#recovering-a-stale-or-incompatible-replica) on disposable data. Preserve local work and verify the server copy before any explicitly chosen reset. Accept exceptional manual recovery unless evidence warrants more machinery.
+
+### Phase 4 · Preserve compatible upgrades (#1049)
+
+- [ ] **Decision for review.** Evaluate one explicitly supported 30 → 31 upgrade on a copy of the saved image. Verify columns, views, triggers, foreign keys, checkpoints, drafts and outbox. Publish the upgraded image and version safely together. A crash or failed save must leave a recoverable original. No broad permission to discard formerly protected tables.
+- [ ] Check the next two launches, offline edits, pending media, anonymous work, backups, interrupted persistence, old tabs and unsupported versions. Extend [upgrade policy tests](../../../src/lib/db/upgrade-policy.test.ts) and [runtime migration tests](https://github.com/sboagy/oosync/blob/52f7fe9b/src/runtime/browser-sqlite-migration.test.ts). Show a useful next step for genuine blocks. Record versions, reason, safe table name and outcome without row contents. Count one incident separately from repeated retries.
+- [ ] Update [database upgrade guidance](../database-upgrades.md). Require a successful upgrade and restart with real version 30 fixtures, or preservation with actionable guidance for unsafe cases, before closure.
+
+### Phase 5 · Release checks
+
+- [ ] Run focused tests after each change, then quality checks, queue and sync Playwright suites, offline PWA, two-device and upgrade trials. Coordinate shared servers and E2E databases before running. Verify the exact pinned Worker and client together. Request independent review after implementation.
+- [ ] During staging practice, resume an older queue on a slow connection, rate a tune, reload, confirm the draft, submit once and compare history on a second device. Start and delete a disposable queue, then reload during upload. Verify the surviving selection, notes and drafts. Recheck after a quiet restart.
+- [ ] Record before/after results and remaining limitations against each issue. Keep the PR in draft until the relevant evidence is available. Production promotion is a separate decision.
