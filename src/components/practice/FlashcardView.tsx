@@ -16,7 +16,14 @@
 
 import { ChevronLeft, ChevronRight } from "lucide-solid";
 import type { Accessor, Component } from "solid-js";
-import { createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  onMount,
+  Show,
+} from "solid-js";
 import { useUserSettingsDialog } from "../../contexts/UserSettingsDialogContext";
 import { useCurrentTune } from "../../lib/context/CurrentTuneContext";
 import type { SqliteDatabase } from "../../lib/db/client-sqlite";
@@ -43,82 +50,35 @@ export interface FlashcardViewProps {
 export const FlashcardView: Component<FlashcardViewProps> = (props) => {
   const { currentTuneId, setCurrentTuneId } = useCurrentTune();
   const { isOpen: settingsOpen } = useUserSettingsDialog();
-  const [currentIndex, setCurrentIndex] = createSignal(0);
   const [isRevealed, setIsRevealed] = createSignal(false);
-  // Auth context currently only needed if future features require local staging directly
-  // (evaluation staging now centralized in parent PracticeIndex)
-  // const { incrementPracticeListStagedChanged } = useAuth();
-
   const tunes = () => props.tunes();
-
-  // Use shared evaluations from parent (single source of truth)
   const evaluations = () => props.evaluations || {};
 
-  // Get current tune
-  const currentTune = () => {
+  // Navigate by the same tune ID as the grid and sidebar. A list refresh can
+  // reorder the cards, but must never write an old index back over a new choice.
+  const currentIndex = createMemo((previous: number) => {
     const list = tunes();
-    const index = currentIndex();
-    return list[index] || null;
-  };
+    const selectedId = currentTuneId();
+    if (!list.length) return 0;
+    const index = list.findIndex((tune) => tune.id === selectedId);
+    // If Submit removed the selected card, stay in its slot or at the new end.
+    return index < 0 ? Math.min(previous, list.length - 1) : index;
+  }, 0);
+  const currentTune = () => tunes()[currentIndex()];
 
-  // When tunes list changes (e.g., after submit with showSubmitted=false),
-  // adjust currentIndex if it's now out of bounds
-  createEffect(() => {
-    const tunesLength = tunes().length;
-    const index = currentIndex();
-
-    console.log(
-      `[FlashcardView] Tunes count: ${tunesLength}, currentIndex: ${index}`
-    );
-
-    if (index >= tunesLength && tunesLength > 0) {
-      // Current index out of bounds, go to last tune
-      console.log(
-        `[FlashcardView] Index out of bounds, adjusting to ${tunesLength - 1}`
-      );
-      setCurrentIndex(tunesLength - 1);
-    } else if (tunesLength === 0) {
-      // No tunes left, reset to 0
-      console.log("[FlashcardView] No tunes left, resetting index to 0");
-      setCurrentIndex(0);
-    }
-  });
-
-  // Keep the flashcard index aligned to the selected tune id from the grid/sidebar.
-  // This covers the initial grid -> flashcard handoff and also preserves the same tune
-  // when the underlying list reorders or re-renders under slower mobile/CI timing.
-  createEffect(() => {
-    const selectedId = currentTuneId?.() ?? null;
-    const list = tunes();
-    if (!list || list.length === 0 || selectedId === null) return;
-
-    const idx = list.findIndex((t) => t.id === selectedId);
-    if (idx >= 0 && idx !== currentIndex()) {
-      setCurrentIndex(idx);
-    }
-  });
-
-  // Set current tune in context whenever flashcard changes
   createEffect(() => {
     const tune = currentTune();
-    if (tune) {
-      setCurrentTuneId(tune.id);
-    }
+    if (tune && tune.id !== currentTuneId()) setCurrentTuneId(tune.id);
   });
 
-  // Navigation handlers
   const goToPrevious = () => {
-    if (currentIndex() > 0) {
-      setCurrentIndex(currentIndex() - 1);
-      setIsRevealed(false); // Reset reveal state
-    }
+    const previous = tunes()[currentIndex() - 1];
+    if (previous) setCurrentTuneId(previous.id);
   };
 
   const goToNext = () => {
-    if (currentIndex() < tunes().length - 1) {
-      setCurrentIndex(currentIndex() + 1);
-      setIsRevealed(false); // Reset reveal state
-    }
+    const next = tunes()[currentIndex() + 1];
+    if (next) setCurrentTuneId(next.id);
   };
 
   const toggleReveal = () => {
@@ -226,9 +186,10 @@ export const FlashcardView: Component<FlashcardViewProps> = (props) => {
     }
   };
 
-  // Reset reveal state when tune changes
+  // Reordering the same tune should not flip it. Replacing it in place should.
+  const cardId = createMemo(() => currentTune()?.id);
   createEffect(() => {
-    currentIndex(); // Track dependency
+    cardId();
     setIsRevealed(false);
   });
 

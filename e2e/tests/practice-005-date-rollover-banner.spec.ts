@@ -410,9 +410,13 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
         await request;
         await expect(rating).toBeDisabled(ready);
         await expect(ttPage.submitEvaluationsButton).toBeDisabled(ready);
-        await expect(
-          page.getByRole("button", { name: "Add More", exact: true })
-        ).toBeDisabled(ready);
+        // Both Playwright projects exercise the desktop toolbar and phone overflow.
+        const addMore = page.getByRole("button", {
+          name: "Add More",
+          exact: true,
+        });
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await expect(addMore).toBeDisabled(ready);
         await ttPage.practiceQueuePicker.press("Enter");
         // Let the dialog finish moving focus before sending another Enter.
         await expect(
@@ -445,6 +449,11 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
         await picker.getByRole("button", { name: "Close dialog" }).click();
 
         await page.setViewportSize({ width: 390, height: 844 });
+        await page
+          .getByRole("button", { name: "More options", exact: true })
+          .tap();
+        await expect(addMore).toBeDisabled(ready);
+        await page.keyboard.press("Escape");
         await ttPage.practiceQueuePicker.tap();
         await picker.getByTestId("queue-latest-option").tap();
         await expect(
