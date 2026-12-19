@@ -679,6 +679,62 @@ describe("provider sync completion lifetime", () => {
     );
   });
 
+  it("reports a failed startup attempt but waits for recovery to reconcile the catalog", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mount();
+    await started();
+    const version = state.remoteSyncDownCompletionVersion();
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["Genre lookup: HTTP 502"],
+    });
+    expect(state.practiceStartupSync()).toBe("failed");
+    expect(state.initialSyncComplete()).toBe(false);
+    expect(state.remoteSyncDownCompletionVersion()).toBe(version);
+    expect(mocks.selected).not.toHaveBeenCalled();
+
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
+    await workerConfig.onSyncComplete(result);
+    expect(state.initialSyncComplete()).toBe(true);
+    expect(state.remoteSyncDownCompletionVersion()).toBe(version + 1);
+    expect(mocks.selected).toHaveBeenCalledOnce();
+    expect(state.practiceStartupSync()).toBe("ready");
+  });
+
+  it("releases cached anonymous data when startup retries defer until online", async () => {
+    setUser({ ...user, app_metadata: { is_anonymous: true } });
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
+    mount();
+    await started();
+    // The service waits for connectivity without notifying retry exhaustion.
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["Failed to fetch"],
+    });
+    expect(state.localDb()).toBe(db);
+    expect(state.initialSyncComplete()).toBe(true);
+    expect(state.practiceStartupSync()).toBe("failed");
+  });
+
+  it("ends loading after startup retries run out without reconciling an empty catalog", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mount();
+    await started();
+    const version = state.remoteSyncDownCompletionVersion();
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["Profile lookup timed out."],
+    });
+    workerConfig.notifyError("Failed to sync data from server on startup.");
+    expect(state.initialSyncComplete()).toBe(true);
+    expect(state.remoteSyncDownCompletionVersion()).toBe(version + 1);
+    expect(state.practiceStartupSync()).toBe("failed");
+    expect(mocks.selected).not.toHaveBeenCalled();
+  });
+
   it("keeps practice edits locked until this database has a complete sync", async () => {
     setUser({ ...user, email: "owner-a@example.test" });
     mocks.selectRows.mockResolvedValue([{ id: user.id }]);
