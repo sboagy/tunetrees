@@ -48,6 +48,7 @@ interface AuthState {
   /** Whether online practice edits are ready for the current database. */
   practiceStartupSync: Accessor<PracticeStartupSync>;
   syncProblem: Accessor<SyncProblem | undefined>;
+  resetFailure: Accessor<string | undefined>;
 
   /** Anonymous mode - user is using app without account */
   isAnonymous: Accessor<boolean>;

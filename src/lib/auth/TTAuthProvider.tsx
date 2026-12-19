@@ -81,6 +81,7 @@ import {
 } from "../sync";
 import { ownsActiveSync } from "../sync/completion-owner";
 import {
+  completeSync,
   firstRejectedUploadTitle,
   nextPracticeSync,
   nextSyncProblem,
@@ -89,6 +90,7 @@ import {
   type SyncCompletion,
   type SyncProblem,
 } from "../sync/practice-sync-status";
+import { createResetDownload } from "../sync/reset-download";
 import { assertResetReview, type ResetReview } from "../sync/reset-review";
 
 // ---------------------------------------------------------------------------
@@ -132,6 +134,7 @@ export interface AuthState {
   /** Whether online practice edits are ready for the current database. */
   practiceStartupSync: Accessor<PracticeStartupSync>;
   syncProblem: Accessor<SyncProblem | undefined>;
+  resetFailure: Accessor<string | undefined>;
   /** Anonymous mode - user is using app without account */
   isAnonymous: Accessor<boolean>;
   /** Increment remote sync down completion version to trigger UI refresh */
@@ -980,7 +983,8 @@ const TTInner: ParentComponent = (props) => {
   async function startSyncWorkerForUser(
     db: SqliteDatabase,
     authUserId: string,
-    isAnonymousUser: boolean
+    isAnonymousUser: boolean,
+    resetDownload?: ReturnType<typeof createResetDownload>
   ): Promise<void> {
     const ownsLifetime = captureLifetime(authUserId);
     const isCurrentStartup = () =>
@@ -1248,6 +1252,8 @@ const TTInner: ParentComponent = (props) => {
         practiceInterrupted(authUserId, next === "interrupted");
       }
       setPracticeStartupSync(next);
+      if (next === "ready" && completeSync(result))
+        resetStatus.downloadComplete();
       setSyncProblem((problem) => nextSyncProblem(problem, result));
     }
 
@@ -1290,6 +1296,7 @@ const TTInner: ParentComponent = (props) => {
       // confirmed writes. Use the completion below for persistent feedback.
       notifyError: (message: string) => {
         if (!isCurrentSync()) return;
+        resetDownload?.onStartupError();
         const title = firstRejectedUploadTitle(message);
         if (title) {
           toast.error(title, {
@@ -1330,6 +1337,7 @@ const TTInner: ParentComponent = (props) => {
         // callbacks can finish out of order and must not impersonate a newer sync result.
         recordSyncStatus(result);
         updatePracticeStartup(result);
+        resetDownload?.onSyncComplete(result);
         setSyncResultVersion((previous) => previous + 1);
         const completedPullMode = completionPullMode;
         const completedPullGeneration = completionPullGeneration;
@@ -1584,7 +1592,8 @@ const TTInner: ParentComponent = (props) => {
 
   async function initializeAnonymousDatabase(
     anonymousUserId: string,
-    testLifetime?: () => boolean
+    testLifetime?: () => boolean,
+    resetDownload?: ReturnType<typeof createResetDownload>
   ) {
     const isCurrent = testLifetime ?? captureLifetime(anonymousUserId);
     if (!isCurrent() || isE2eDbClearInProgress()) return;
@@ -1695,7 +1704,7 @@ const TTInner: ParentComponent = (props) => {
         log.warn("⚠️ Sync disabled via VITE_DISABLE_SYNC environment variable");
         setInitialSyncComplete(true);
       } else {
-        await startSyncWorkerForUser(db, anonymousUserId, true);
+        await startSyncWorkerForUser(db, anonymousUserId, true, resetDownload);
       }
     } catch (error) {
       if (isTransientDbInitError(error)) {
@@ -1708,7 +1717,10 @@ const TTInner: ParentComponent = (props) => {
     }
   }
 
-  async function initializeLocalDatabase(user: User) {
+  async function initializeLocalDatabase(
+    user: User,
+    resetDownload?: ReturnType<typeof createResetDownload>
+  ) {
     const isCurrent = captureLifetime(user.id);
     if (!isCurrent() || isE2eDbClearInProgress()) return;
 
@@ -1768,7 +1780,7 @@ const TTInner: ParentComponent = (props) => {
         setInitialSyncComplete(true);
         markSyncBaselineEvent("sync:disabled", { userId });
       } else {
-        await startSyncWorkerForUser(db, userId, false);
+        await startSyncWorkerForUser(db, userId, false, resetDownload);
         log.info("Sync worker started for authenticated user");
       }
     } catch (error) {
@@ -2281,15 +2293,25 @@ const TTInner: ParentComponent = (props) => {
       return;
     }
 
-    report?.("downloading");
+    report?.("opening");
+    const download = report ? createResetDownload() : undefined;
     if (isUserAnonymous(currentUser)) {
-      await initializeAnonymousDatabase(currentUser.id);
+      await initializeAnonymousDatabase(currentUser.id, undefined, download);
     } else {
-      await initializeLocalDatabase(currentUser);
+      await initializeLocalDatabase(currentUser, download);
     }
 
-    if (navigator.onLine && syncServiceInstance) {
-      await forceSyncDown({ full: true });
+    if (download) {
+      if (!ownsReset() || !syncServiceInstance) {
+        throw new Error("Replacement sync service unavailable");
+      }
+      report?.("downloading");
+      // clearDb removes the sync timestamp. The new worker immediately starts
+      // the full download. A competing manual pull would time out after 15s
+      // or download the entire database twice. Verify the worker result below.
+      await download.wait(ownsReset);
+    } else if (navigator.onLine && syncServiceInstance) {
+      await forceSyncDown({ full: true }, ownsReset);
     }
   }
 
@@ -2449,6 +2471,7 @@ const TTInner: ParentComponent = (props) => {
     initialSyncComplete,
     practiceStartupSync,
     syncProblem,
+    resetFailure: resetStatus.error,
     catalogSyncPending,
     lastSyncTimestamp,
     lastSyncMode,

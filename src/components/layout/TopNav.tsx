@@ -716,6 +716,7 @@ export const TopNav: Component = () => {
     forceSyncUp,
     practiceStartupSync,
     syncProblem,
+    resetFailure,
     remoteSyncDownCompletionVersion,
     isAnonymous,
     lastSyncTimestamp,
@@ -887,6 +888,12 @@ export const TopNav: Component = () => {
     const pending = pendingCount();
     if (isAnonymous())
       return { label: "Local Only", detail: "Data stored on this device only" };
+    const resetError = resetFailure();
+    if (resetError)
+      return {
+        label: "Local reset incomplete",
+        detail: resetError,
+      };
     if (interrupted())
       return {
         label: "Practice sync interrupted",

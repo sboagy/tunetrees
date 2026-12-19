@@ -325,7 +325,10 @@ no sync service without an authenticated identity. Real sign-in waits for pendin
 injected initialization to settle before requesting another user's database, because
 the runtime shares an in-flight initialization promise. Explicit reset rechecks its
 session/lifetime after service teardown before clearing storage, and after clearing
-before starting a replacement.
+before starting a replacement. For a confirmed reset, outstanding uploads may
+finish during teardown. Any new outbox ID requires another review. Clearing the
+database removes its sync timestamp, so the replacement worker starts a full
+download. Reset waits for that exchange and checks readiness before reporting success.
 
 ### Table Metadata Overrides
 

@@ -26,7 +26,9 @@ vi.mock("@/lib/auth/AuthContext", () => ({
     forceCleanLocalReset: reset,
   }),
 }));
-vi.mock("solid-sonner", () => ({ toast: { success: vi.fn() } }));
+vi.mock("solid-sonner", () => ({
+  toast: { success: vi.fn(), warning: vi.fn(), error: vi.fn() },
+}));
 
 afterEach(() => {
   cleanup();
@@ -39,6 +41,7 @@ function openReset(count: number, initial: "help" | "reset" = "reset") {
   db.get.mockReturnValue({ count });
   const [account, setAccount] = createSignal("owner");
   const [open, setOpen] = createSignal(true);
+  let status!: ReturnType<typeof createLocalResetStatus>;
   let report!: ReportResetProgress;
   let finish!: () => void;
   let fail!: (error: Error) => void;
@@ -48,7 +51,7 @@ function openReset(count: number, initial: "help" | "reset" = "reset") {
   });
 
   render(() => {
-    const status = createLocalResetStatus(account);
+    status = createLocalResetStatus(account);
     reset.mockImplementation((review: ResetReview) =>
       status.track(review.owner, (update) => {
         report = update;
@@ -70,6 +73,7 @@ function openReset(count: number, initial: "help" | "reset" = "reset") {
   const user = userEvent.setup();
   return {
     user,
+    status,
     setAccount,
     confirm: () => user.click(screen.getByTestId("confirm-local-reset")),
     advance: (step: Parameters<ReportResetProgress>[0]) => report(step),
@@ -110,33 +114,41 @@ it("closes the acknowledged confirmation from Practice before the reset finishes
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
 });
 
-it("ends progress and keeps a stale-review warning visible until dismissed", async () => {
+it("explains a canceled reset once without leaving a floating error", async () => {
   const flow = openReset(1);
   await flow.user.click(screen.getByRole("checkbox"));
   await flow.confirm();
   const error = new ResetReviewChangedError();
   expectConsole("error", "Local reset could not finish", error);
   flow.fail(error);
-  expect((await screen.findByRole("alert")).textContent).toMatch(
-    /Nothing was erased/
+  await waitFor(() =>
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/Nothing was erased.*New changes/)
+    )
   );
+  expect(flow.status.error()).toBeUndefined();
+  expect(toast.error).not.toHaveBeenCalled();
   expect(screen.queryByRole("status")).toBeNull();
   expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(toast.success).not.toHaveBeenCalled();
-  await flow.user.click(screen.getByRole("button", { name: "Close" }));
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("reports a download failure without claiming the old data survived", async () => {
+it("keeps download guidance in Database Status until recovery", async () => {
   const flow = openReset(0);
   await flow.confirm();
   flow.advance("downloading");
   const error = new Error("offline");
   expectConsole("error", "Local reset could not finish", error);
   flow.fail(error);
-  expect((await screen.findByRole("alert")).textContent).toMatch(
-    /Database Status/
+  await waitFor(() => expect(toast.error).toHaveBeenCalledOnce());
+  expect(flow.status.error()).toMatch(
+    /Local data was cleared.*Force Full Sync Down/
   );
+  expect(toast.error).toHaveBeenCalledWith(flow.status.error());
+  expect(screen.queryByRole("alert")).toBeNull();
+  flow.status.downloadComplete();
+  expect(flow.status.error()).toBeUndefined();
   expect(screen.queryByRole("status")).toBeNull();
   expect(toast.success).not.toHaveBeenCalled();
 });

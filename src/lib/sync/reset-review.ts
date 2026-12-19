@@ -11,10 +11,10 @@ export interface ResetReview {
 }
 
 export class ResetReviewChangedError extends Error {
-  constructor() {
-    super(
-      "Nothing was erased. Check the account, connection and outstanding changes, then review the reset again."
-    );
+  constructor(
+    reason = "New changes were saved. Review them before resetting."
+  ) {
+    super(`Reset canceled. Nothing was erased. ${reason}`);
   }
 }
 
@@ -46,13 +46,31 @@ export function assertResetReview(
   owner: string,
   db: SqliteDatabase | null
 ) {
-  if (!navigator.onLine || !db || db !== review.db || owner !== review.owner) {
-    throw new ResetReviewChangedError();
+  if (!navigator.onLine) {
+    throw new ResetReviewChangedError("Reconnect before resetting.");
+  }
+  if (!db || db !== review.db || owner !== review.owner) {
+    throw new ResetReviewChangedError(
+      "The account or local database changed. Review the reset again."
+    );
   }
   const current = reviewLocalReset(owner, db);
+  if (current.outstanding === null || review.outstanding === null) {
+    if (current.outstanding !== review.outstanding) {
+      throw new ResetReviewChangedError(
+        "The upload count changed or is unavailable. Review the reset again."
+      );
+    }
+    return;
+  }
+  // Completed uploads only reduce the work at risk. A new save needs
+  // fresh consent even when more than one reviewed upload has finished.
+  if (current.outstanding === 0) return;
+  const reviewed = new Set(review.entryIds?.split(","));
+  const remaining = current.entryIds?.split(",");
   if (
-    current.outstanding !== review.outstanding ||
-    current.entryIds !== review.entryIds
+    remaining?.length !== current.outstanding ||
+    remaining.some((id) => !reviewed.has(id))
   ) {
     throw new ResetReviewChangedError();
   }
