@@ -117,7 +117,7 @@ export async function prepareProfileUpload(
     SELECT 1 FROM user_profile WHERE id = ${userId}
       AND (last_modified_at = ${ANCHOR_TIME} OR EXISTS (
         SELECT 1 FROM sync_push_queue
-        WHERE table_name IN ${PROFILE_DEPENDENT_PENDING_TABLES}
+        WHERE table_name IN (${sql.join([...PROFILE_DEPENDENT_PENDING_TABLES], sql.raw(", "))})
           AND status IN ('pending', 'failed', 'in_progress')
       ))
       AND NOT EXISTS (
