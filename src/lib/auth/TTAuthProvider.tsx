@@ -919,6 +919,9 @@ const TTInner: ParentComponent = (props) => {
 
     let checkProfile = !isAnonymousUser;
     let firstSyncCompletionHandled = false;
+    // An anonymous database can already hold usable offline practice data.
+    const waitingForFirstDownload = () =>
+      !isAnonymousUser && !initialSyncComplete();
     const signalAffectedChangeCategories = (affectedTables?: string[]) => {
       try {
         if (!affectedTables || affectedTables.length === 0) {
@@ -1218,6 +1221,14 @@ const TTInner: ParentComponent = (props) => {
       notifyError: (message: string) => {
         if (!isCurrentSync()) return;
         resetDownload?.onStartupError();
+        // During startup the service notifies only after exhausting retries.
+        // Release the loading state without claiming that Practice is ready.
+        if (waitingForFirstDownload()) {
+          firstSyncCompletionHandled = true;
+          setInitialSyncComplete(true);
+          setRemoteSyncDownCompletionVersion((prev) => prev + 1);
+          triggerAllViewSignals();
+        }
         const title = firstRejectedUploadTitle(message);
         if (title) {
           toast.error(title, {
@@ -1300,6 +1311,15 @@ const TTInner: ParentComponent = (props) => {
           }
         }
         if (!isCurrentSync()) return;
+        // A failed attempt is already visible in sync status. Until the
+        // service finishes startup, the catalog may still be empty. A held
+        // stream can end startup with the legacy download complete.
+        if (
+          waitingForFirstDownload() &&
+          !result.success &&
+          !result.rowSync?.legacyComplete
+        )
+          return;
         const isFirstSyncCompletion = !firstSyncCompletionHandled;
         if (isFirstSyncCompletion) firstSyncCompletionHandled = true;
 
