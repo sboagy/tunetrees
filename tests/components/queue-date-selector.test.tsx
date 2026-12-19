@@ -356,6 +356,20 @@ it("explains a device-only empty queue and lets the keyboard cancel safely", asy
   expect(proceed).not.toHaveBeenCalled();
 });
 
+it("does not announce an empty inventory during the first download", async () => {
+  const user = userEvent.setup();
+  setup({
+    queuesLoading: true,
+    startUnavailableReason: "Loading saved queues…",
+  });
+  await user.click(screen.getByText("Choose queue"));
+  expect(screen.queryByText("No saved queues on this device.")).toBeNull();
+  expect(screen.getByText("Loading saved queues…")).toBeTruthy();
+  expect(
+    screen.getByTestId("practice-start-queue").hasAttribute("disabled")
+  ).toBe(true);
+});
+
 it("offers a retry instead of an empty state when the first inventory read fails", async () => {
   const user = userEvent.setup();
   const retryLoad = vi.fn();

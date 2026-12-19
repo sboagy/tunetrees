@@ -81,11 +81,15 @@ After negotiation inspect `SELECT table_name, history_id, revision FROM oosync_c
 
 ### Recovering a stale or incompatible replica
 
+When the server rejects a signed-in device’s saved practice history, **Practice sync interrupted** appears in Practice and Database Status. Saved queues remain browsable. Practice edits stay paused even offline until a complete sync verifies practice history again. A connection failure alone does not cause this pause. Uploads may already have succeeded. Check for a separate upload warning before deciding what to preserve.
+
 **A manual full download keeps the checkpoint and cannot fix these reconciliation errors.** The current recovery action replaces the signed-in account’s whole local database, including the outbox.
 
 1. Stop editing on this device. Inspect **all** tables with `SELECT table_name,status,count(*) FROM sync_push_queue GROUP BY table_name,status`. Check for backups, offline drafts and local-only work. An empty outbox alone cannot prove an older device is safe to erase.
 2. Upload outstanding work where possible and verify the actual server data. Keep a recoverable copy of any work that exists only locally. If you cannot account for it, stop before resetting.
-3. Once the server copy and any backups are verified, go online with the correct account and select **Force Clean Local Reset** from the database status menu. This discards local edits still in the database. Allow the initial download to finish and verify the practice data and new checkpoints. Repeat only on affected devices.
+3. Once you have verified the server copy and any backups, go online. Choose **How to fix this → Reset Local Database…** in Practice or **Force Clean Local Reset…** in Database Status. Check the account and the outstanding change count. Cancel keeps your local data.
+4. If changes are outstanding or the count is unavailable, you must acknowledge the possible loss before choosing **Reset Local Database**. This discards any remaining local-only work for that account on this device. Uploads may finish during confirmation. If new work appears, TuneTrees cancels the reset before erasing anything. Review the new work before deciding whether to reset.
+5. Allow the download to finish and verify the practice data and new checkpoints. If the download is interrupted after the reset, check **Database Status** and retry the download without erasing the database again. Repeat only on affected devices.
 
 See [installation and restore](../development/oosync-workflow.md#incremental-delivery-rollout) and [the worked example](../../ARCHITECTURE.md#practice-replication).
 

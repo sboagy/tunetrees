@@ -38,6 +38,7 @@ import {
   Show,
 } from "solid-js";
 import { toast } from "solid-sonner";
+import { SyncRecoveryDialog } from "@/components/auth/SyncRecoveryDialog";
 import { useGroupsDialog } from "@/contexts/GroupsDialogContext";
 import { useUserSettingsDialog } from "@/contexts/UserSettingsDialogContext";
 import { getOutboxStats } from "@/lib/sync";
@@ -713,14 +714,24 @@ export const TopNav: Component = () => {
     signOut,
     forceSyncDown,
     forceSyncUp,
-    forceCleanLocalReset,
+    practiceStartupSync,
+    syncProblem,
+    resetFailure,
     remoteSyncDownCompletionVersion,
     isAnonymous,
     lastSyncTimestamp,
     lastSyncMode,
   } = useAuth();
   const [isOnline, setIsOnline] = createSignal(navigator.onLine);
-  const [pendingCount, setPendingCount] = createSignal(0);
+  const [pendingCount, setPendingCount] = createSignal<number>();
+  const [failedWrites, setFailedWrites] = createSignal(false);
+  const [recovery, setRecovery] = createSignal<"help" | "reset">();
+  const interrupted = () => practiceStartupSync() === "interrupted";
+  let databaseButton: HTMLButtonElement | undefined;
+  function openRecovery(step: "help" | "reset") {
+    setShowDbMenu(false);
+    setRecovery(step);
+  }
   const [showUserMenu, setShowUserMenu] = createSignal(false);
   const [showDbMenu, setShowDbMenu] = createSignal(false);
   const [showRepertoireManager, setShowRepertoireManager] = createSignal(false);
@@ -729,8 +740,6 @@ export const TopNav: Component = () => {
     createSignal(false);
   const [pendingDeleteCount, setPendingDeleteCount] = createSignal(0);
   const [forceSyncUpBusy, setForceSyncUpBusy] = createSignal(false);
-  const [forceCleanLocalResetBusy, setForceCleanLocalResetBusy] =
-    createSignal(false);
 
   const canOpenAssistant = createMemo(() => {
     const tab = new URLSearchParams(location.search).get("tab");
@@ -749,7 +758,7 @@ export const TopNav: Component = () => {
   let userMenuContainerRef: HTMLDivElement | undefined;
   let dbMenuContainerRef: HTMLDivElement | undefined;
 
-  const getPendingDeleteCount = async (): Promise<number> => {
+  const getPendingDeleteCount = (): number => {
     const db = localDb();
     if (!db) return 0;
     const rows = db.all<{ count: number }>(
@@ -769,23 +778,12 @@ export const TopNav: Component = () => {
       );
     } catch (error) {
       console.error("❌ [Force Sync Up] Sync failed:", error);
-      toast.error("Failed to upload changes");
+      if (!interrupted())
+        toast.error(
+          "Couldn’t confirm all sync changes. Check Database Status."
+        );
     } finally {
       setForceSyncUpBusy(false);
-      setShowDbMenu(false);
-    }
-  };
-
-  const runForceCleanLocalReset = async () => {
-    setForceCleanLocalResetBusy(true);
-    try {
-      await forceCleanLocalReset();
-      toast.success("Local database cleared and resynced");
-    } catch (error) {
-      console.error("❌ [Force Clean Local Reset] Reset failed:", error);
-      toast.error("Failed to reset local database");
-    } finally {
-      setForceCleanLocalResetBusy(false);
       setShowDbMenu(false);
     }
   };
@@ -860,18 +858,24 @@ export const TopNav: Component = () => {
     const isE2E =
       globalThis.window !== undefined && !!(globalThis as any).__ttTestApi;
 
+    setFailedWrites(false);
+    setPendingCount(undefined);
     if (!db || isAnonymous() || isE2E) {
-      setPendingCount(0); // Reset count for anonymous users
+      if (db && isE2E) setPendingCount(0);
       return;
     }
 
-    const updateSyncCount = async () => {
-      try {
-        const stats = await getOutboxStats(db);
-        setPendingCount(stats.pending + stats.inProgress);
-      } catch (error) {
-        log.error("Failed to get sync outbox stats:", error);
-      }
+    const updateSyncCount = () => {
+      getOutboxStats(db)
+        .then((stats) => {
+          if (db !== localDb()) return;
+          setPendingCount(stats.pending + stats.inProgress);
+          setFailedWrites(stats.failed > 0);
+        })
+        .catch((error) => {
+          if (db === localDb()) setPendingCount(undefined);
+          log.error("Failed to get sync outbox stats:", error);
+        });
     };
 
     updateSyncCount();
@@ -879,16 +883,61 @@ export const TopNav: Component = () => {
     onCleanup(() => clearInterval(interval));
   });
 
-  const statusText = () => {
-    // Anonymous users don't sync - show "Local Only"
-    if (isAnonymous()) return "Local Only";
-    if (!isOnline() && pendingCount() > 0) {
-      return `Offline - ${pendingCount()} pending`;
-    }
-    if (!isOnline()) return "Offline";
-    if (pendingCount() > 0) return `Syncing ${pendingCount()}`;
-    return "Synced";
-  };
+  const needsUploadReview = () => failedWrites() || syncProblem() === "upload";
+  const syncStatus = createMemo(() => {
+    const pending = pendingCount();
+    if (isAnonymous())
+      return { label: "Local Only", detail: "Data stored on this device only" };
+    const resetError = resetFailure();
+    if (resetError)
+      return {
+        label: "Local reset incomplete",
+        detail: resetError,
+      };
+    if (interrupted())
+      return {
+        label: "Practice sync interrupted",
+        detail: "You can browse saved queues. Practice changes are paused.",
+      };
+    if (needsUploadReview())
+      return {
+        label: "Changes need attention",
+        detail: "Keep your local data and check the server copy.",
+      };
+    if (!isOnline())
+      return {
+        label: pending ? `Offline - ${pending} pending` : "Offline",
+        detail: "Changes will sync when reconnected.",
+      };
+    if (syncProblem() === "download")
+      return {
+        label: "Download interrupted",
+        detail: "Some updates have not arrived yet.",
+      };
+    if (syncProblem() || practiceStartupSync() === "failed")
+      return {
+        label: "Sync delayed",
+        detail:
+          "Some changes may be missing. Check your connection and retry sync.",
+      };
+    if (practiceStartupSync() !== "ready" || pending === undefined)
+      return {
+        label: "Checking sync",
+        detail: "Waiting for sync status.",
+        checking: true,
+      };
+    if (pending > 0)
+      return {
+        label: `Syncing ${pending}`,
+        detail: "Waiting for upload confirmation.",
+        checking: true,
+      };
+    return {
+      label: "Synced",
+      detail: "All changes synced to Supabase",
+      synced: true,
+    };
+  });
 
   return (
     <nav class="bg-white dark:bg-gray-800 shadow-sm border-b border-gray-200 dark:border-gray-700">
@@ -1147,24 +1196,28 @@ export const TopNav: Component = () => {
                 type="button"
                 onClick={() => setShowDbMenu(!showDbMenu())}
                 class="flex shrink-0 items-center gap-2 px-3 py-2 text-sm text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 rounded-md transition-colors"
+                ref={databaseButton}
                 aria-label="Database and sync status"
+                aria-describedby="database-sync-description"
                 aria-expanded={showDbMenu()}
+                id="database-status-button"
                 data-testid="database-status-button"
               >
                 {/* Database Icon */}
                 <Database class="w-5 h-5" aria-hidden="true" />
 
-                {/* Status indicator badge */}
-                <Show
-                  when={isOnline() && pendingCount() === 0}
-                  fallback={
-                    <span class="text-yellow-500" title="Warning">
-                      ⚠️
-                    </span>
-                  }
-                >
-                  <span class="text-green-500" title="Synced">
-                    ✓
+                <span class="sr-only" id="database-sync-description">
+                  {syncStatus().label}
+                </span>
+                <Show when={!isAnonymous()}>
+                  <span
+                    aria-hidden="true"
+                    title={syncStatus().label}
+                    class={
+                      syncStatus().synced ? "text-green-500" : "text-yellow-500"
+                    }
+                  >
+                    {syncStatus().synced ? "✓" : "⚠️"}
                   </span>
                 </Show>
               </button>
@@ -1172,7 +1225,7 @@ export const TopNav: Component = () => {
               {/* Dropdown Menu */}
               <Show when={showDbMenu()}>
                 <div
-                  class="absolute right-0 top-full mt-2 w-80 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg z-50"
+                  class="absolute right-0 top-full mt-2 w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-6rem)] overflow-y-auto bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg z-50"
                   data-testid="database-dropdown-panel"
                 >
                   <div class="py-2">
@@ -1207,10 +1260,10 @@ export const TopNav: Component = () => {
                         {/* Sync Status */}
                         <div class="flex items-start gap-2">
                           <Show
-                            when={isOnline() && pendingCount() === 0}
+                            when={syncStatus().synced || isAnonymous()}
                             fallback={
                               <span class="text-yellow-500 text-sm">
-                                {isOnline() ? "🔄" : "⚠️"}
+                                {syncStatus().checking ? "🔄" : "⚠️"}
                               </span>
                             }
                           >
@@ -1218,22 +1271,27 @@ export const TopNav: Component = () => {
                           </Show>
                           <div class="flex-1">
                             <div class="text-sm font-medium text-gray-900 dark:text-gray-100">
-                              {statusText()}
+                              {syncStatus().label}
                             </div>
                             <div class="text-xs text-gray-500 dark:text-gray-400">
-                              {isAnonymous() &&
-                                "Data stored on this device only"}
-                              {!isAnonymous() &&
-                                !isOnline() &&
-                                "Changes will sync when reconnected"}
-                              {!isAnonymous() &&
-                                isOnline() &&
-                                pendingCount() === 0 &&
-                                "All changes synced to Supabase"}
-                              {!isAnonymous() &&
-                                isOnline() &&
-                                pendingCount() > 0 &&
-                                `${pendingCount()} change${pendingCount() === 1 ? "" : "s"} syncing...`}
+                              {syncStatus().detail}
+                              <Show
+                                when={!isAnonymous() && needsUploadReview()}
+                              >
+                                <p>
+                                  Some uploads are unconfirmed. Preserve any
+                                  changes saved only on this device.
+                                </p>
+                              </Show>
+                              <Show when={interrupted()}>
+                                <Button
+                                  variant="outline"
+                                  class="mt-2"
+                                  onClick={() => openRecovery("help")}
+                                >
+                                  How to fix this
+                                </Button>
+                              </Show>
                             </div>
                             <div class="mt-1 text-xs text-gray-400 dark:text-gray-500">
                               <span class="font-medium text-gray-600 dark:text-gray-300">
@@ -1274,7 +1332,7 @@ export const TopNav: Component = () => {
                             "🔄 [Force Sync Up] Button clicked - starting sync..."
                           );
                           try {
-                            const deletes = await getPendingDeleteCount();
+                            const deletes = getPendingDeleteCount();
                             setPendingDeleteCount(deletes);
 
                             if (deletes > 0) {
@@ -1362,17 +1420,17 @@ export const TopNav: Component = () => {
                       <div class="px-4 py-2 border-t border-gray-200 dark:border-gray-700">
                         <button
                           type="button"
-                          onClick={runForceCleanLocalReset}
+                          onClick={() => openRecovery("reset")}
                           class="w-full px-4 py-2 text-left text-sm text-amber-700 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-900/20 transition-colors flex items-center gap-2 rounded-md font-medium"
-                          disabled={!isOnline() || forceCleanLocalResetBusy()}
+                          disabled={!isOnline() || !localDb()}
                           classList={{
                             "opacity-50 cursor-not-allowed":
-                              !isOnline() || forceCleanLocalResetBusy(),
+                              !isOnline() || !localDb(),
                           }}
                           data-testid="force-clean-local-reset-button"
                         >
                           <Trash2 class="w-4 h-4" aria-hidden="true" />
-                          Force Clean Local Reset
+                          Force Clean Local Reset…
                           {!isOnline() && (
                             <span class="ml-auto text-xs text-gray-500 dark:text-gray-400">
                               (Offline)
@@ -1380,8 +1438,8 @@ export const TopNav: Component = () => {
                           )}
                         </button>
                         <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                          Clears the local SQLite mirror, keeps you signed in,
-                          then downloads fresh data from Supabase.
+                          Replaces this account’s data on this device. Unsynced
+                          changes will be lost.
                         </p>
                       </div>
                     </Show>
@@ -1460,6 +1518,15 @@ export const TopNav: Component = () => {
         </div>
       </div>
 
+      <Show when={recovery()} keyed>
+        {(initial) => (
+          <SyncRecoveryDialog
+            initial={initial}
+            onClose={() => setRecovery(undefined)}
+            returnFocus={() => databaseButton?.focus()}
+          />
+        )}
+      </Show>
       {/* Repertoire Manager Dialog */}
       <RepertoireManagerDialog
         isOpen={showRepertoireManager()}
