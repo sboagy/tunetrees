@@ -4,6 +4,8 @@ Scope: repository-specific architecture, patterns, and invariants for TuneTrees.
 
 Global execution guardrails (loop prevention, patch hygiene, type-safety defaults) live in `.github/copilot-instructions.md`. Treat this file as the canonical source for “how TuneTrees works”.
 
+**Git approval is one-time and specific.** Keep follow-up fixes local until the user explicitly authorizes another commit or push, even on the same PR. See [Process Guardrails](.github/copilot-instructions.md#5-process-guardrails) before taking any Git write action.
+
 `ARCHITECTURE.md` is the top-level cross-cutting architecture guide for agents. Read it before making changes that affect sync/codegen boundaries, runtime data flow, generated artifacts, or repository responsibilities. If those areas change, update `ARCHITECTURE.md` in the same change unless it remains accurate as written.
 
 ## File descriptions across the Rhizome ecosystem
