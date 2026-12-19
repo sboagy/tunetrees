@@ -86,6 +86,7 @@ export interface QueueDateSelectorProps {
     proceed: QueueAction;
   };
   retryLoad?: QueueAction;
+  queuesLoading?: boolean;
   prepareStart?: () => StartReview;
   startUnavailableReason?: string;
   hasMoreRecentQueues: boolean;
@@ -202,6 +203,11 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   const todayOpen = () =>
     !!props.todayWindow &&
     sameQueueDestination(props.todayWindow, props.selectedWindow ?? undefined);
+  function unselectedQueueMessage() {
+    if (props.queuesLoading) return null;
+    if (props.preview?.missing) return "No practice queue for this date.";
+    return "Choose a saved queue or start one for today.";
+  }
   const startLabel = () =>
     props.todayWindow ? "Open Today’s Queue" : "Start Today’s Queue";
   let actionOpener: HTMLElement | undefined;
@@ -641,7 +647,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                   <Show
                     when={props.recentWindows.length > 0}
                     fallback={
-                      <Show when={!props.retryLoad}>
+                      <Show when={!props.retryLoad && !props.queuesLoading}>
                         <p class="text-sm">No saved queues on this device.</p>
                       </Show>
                     }
@@ -828,11 +834,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                   <output class="block font-medium">
                     <Show
                       when={props.selectedWindow}
-                      fallback={
-                        props.preview?.missing
-                          ? "No practice queue for this date."
-                          : "Choose a saved queue or start one for today."
-                      }
+                      fallback={unselectedQueueMessage()}
                     >
                       {(current) => (
                         <>Current queue: {describeQueue(current())}.</>

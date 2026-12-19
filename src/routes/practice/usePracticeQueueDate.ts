@@ -8,6 +8,7 @@ import {
   onCleanup,
 } from "solid-js";
 import { toast } from "solid-sonner";
+import type { PracticeStartupSync } from "../../lib/auth/TTAuthProvider";
 import type { SqliteDatabase } from "../../lib/db/client-sqlite";
 import {
   type ActiveQueueWindowSummary,
@@ -27,6 +28,7 @@ export interface PracticeQueueDateProps {
   userId: Accessor<string | null>;
   currentRepertoireId: Accessor<string | null>;
   initialSyncComplete: Accessor<boolean>;
+  practiceStartupSync: Accessor<PracticeStartupSync>;
   remoteSyncDownCompletionVersion: Accessor<number>;
 }
 
@@ -143,20 +145,20 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       }
     });
   }
+  // Read saved windows as soon as the local profile is available. Completion
+  // events refresh this snapshot even when they cannot authorize new writes.
   const snapshotSource = createMemo(() => {
-    const db = props.localDb(),
-      owner = props.userId(),
-      rep = props.currentRepertoireId(),
-      ready = props.initialSyncComplete(),
-      v = props.remoteSyncDownCompletionVersion();
-    return db &&
-      owner &&
-      rep &&
-      ready &&
-      (v > 0 || !online() || import.meta.env.VITE_DISABLE_SYNC === "true")
-      ? { db, owner, rep, v }
+    const context = identity();
+    return context.db &&
+      context.owner &&
+      context.repertoire &&
+      props.initialSyncComplete()
+      ? { context, version: props.remoteSyncDownCompletionVersion() }
       : null;
   });
+  const waitingForSync = () =>
+    props.practiceStartupSync() === "interrupted" ||
+    (online() && props.practiceStartupSync() !== "ready");
   const [queueReady, { refetch }] = createResource(snapshotSource, async () => {
     refreshQueueWindowState();
     return true as const;
@@ -226,7 +228,9 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     selectedWindow,
     dateLabel: label,
     destination: () =>
-      selectedWindow() ? defaultQueueForDate(windows(), label()) : undefined,
+      !waitingForSync() && !queueReady.error && selectedWindow()
+        ? defaultQueueForDate(windows(), label())
+        : undefined,
     windowForDate: (date: string) => defaultQueueForDate(windows(), date),
     recentWindows: visibleWindows,
     hasMoreRecentQueueDates: () => windows().length > visibleWindows().length,
@@ -235,8 +239,9 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     },
     isManual,
     queueReady,
+    waitingForSync,
     canStart: () =>
-      !!snapshotSource() && inScope() && queueReady.state === "ready",
+      !waitingForSync() && inScope() && queueReady.state === "ready",
     // The resource owns summary-read errors and exposes them to the Latest recovery UI.
     refetchQueueWindows: refetch,
     setManualDate,

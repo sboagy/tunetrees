@@ -28,6 +28,24 @@ import { TunesGrid } from "./TunesGrid";
 import type { VisibilityState } from "./tanstack-table";
 import type { IGridBaseProps, ITuneOverview } from "./types";
 
+// Sync re-reads the flat SQLite view even when none of these rows changed.
+// Replacing TanStack's data in that case remounts focused cells and their menus.
+function samePracticeRows<T extends object>(previous: T[], next: T[]) {
+  return (
+    previous.length === next.length &&
+    previous.every((row, index) => {
+      const other = next[index];
+      const keys = Object.keys(row) as (keyof T)[];
+      return (
+        keys.length === Object.keys(other).length &&
+        keys.every(
+          (key) => Object.hasOwn(other, key) && Object.is(row[key], other[key])
+        )
+      );
+    })
+  );
+}
+
 export const TunesGridScheduled: Component<
   IGridBaseProps & Required<Pick<IGridBaseProps, "getEvaluationModel">>
 > = (props) => {
@@ -72,40 +90,44 @@ export const TunesGridScheduled: Component<
   // Transform PracticeListStagedWithQueue to match grid expectations
   // Queue provides bucket, order_index, and completed_at
   // NOTE: Filtering by showSubmitted is now done in parent (Index.tsx)
-  const tunes = createMemo(() => {
-    const data = props.practiceListData ?? []; // Pre-filtered and fetched by parent
-    const evals = evaluations();
+  const tunes = createMemo(
+    () => {
+      const data = props.practiceListData ?? []; // Pre-filtered and fetched by parent
+      const evals = evaluations();
 
-    console.log(
-      `[TunesGridScheduled] Transforming ${data.length} tunes for display`
-    );
+      console.log(
+        `[TunesGridScheduled] Transforming ${data.length} tunes for display`
+      );
 
-    // Map bucket integer to string for display
-    const bucketNames: Record<
-      number,
-      "Due Today" | "Lapsed" | "New" | "Old Lapsed"
-    > = {
-      1: "Due Today",
-      2: "Lapsed",
-      3: "New",
-      4: "Old Lapsed",
-    };
-
-    const mappedData = data.map((entry) => {
-      return {
-        ...entry,
-        tune_id: entry.id, // PracticeListStagedRow uses 'id' field
-        bucket: bucketNames[entry.bucket] || "Due Today",
-        // Override recall_eval with local state if user has made a selection.
-        // Otherwise, fall back to DB-staged value from the joined VIEW (table_transient_data).
-        recall_eval:
-          entry.id in evals ? evals[entry.id] : entry.recall_eval || "",
-        // All latest_* fields already provided by VIEW via COALESCE
+      // Map bucket integer to string for display
+      const bucketNames: Record<
+        number,
+        "Due Today" | "Lapsed" | "New" | "Old Lapsed"
+      > = {
+        1: "Due Today",
+        2: "Lapsed",
+        3: "New",
+        4: "Old Lapsed",
       };
-    });
 
-    return mappedData;
-  });
+      const mappedData = data.map((entry) => {
+        return {
+          ...entry,
+          tune_id: entry.id, // PracticeListStagedRow uses 'id' field
+          bucket: bucketNames[entry.bucket] || "Due Today",
+          // Override recall_eval with local state if user has made a selection.
+          // Otherwise, fall back to DB-staged value from the joined VIEW (table_transient_data).
+          recall_eval:
+            entry.id in evals ? evals[entry.id] : entry.recall_eval || "",
+          // All latest_* fields already provided by VIEW via COALESCE
+        };
+      });
+
+      return mappedData;
+    },
+    undefined,
+    { equals: samePracticeRows }
+  );
 
   // Preserve recall-eval menu open state across reactive grid refreshes.
   const [openMenus, setOpenMenus] = createSignal<Record<string, boolean>>({});

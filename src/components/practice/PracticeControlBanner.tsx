@@ -72,6 +72,7 @@ export interface PracticeControlBannerProps
     | "prepareDelete"
     | "preview"
     | "retryLoad"
+    | "queuesLoading"
   > {
   /** Number of evaluations staged for submit */
   evaluationsCount?: number;
@@ -156,9 +157,15 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
     });
   });
 
+  const submitBlocked = () => props.isStaging || props.queuesLoading;
+  const submitTitle = () => {
+    if (props.queuesLoading) return props.startUnavailableReason;
+    if (props.isStaging) return "Staging evaluations...";
+    return `Submit ${props.evaluationsCount || 0} practice evaluations`;
+  };
   const handleSubmit = async () => {
     // Protect against rapid clicks by disabling immediately
-    if (isSubmitting() || props.isStaging) return;
+    if (isSubmitting() || submitBlocked()) return;
     setIsSubmitting(true);
 
     try {
@@ -252,25 +259,21 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
               !props.evaluationsCount ||
               props.evaluationsCount === 0 ||
               isSubmitting() ||
-              props.isStaging
+              submitBlocked()
             }
-            title={
-              props.isStaging
-                ? "Staging evaluations..."
-                : `Submit ${props.evaluationsCount || 0} practice evaluations`
-            }
+            title={submitTitle()}
             class="flex h-10 min-w-0 items-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors"
             classList={{
               "border-blue-600 bg-blue-600 text-white hover:bg-blue-500":
                 !!props.evaluationsCount &&
                 props.evaluationsCount > 0 &&
                 !isSubmitting() &&
-                !props.isStaging,
+                !submitBlocked(),
               "cursor-not-allowed border-gray-300 bg-gray-100 text-gray-400 dark:border-gray-700 dark:bg-gray-800/70 dark:text-gray-500":
                 !props.evaluationsCount ||
                 props.evaluationsCount === 0 ||
                 isSubmitting() ||
-                props.isStaging,
+                submitBlocked(),
             }}
           >
             <Send size={15} />
@@ -441,25 +444,21 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
                   !props.evaluationsCount ||
                   props.evaluationsCount === 0 ||
                   isSubmitting() ||
-                  props.isStaging
+                  submitBlocked()
                 }
-                title={
-                  props.isStaging
-                    ? "Staging evaluations..."
-                    : `Submit ${props.evaluationsCount || 0} practice evaluations`
-                }
+                title={submitTitle()}
                 class={`${TOOLBAR_BUTTON_BASE}`}
                 classList={{
                   [`${TOOLBAR_BUTTON_PRIMARY}`]:
                     !!props.evaluationsCount &&
                     props.evaluationsCount > 0 &&
                     !isSubmitting() &&
-                    !props.isStaging,
+                    !submitBlocked(),
                   "text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800/70 border-gray-300/50 dark:border-gray-600/50 opacity-60 cursor-not-allowed":
                     !props.evaluationsCount ||
                     props.evaluationsCount === 0 ||
                     isSubmitting() ||
-                    props.isStaging,
+                    submitBlocked(),
                 }}
               >
                 <Send size={14} />
@@ -635,6 +634,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
         todayWindow={props.todayWindow}
         getSaveRecovery={props.getSaveRecovery}
         retryLoad={props.retryLoad}
+        queuesLoading={props.queuesLoading}
         prepareDelete={props.prepareDelete}
         preview={props.preview}
         prepareStart={props.prepareStart}
