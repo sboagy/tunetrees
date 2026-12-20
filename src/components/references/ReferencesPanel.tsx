@@ -3,7 +3,7 @@
  *
  * Sidebar panel for managing tune references.
  * Displays references for the current tune, allows add/edit/delete operations.
- * Saves favorite changes directly from the list and supports drag-and-drop reordering.
+ * Saves favorite changes directly, protects unsaved edits and handles file and link drops.
  *
  * @module components/references/ReferencesPanel
  */
@@ -21,6 +21,7 @@ import {
 } from "solid-js";
 import { toast } from "solid-sonner";
 import { Button } from "@/components/ui/button";
+import { createDraftExitGuard } from "@/components/ui/createDraftExitGuard";
 import { useUserSettingsDialog } from "@/contexts/UserSettingsDialogContext";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { validateByosAudioFile } from "@/lib/byos/audio-validation";
@@ -78,8 +79,31 @@ export const ReferencesPanel: Component = () => {
     Partial<ReferenceFormData> | undefined
   >();
   let liveDraft: ReferenceFormData | undefined;
+  let initialDraft: ReferenceFormData | undefined;
+  const trackDraft = (data: ReferenceFormData) => {
+    initialDraft ??= data;
+    liveDraft = data;
+  };
+  const clearDraft = () => {
+    initialDraft = undefined;
+    liveDraft = undefined;
+  };
   let draftTuneId: string | null = null;
   const [isSaving, setIsSaving] = createSignal(false);
+  const { requestExit, Confirmation } = createDraftExitGuard({
+    dirty: () => {
+      const baseline = initialDraft;
+      const draft = liveDraft;
+      if (!baseline || !draft || (!isAdding() && !editingReference()))
+        return false;
+      return (Object.keys(baseline) as (keyof ReferenceFormData)[]).some(
+        (key) => baseline[key] !== draft[key]
+      );
+    },
+    pending: isSaving,
+    discard: clearDraft,
+    description: "Unsaved changes to this reference will be lost.",
+  });
   const [revision, setRevision] = createSignal(0);
   const refresh = () => setRevision((n) => n + 1);
   for (const event of [
@@ -114,8 +138,12 @@ export const ReferencesPanel: Component = () => {
     registerReferenceDraftCapture(async () => {
       const userId = user()?.id;
       const tuneId = draftTuneId;
-      if (isAdding() && liveDraft && userId && tuneId)
-        await putAudioDraft({ id: "oauth", userId, tuneId, fields: liveDraft });
+      if (isAdding() && liveDraft && userId && tuneId) {
+        const fields = liveDraft;
+        await putAudioDraft({ id: "oauth", userId, tuneId, fields });
+        // The OAuth redirect preserves this snapshot, so it can safely leave the page.
+        initialDraft = fields;
+      }
     })
   );
   createEffect(() => {
@@ -146,7 +174,7 @@ export const ReferencesPanel: Component = () => {
 
   const openAddForm = (initialData?: Partial<ReferenceFormData>) => {
     draftTuneId = currentTuneId();
-    liveDraft = undefined;
+    clearDraft();
     setAddDraft(initialData);
     setEditingReference(null);
     setIsAdding(true);
@@ -294,7 +322,8 @@ export const ReferencesPanel: Component = () => {
     setSavingFavorite(true);
     setFavoriteFailure(undefined);
     try {
-      if (useDefault) {
+      // Clearing the displayed winner must also clear any older hidden favorites.
+      if (useDefault || !favorite) {
         await clearReferenceFavorites(db, reference.tuneRef, owner);
         return;
       }
@@ -388,8 +417,10 @@ export const ReferencesPanel: Component = () => {
   const handleUpdateReference = async (data: ReferenceFormData) => {
     const refToEdit = editingReference();
     const owner = currentUserId();
-    if (!refToEdit || !owner || owner !== refToEdit.userRef) return;
+    if (!refToEdit || !owner || owner !== refToEdit.userRef || isSaving())
+      return;
 
+    setIsSaving(true);
     try {
       const db = getDb();
       const saved = await updateReference(
@@ -417,6 +448,8 @@ export const ReferencesPanel: Component = () => {
       toast.error(
         error instanceof Error ? error.message : "Failed to update reference."
       );
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -454,6 +487,7 @@ export const ReferencesPanel: Component = () => {
 
   // Handle edit button click
   const handleEditClick = (reference: Reference) => {
+    clearDraft();
     setEditingReference({
       ...reference,
       favorite: reference.id === favoriteId() ? 1 : 0,
@@ -463,11 +497,12 @@ export const ReferencesPanel: Component = () => {
   };
 
   // Handle cancel
-  const handleCancel = () => {
-    setAddDraft(undefined);
-    setIsAdding(false);
-    setEditingReference(null);
-  };
+  const handleCancel = () =>
+    requestExit(() => {
+      setAddDraft(undefined);
+      setIsAdding(false);
+      setEditingReference(null);
+    });
 
   const handlePanelDragOver = (event: DragEvent) => {
     if (!hasCreateReferenceDrop(event.dataTransfer)) {
@@ -515,10 +550,12 @@ export const ReferencesPanel: Component = () => {
 
     const droppedUrl = getDroppedUrl(event.dataTransfer);
     if (droppedUrl) {
-      openAddForm({
-        url: droppedUrl,
-        sourceMode: "url",
-      });
+      requestExit(() =>
+        openAddForm({
+          url: droppedUrl,
+          sourceMode: "url",
+        })
+      );
       return;
     }
 
@@ -532,12 +569,14 @@ export const ReferencesPanel: Component = () => {
       return;
     }
 
-    openAddForm({
-      refType: "audio",
-      sourceMode: "upload",
-      uploadFile: droppedFile,
-      title: defaultAudioTitle(droppedFile.name),
-    });
+    requestExit(() =>
+      openAddForm({
+        refType: "audio",
+        sourceMode: "upload",
+        uploadFile: droppedFile,
+        title: defaultAudioTitle(droppedFile.name),
+      })
+    );
   };
 
   return (
@@ -553,6 +592,7 @@ export const ReferencesPanel: Component = () => {
       aria-label="References drag and drop area"
       data-testid="references-panel"
     >
+      <Confirmation />
       {/* Header with icon and Add Reference button */}
       <div class="flex items-center justify-between mb-2">
         <div class="flex items-center gap-1.5">
@@ -623,9 +663,7 @@ export const ReferencesPanel: Component = () => {
           <ReferenceForm
             storageConfigured={!!storageConfig()}
             saving={isSaving()}
-            onDraftChange={(data) => {
-              liveDraft = data;
-            }}
+            onDraftChange={trackDraft}
             initialData={addDraft()}
             autoOpenTypeSelect={!addDraft()}
             onSubmit={handleCreateReference}
@@ -677,6 +715,8 @@ export const ReferencesPanel: Component = () => {
           >
             <ReferenceForm
               reference={ref()}
+              saving={isSaving()}
+              onDraftChange={trackDraft}
               onSubmit={handleUpdateReference}
               onCancel={handleCancel}
             />

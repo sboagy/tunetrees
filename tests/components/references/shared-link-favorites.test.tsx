@@ -1,4 +1,4 @@
-/** Verify the IrishTune fallback and explicit copy action against SQLite and the grid. */
+/** Verify the IrishTune fallback, legacy ties and shared-reference drafts against SQLite and the grid. */
 import { cleanup, render, screen, waitFor } from "@solidjs/testing-library";
 import userEvent from "@testing-library/user-event";
 import Database from "better-sqlite3";
@@ -203,4 +203,60 @@ it("opens a private draft without inheriting the catalog favorite or writing on 
   screen.getByTestId("reference-cancel-button").click();
   expect(persist).not.toHaveBeenCalled();
   expect(ownedFavorites()).toEqual([{ title: "Recording", public: 0 }]);
+});
+
+it("clears hidden legacy favorites when the displayed personal star is toggled off", async () => {
+  sqlite.exec(
+    "UPDATE reference SET favorite=1, last_modified_at='2025-12-01' WHERE id='mine'"
+  );
+  await show();
+  const winner = await screen.findByRole("button", {
+    name: "Favorite Recording",
+    pressed: true,
+  });
+  winner.click();
+  await screen.findByRole("button", {
+    name: "Favorite IrishTune",
+    pressed: true,
+  });
+  expect(ownedFavorites()).toEqual([]);
+  expect(
+    sqlite
+      .prepare("SELECT id FROM reference WHERE favorite=1 ORDER BY id")
+      .all()
+  ).toEqual([{ id: "catalog" }, { id: "shared" }]);
+});
+
+it("keeps the shared audio type when copying a stream without a file extension", async () => {
+  sqlite.exec(
+    "UPDATE reference SET ref_type='audio', url='https://example.org/stream' WHERE id='shared'"
+  );
+  await show();
+  screen.getByTestId("reference-edit-copy-shared").click();
+  expect(screen.getByTestId("reference-type-select").textContent).toContain(
+    "Audio"
+  );
+  const user = userEvent.setup();
+  await user.type(screen.getByTestId("reference-title-input"), " copy");
+  screen.getByTestId("reference-submit-button").click();
+  await waitFor(() => expect(persist).toHaveBeenCalledOnce());
+  expect(
+    sqlite
+      .prepare(
+        "SELECT title,ref_type,public,favorite FROM reference WHERE user_ref='me' AND url='https://example.org/stream'"
+      )
+      .get()
+  ).toEqual({ title: "Score copy", ref_type: "audio", public: 0, favorite: 0 });
+});
+
+it("closes a clean copy immediately after its changes are undone", async () => {
+  await show();
+  screen.getByTestId("reference-edit-copy-shared").click();
+  const share = screen.getByTestId("reference-public-checkbox");
+  share.click();
+  share.click();
+  screen.getByTestId("reference-cancel-button").click();
+  expect(screen.queryByTestId("reference-form")).toBeNull();
+  expect(screen.queryByText("Discard Changes?")).toBeNull();
+  expect(persist).not.toHaveBeenCalled();
 });

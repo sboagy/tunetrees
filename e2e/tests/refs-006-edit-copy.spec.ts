@@ -42,6 +42,13 @@ test("cancel discards the draft and save leaves the catalog original intact", as
   await expect(page.getByTestId("reference-public-checkbox")).not.toBeChecked();
   await ui.referenceTitleInput.fill("Discard me");
   await ui.referenceCancelButton.click();
+  const confirmation = page.getByRole("dialog", { name: "Discard Changes?" });
+  const keep = confirmation.getByRole("button", { name: "Keep Editing" });
+  await expect(keep).toBeFocused();
+  await keep.click();
+  await expect(ui.referenceTitleInput).toHaveValue("Discard me");
+  await ui.referenceCancelButton.click();
+  await confirmation.getByRole("button", { name: "Discard Changes" }).click();
   await page.waitForLoadState("networkidle", { timeout: 15_000 });
   await expect(ui.referenceForm).toBeHidden();
   await expect(items).toHaveCount(1);
