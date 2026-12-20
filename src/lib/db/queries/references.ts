@@ -3,12 +3,14 @@
  *
  * Complete CRUD operations for tune references (URLs to YouTube, sheet music, etc.)
  * Selects grid title destinations and maintains one favorite per owner and tune.
+ * The catalog default is derived from the tune and never stored as a personal favorite.
  *
  * @module lib/db/queries/references
  */
 
 import { and, asc, desc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import {
+  defaultTuneUrl,
   matchesHostname,
   parseAbsoluteUrl,
   pathHasExtension,
@@ -17,6 +19,7 @@ import { generateId } from "@/lib/utils/uuid";
 import type { SqliteDatabase } from "../client-sqlite";
 import * as schema from "../schema";
 import type { Reference } from "../types";
+import { getTuneForUserById } from "./tunes";
 
 export type { Reference };
 
@@ -79,10 +82,10 @@ export function getFavoriteReferences(db: SqliteDatabase, userId: string) {
   return favorites;
 }
 
-/** Run inside the same transaction as the successful favorite write, including uploads. */
+/** Keep the selected ID when saving a favorite. Omit it to restore the grid default. */
 export function clearOtherFavorites(
   tx: Pick<SqliteDatabase, "update">,
-  selected: Pick<Reference, "id" | "userRef" | "tuneRef">,
+  selected: Pick<Reference, "userRef" | "tuneRef"> & { id?: string },
   now: string
 ) {
   if (!selected.userRef) return;
@@ -99,26 +102,29 @@ export function clearOtherFavorites(
         eq(ref.tuneRef, selected.tuneRef),
         eq(ref.deleted, 0),
         eq(ref.favorite, 1),
-        ne(ref.id, selected.id)
+        selected.id ? ne(ref.id, selected.id) : undefined
       )
     )
     .run();
 }
 
-/**
- * Get all references for a specific tune
- * Returns only non-deleted references, ordered by display order
- *
- * @param db - Database instance
- * @param tuneId - Tune UUID
- * @param userId - Supabase UUID (optional - filters to user's private references if provided)
- * @returns Array of references
- */
+/** Clear legacy ties in one write, scoped to this listener and tune. */
+export async function clearReferenceFavorites(
+  db: SqliteDatabase,
+  tuneRef: string,
+  userRef: string
+) {
+  clearOtherFavorites(db, { tuneRef, userRef }, new Date().toISOString());
+  const { persistDb } = await import("../client-sqlite");
+  await persistDb();
+}
+
+/** Load visible references in display order, marking only the matching catalog default. */
 export async function getReferencesByTune(
   db: SqliteDatabase,
-  tuneId: string, // UUID
+  tuneId: string,
   userId?: string
-): Promise<Reference[]> {
+): Promise<(Reference & { isTitleDefault?: boolean })[]> {
   // Visibility semantics:
   // - owner-owned references: user_ref = userId
   // - system/legacy references: user_ref IS NULL
@@ -136,12 +142,22 @@ export async function getReferencesByTune(
       )
     : or(isNull(schema.reference.userRef), eq(schema.reference.public, 1));
 
-  return db
+  const rows = db
     .select()
     .from(schema.reference)
     .where(and(...baseConditions, visibilityCondition))
     .orderBy(asc(schema.reference.displayOrder), desc(schema.reference.id))
     .all();
+  if (!userId || !rows.some((row) => row.userRef === null)) return rows;
+
+  // The grid uses the tune's origin and effective foreign ID, not a shared
+  // row's favorite flag. A mismatched catalog URL must never clear a favorite.
+  const tune = await getTuneForUserById(db, tuneId, userId);
+  const url = defaultTuneUrl(tune?.primaryOrigin, tune?.idForeign);
+  const match = rows.find((row) => row.userRef === null && row.url === url);
+  return rows.map((row) =>
+    row === match ? { ...row, isTitleDefault: true } : row
+  );
 }
 
 /**

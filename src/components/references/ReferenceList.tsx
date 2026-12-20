@@ -2,12 +2,12 @@
  * ReferenceList Component
  *
  * Display references as clickable links with icons based on type.
- * Includes edit/delete actions and drag-and-drop reordering.
+ * Includes personal favorites, copying shared links, owner actions and reordering.
  *
  * @module components/references/ReferenceList
  */
 
-import { GripVertical, SquarePen, Trash2 } from "lucide-solid";
+import { CopyPlus, GripVertical, SquarePen, Star, Trash2 } from "lucide-solid";
 import {
   type Component,
   createSignal,
@@ -16,10 +16,21 @@ import {
   Show,
 } from "solid-js";
 import { Button } from "@/components/ui/button";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import type { Reference } from "@/lib/db/queries/references";
+import { hasHttpProtocol } from "@/lib/utils/url";
 
 interface ReferenceListProps {
   references: Reference[];
+  favoriteId?: string;
+  defaultId?: string;
+  savingFavorite?: boolean;
+  onToggleFavorite?: (reference: Reference) => Promise<void>;
+  onEditCopy?: (reference: Reference) => void;
   onEdit?: (reference: Reference) => void;
   onDelete?: (referenceId: string) => void;
   onReorder?: (referenceIds: string[]) => void;
@@ -205,18 +216,40 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
   // Render a single reference item
   const ReferenceItem: Component<{ reference: Reference }> = (itemProps) => {
     let titleButton: HTMLButtonElement | undefined;
+    const editable = () =>
+      showActions() && canEditReference(itemProps.reference);
+    const copyable = () =>
+      showActions() && !editable() && hasHttpProtocol(itemProps.reference.url);
+    const visibility = () => {
+      const ref = itemProps.reference;
+      if (!ref.userRef) return "Catalog · Read-only";
+      if (!canEditReference(ref)) return ref.public ? "Public" : "Shared";
+      return showActions() && ref.public ? "Shared with others" : undefined;
+    };
+    const isFavorite = () => props.favoriteId === itemProps.reference.id;
+    const isDefault = () => props.defaultId === itemProps.reference.id;
+    const favoriteHint = () => {
+      if (isDefault())
+        return isFavorite()
+          ? "Default Tune Link"
+          : "Clear Favorites and Use the Default Tune Link";
+      return isFavorite() ? "Clear Favorite" : "Make Favorite";
+    };
+    const starDisabled = () =>
+      props.savingFavorite || (isDefault() && isFavorite());
     const audioSaveState = () =>
       itemProps.reference.refType === "audio"
         ? props.audioSaveState?.(itemProps.reference.id)
         : undefined;
+
     const referenceItemClasses = () => {
       if (draggedRefId() === itemProps.reference.id) {
-        return "list-none flex items-start gap-3 p-3 bg-white dark:bg-gray-800 rounded-lg border transition-all group opacity-50 border-gray-400/50 dark:border-gray-500/50";
+        return "list-none flex items-start gap-1 p-2 bg-white dark:bg-gray-800 rounded-lg border transition-all group opacity-50 border-gray-400/50 dark:border-gray-500/50";
       }
       if (dragOverRefId() === itemProps.reference.id) {
-        return "list-none flex items-start gap-3 p-3 bg-white dark:bg-gray-800 rounded-lg border transition-all group border-blue-400 dark:border-blue-500 bg-blue-50/30 dark:bg-blue-900/20";
+        return "list-none flex items-start gap-1 p-2 bg-white dark:bg-gray-800 rounded-lg border transition-all group border-blue-400 dark:border-blue-500 bg-blue-50/30 dark:bg-blue-900/20";
       }
-      return "list-none flex items-start gap-3 p-3 bg-white dark:bg-gray-800 rounded-lg border transition-all group border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600";
+      return "list-none flex items-start gap-1 p-2 bg-white dark:bg-gray-800 rounded-lg border transition-all group border-gray-200 dark:border-gray-700 hover:border-blue-300 dark:hover:border-blue-600";
     };
 
     return (
@@ -243,21 +276,16 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
           </button>
         </Show>
 
-        {/* Icon */}
-        <div class="text-2xl flex-shrink-0 mt-0.5">
-          {getTypeIcon(itemProps.reference.refType)}
-        </div>
-
         {/* Content */}
         <div class="flex-1 min-w-0">
-          {/* Title row with inline actions */}
+          {/* Keep the star separate from the open action, even on narrow panels. */}
           <div class="flex items-center gap-1">
             <button
               type="button"
               onClick={(e) =>
                 handleOpenReference(itemProps.reference, e.currentTarget)
               }
-              class="flex-1 min-w-0 text-left text-blue-600 dark:text-blue-400 hover:underline font-medium break-words"
+              class="min-w-0 flex-1 break-words text-left font-medium text-blue-600 dark:text-blue-400 hover:underline [@media(any-pointer:coarse)]:min-h-11"
               disabled={audioSaveState() === "retrying"}
               title="Open reference"
               aria-label="Open reference"
@@ -268,6 +296,56 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
               {getReferencePrimaryLabel(itemProps.reference)}
             </button>
 
+            <Show
+              when={
+                showActions() &&
+                (editable() || isDefault()) &&
+                props.onToggleFavorite
+              }
+            >
+              <Tooltip>
+                <TooltipTrigger
+                  as={Button}
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  class="size-8 shrink-0 text-muted-foreground aria-pressed:text-primary [@media(any-pointer:coarse)]:size-11"
+                  aria-label={`Favorite ${getReferencePrimaryLabel(itemProps.reference)}`}
+                  aria-pressed={isFavorite()}
+                  aria-disabled={starDisabled()}
+                  data-testid={`reference-favorite-button-${itemProps.reference.id}`}
+                  onClick={() => {
+                    if (!starDisabled())
+                      return props.onToggleFavorite?.(itemProps.reference);
+                  }}
+                >
+                  <Star
+                    class="size-4"
+                    fill={isFavorite() ? "currentColor" : "none"}
+                    aria-hidden="true"
+                  />
+                </TooltipTrigger>
+                <TooltipContent>{favoriteHint()}</TooltipContent>
+              </Tooltip>
+            </Show>
+          </div>
+
+          <div class="mt-1 flex flex-wrap items-center gap-1">
+            <span class="mr-auto text-xs text-muted-foreground">
+              <span aria-hidden="true">
+                {getTypeIcon(itemProps.reference.refType)}
+              </span>{" "}
+              {getTypeLabel(itemProps.reference.refType)}
+              <Show
+                when={
+                  !props.onToggleFavorite &&
+                  canEditReference(itemProps.reference) &&
+                  itemProps.reference.favorite === 1
+                }
+              >
+                {" · Favorite"}
+              </Show>
+            </span>
             <Show when={audioSaveState()}>
               <Show
                 when={audioSaveState() === "failed"}
@@ -295,15 +373,37 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
                 Retry
               </Button>
             </Show>
-            <Show when={showActions() && canEditReference(itemProps.reference)}>
-              <div class="flex gap-1 flex-shrink-0 opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
-                <Show when={props.onEdit}>
+            <Show when={editable() || (copyable() && props.onEditCopy)}>
+              <div class="flex flex-wrap gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100 transition-opacity">
+                <Show when={copyable() && props.onEditCopy}>
+                  <Tooltip>
+                    <TooltipTrigger
+                      as={Button}
+                      type="button"
+                      disabled={props.savingFavorite}
+                      onClick={() => props.onEditCopy?.(itemProps.reference)}
+                      variant="ghost"
+                      size="icon"
+                      class="size-8 text-primary [@media(any-pointer:coarse)]:size-11"
+                      aria-label="Edit a copy of this reference"
+                      data-testid={`reference-edit-copy-${itemProps.reference.id}`}
+                    >
+                      <CopyPlus class="h-4 w-4" aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipContent class="max-w-60">
+                      Edit a copy. Save creates your own reference and leaves
+                      the original unchanged.
+                    </TooltipContent>
+                  </Tooltip>
+                </Show>
+                <Show when={editable() && props.onEdit}>
                   <Button
                     type="button"
                     onClick={() => props.onEdit!(itemProps.reference)}
+                    disabled={props.savingFavorite}
                     variant="ghost"
                     size="icon"
-                    class="h-7 w-7 !text-blue-600 hover:!text-blue-700 dark:!text-blue-400 dark:hover:!text-blue-300"
+                    class="size-8 text-primary [@media(any-pointer:coarse)]:size-11"
                     title="Edit reference"
                     aria-label="Edit reference"
                     data-testid={`reference-edit-button-${itemProps.reference.id}`}
@@ -312,13 +412,14 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
                   </Button>
                 </Show>
 
-                <Show when={props.onDelete}>
+                <Show when={editable() && props.onDelete}>
                   <Button
                     type="button"
                     onClick={() => props.onDelete!(itemProps.reference.id)}
-                    variant="ghost"
+                    disabled={props.savingFavorite}
+                    variant="destructive-ghost"
                     size="icon"
-                    class="h-7 w-7 !text-red-600 hover:!text-red-700 hover:bg-destructive/10 dark:!text-red-400 dark:hover:!text-red-300"
+                    class="size-8 [@media(any-pointer:coarse)]:size-11"
                     title="Delete reference"
                     aria-label="Delete reference"
                     data-testid={`reference-delete-button-${itemProps.reference.id}`}
@@ -330,28 +431,12 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
             </Show>
           </div>
 
-          {/* Type label */}
-          <div class="text-xs text-gray-500 dark:text-gray-400 mt-1">
-            {getTypeLabel(itemProps.reference.refType)}
-            <Show
-              when={
-                canEditReference(itemProps.reference) &&
-                itemProps.reference.favorite === 1
-              }
-            >
-              {" · Favorite"}
-            </Show>
-          </div>
-          <Show when={!canEditReference(itemProps.reference)}>
+          <Show when={visibility()}>
             <div
-              class="mt-1 text-xs font-medium text-blue-700 dark:text-blue-300"
+              class="mt-1 text-xs font-medium text-primary"
               data-testid={`reference-visibility-badge-${itemProps.reference.id}`}
             >
-              {(() => {
-                if (itemProps.reference.public) return "Public";
-                if (itemProps.reference.userRef) return "Shared";
-                return "System";
-              })()}
+              {visibility()}
             </div>
           </Show>
 

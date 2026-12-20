@@ -3,7 +3,7 @@
  *
  * Sidebar panel for managing tune references.
  * Displays references for the current tune, allows add/edit/delete operations.
- * Supports drag-and-drop reordering.
+ * Saves favorite changes directly from the list and supports drag-and-drop reordering.
  *
  * @module components/references/ReferencesPanel
  */
@@ -20,6 +20,7 @@ import {
   Show,
 } from "solid-js";
 import { toast } from "solid-sonner";
+import { Button } from "@/components/ui/button";
 import { useUserSettingsDialog } from "@/contexts/UserSettingsDialogContext";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { validateByosAudioFile } from "@/lib/byos/audio-validation";
@@ -44,6 +45,7 @@ import { getDb } from "@/lib/db/client-sqlite";
 import { getMediaAssetsByTune } from "@/lib/db/queries/media-assets";
 import {
   type CreateReferenceData,
+  clearReferenceFavorites,
   createReference,
   deleteReference,
   getReferencesByTune,
@@ -216,7 +218,10 @@ export const ReferencesPanel: Component = () => {
     return /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(file.name);
   };
 
+  // A restored tune can arrive before SQLite. Read from the account's published
+  // database as soon as it exists, even if sync is interrupted or BYOS is unset.
   const referenceSource = createMemo(() => ({
+    db: localDb(),
     tuneId: currentTuneId(),
     userId: user()?.id,
     revision: revision(),
@@ -224,28 +229,17 @@ export const ReferencesPanel: Component = () => {
   }));
   const [references, { refetch }] = createResource(
     referenceSource,
-    async ({ tuneId, userId }) => {
-      if (!tuneId || !userId) return [];
-      const rows = await getReferencesByTune(getDb(), tuneId, userId);
-      // Older clients allowed more than one favorite. Show the same winner
-      // as the grid without rewriting any records just by viewing the tune.
-      const selected = favoriteFor(tuneId)?.id;
-      return rows.map((row) =>
-        row.userRef === userId && row.favorite === 1 && row.id !== selected
-          ? { ...row, favorite: 0 }
-          : row
-      );
-    }
+    ({ db, tuneId, userId }) =>
+      db && tuneId && userId ? getReferencesByTune(db, tuneId, userId) : null
   );
   const [mediaAssets, { refetch: refetchMediaAssets }] = createResource(
     referenceSource,
-    async ({ tuneId, userId }) => {
-      if (!tuneId || !userId) return [];
-      return getMediaAssetsByTune(getDb(), tuneId, userId);
-    }
+    ({ db, tuneId, userId }) =>
+      db && tuneId && userId ? getMediaAssetsByTune(db, tuneId, userId) : null
   );
 
   const reloadReferences = async () => {
+    setFavoriteFailure(undefined);
     refreshFavorites();
     await Promise.all([refetch(), refetchMediaAssets()]);
   };
@@ -256,10 +250,73 @@ export const ReferencesPanel: Component = () => {
     );
   });
   const canManageReference = (reference: Reference) =>
-    reference.userRef === currentUserId();
+    !!reference.userRef && reference.userRef === currentUserId();
   const canReorderReferences = createMemo(() =>
     (references() ?? []).every((reference) => canManageReference(reference))
   );
+
+  // Use the grid's winner even for older databases with duplicate favorites.
+  // Refreshing only that selection keeps the focused list button mounted.
+  const defaultId = createMemo(
+    () => references()?.find((row) => row.isTitleDefault)?.id
+  );
+  const favoriteId = () => {
+    const tune = currentTuneId();
+    return tune ? (favoriteFor(tune)?.id ?? defaultId()) : undefined;
+  };
+  const [savingFavorite, setSavingFavorite] = createSignal(false);
+  const [favoriteFailure, setFavoriteFailure] = createSignal<{
+    owner: string;
+    reference: Reference;
+    favorite: boolean;
+  }>();
+  const currentFavoriteFailure = () => {
+    const failure = favoriteFailure();
+    return failure?.reference.tuneRef === currentTuneId() &&
+      failure.owner === currentUserId()
+      ? failure
+      : undefined;
+  };
+
+  const saveFavorite = async (reference: Reference, favorite: boolean) => {
+    const owner = currentUserId();
+    const db = localDb();
+    const useDefault = reference.id === defaultId();
+    if (
+      !owner ||
+      !db ||
+      (!canManageReference(reference) && !(useDefault && favorite)) ||
+      reference.tuneRef !== currentTuneId() ||
+      savingFavorite()
+    )
+      return;
+
+    setSavingFavorite(true);
+    setFavoriteFailure(undefined);
+    try {
+      if (useDefault) {
+        await clearReferenceFavorites(db, reference.tuneRef, owner);
+        return;
+      }
+      const saved = await updateReference(
+        db,
+        reference.id,
+        { favorite },
+        owner
+      );
+      if (!saved) {
+        toast.error("This reference is no longer available.");
+        await refetch();
+      }
+    } catch {
+      // Persistence can fail after SQLite committed. Retry the requested value
+      // explicitly so a second attempt never toggles a committed change back.
+      setFavoriteFailure({ owner, reference, favorite });
+    } finally {
+      refreshFavorites();
+      setSavingFavorite(false);
+    }
+  };
 
   const mediaUrlLabelsByReferenceId = createMemo(() => {
     return new Map(
@@ -397,7 +454,10 @@ export const ReferencesPanel: Component = () => {
 
   // Handle edit button click
   const handleEditClick = (reference: Reference) => {
-    setEditingReference(reference);
+    setEditingReference({
+      ...reference,
+      favorite: reference.id === favoriteId() ? 1 : 0,
+    });
     setAddDraft(undefined);
     setIsAdding(false); // Close add form if open
   };
@@ -503,11 +563,28 @@ export const ReferencesPanel: Component = () => {
             class={`${fontClasses().text} font-medium text-gray-700 dark:text-gray-300`}
             data-testid="references-count"
           >
-            {references()?.length || 0}{" "}
-            {references()?.length === 1 ? "reference" : "references"}
+            <Show when={references()} fallback="References">
+              {(rows) => (
+                <>
+                  {rows().length}{" "}
+                  {rows().length === 1 ? "reference" : "references"}
+                </>
+              )}
+            </Show>
           </h4>
         </div>
-        <Show when={currentTuneId() && !isAdding() && !editingReference()}>
+        <Show when={savingFavorite()}>
+          <output class="text-sm text-muted-foreground">Saving…</output>
+        </Show>
+        <Show
+          when={
+            currentTuneId() &&
+            localDb() &&
+            !isAdding() &&
+            !editingReference() &&
+            !savingFavorite()
+          }
+        >
           <button
             type="button"
             onClick={() => openAddForm()}
@@ -535,7 +612,7 @@ export const ReferencesPanel: Component = () => {
           >
             Configure storage
           </button>
-          <Show when={!storageConfig()}>
+          <Show when={localDb() && !storageConfig()}>
             <output
               class="mb-2 block text-sm text-muted-foreground"
               data-testid="byos-storage-warning"
@@ -618,7 +695,7 @@ export const ReferencesPanel: Component = () => {
       </Show>
 
       {/* Loading state */}
-      <Show when={references.loading}>
+      <Show when={currentTuneId() && !references()}>
         <p
           class={`${fontClasses().text} text-gray-500 dark:text-gray-400`}
           data-testid="references-loading"
@@ -628,10 +705,43 @@ export const ReferencesPanel: Component = () => {
       </Show>
 
       {/* References list */}
-      <Show when={!isAdding() && !editingReference()}>
+      <Show when={!isAdding() && !editingReference() && references()}>
         <div data-testid="references-list-drop-target">
+          <Show when={currentFavoriteFailure()}>
+            {(failure) => (
+              <div role="alert" class="mb-2 text-sm text-destructive">
+                Couldn’t confirm the favorite was saved.{" "}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    saveFavorite(failure().reference, failure().favorite)
+                  }
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+          </Show>
           <ReferenceList
             references={references() || []}
+            favoriteId={favoriteId()}
+            defaultId={defaultId()}
+            savingFavorite={savingFavorite()}
+            onToggleFavorite={(ref) =>
+              saveFavorite(ref, ref.id !== favoriteId())
+            }
+            onEditCopy={(ref) =>
+              openAddForm({
+                sourceMode: "url",
+                url: ref.url,
+                title: ref.title ?? "",
+                comment: ref.comment ?? "",
+                refType: ref.refType ?? "website",
+                public: false,
+                favorite: false,
+              })
+            }
             onEdit={handleEditClick}
             onDelete={handleDeleteReference}
             onOpenReference={(ref, invoker) =>

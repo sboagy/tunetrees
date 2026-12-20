@@ -3,7 +3,7 @@
  */
 import { Show, useContext } from "solid-js";
 import { ReferenceContext } from "@/components/references/ReferenceContext";
-import { hasHttpProtocol } from "@/lib/utils/url";
+import { defaultTuneUrl, hasHttpProtocol } from "@/lib/utils/url";
 
 interface TuneTitleProps {
   tuneId: string;
@@ -23,9 +23,7 @@ export function TuneTitle(props: TuneTitleProps) {
   const href = () => {
     const url = favorite()?.url;
     if (url && hasHttpProtocol(url)) return url;
-    if (props.primaryOrigin === "irishtune.info" && props.idForeign)
-      return `https://www.irishtune.info/tune/${props.idForeign}/`;
-    return undefined;
+    return defaultTuneUrl(props.primaryOrigin, props.idForeign);
   };
   const actionClass = `cursor-pointer text-left text-blue-700 dark:text-blue-300 hover:underline focus-visible:outline-2 focus-visible:outline-ring [@media(any-pointer:coarse)]:min-h-11 [@media(any-pointer:coarse)]:min-w-11 ${props.stacked ? "pointer-events-auto relative z-20" : "font-semibold"}`;
   return (
