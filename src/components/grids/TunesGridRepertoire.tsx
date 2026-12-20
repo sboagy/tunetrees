@@ -27,6 +27,7 @@ import { getGoals } from "../../lib/db/queries/user-settings";
 import { getViewColumnDescriptions } from "../../lib/db/queries/view-column-meta";
 import * as schema from "../../lib/db/schema";
 import { filterRowsBySelectedTuneIds } from "../../lib/tune-sets/filter";
+import { PracticePin } from "../practice/PracticePin";
 import { RhythmDialog } from "../rhythm/RhythmDialog";
 import { GridStatusMessage } from "./GridStatusMessage";
 import {
@@ -344,6 +345,14 @@ export const TunesGridRepertoire: Component<ITunesGridRepertoireProps> = (
             columnVisibility={columnVisibility()}
             onColumnVisibilityChange={setColumnVisibility}
             cellCallbacks={{
+              renderPin: (id, title) => (
+                <PracticePin
+                  userId={props.userId}
+                  repertoireId={currentRepertoireId()!}
+                  tuneId={id}
+                  title={title}
+                />
+              ),
               onRecallEvalChange: props.onRecallEvalChange,
               onGoalChange: props.onGoalChange,
               onScheduledChange: props.onScheduledChange,

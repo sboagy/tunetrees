@@ -1037,7 +1037,23 @@ export function getRepertoireColumns(
     },
   ];
 
-  // Insert practice columns after Structure (index 7) and before Status
+  if (callbacks?.renderPin)
+    catalogColumns.splice(2, 0, {
+      id: "practicePin",
+      meta: { headerLabel: "Pin" },
+      header: () => <StaticHeader title="Pin" />,
+      cell: ({ row }) =>
+        row.original.rowKind === "tune_set"
+          ? null
+          : callbacks.renderPin?.(
+              getTuneIdFromRow(row.original),
+              row.original.title ?? "Tune"
+            ),
+      size: 62,
+      minSize: 62,
+      enableResizing: false,
+      enableSorting: false,
+    });
   return [
     ...catalogColumns, // select, id, title, type, mode, structure, incipit, genre
     ...practiceColumns,
@@ -1059,7 +1075,7 @@ export function getScheduledColumns(
     // Bucket (Due Today, Lapsed, New, Old Lapsed)
     {
       id: "bucket",
-      accessorFn: (row) => row.bucket || "Due Today",
+      accessorFn: (row) => row.bucket ?? "Due Today",
       meta: {
         headerLabel: "Bucket",
         description:
@@ -1067,7 +1083,8 @@ export function getScheduledColumns(
       },
       header: ({ column }) => <SortableHeader column={column} title="Bucket" />,
       cell: (info) => {
-        const value = (info.getValue() as string) || "Due Today";
+        const value = info.getValue() as string;
+        if (!value) return null;
         const colors: Record<string, string> = {
           "Due Today":
             "bg-green-100 dark:bg-green-900/30 text-green-800 dark:text-green-200",
@@ -1145,11 +1162,27 @@ export function getScheduledColumns(
     },
   ];
 
-  // Combine: id, practice-specific, then core tune columns (no select checkbox for practice grid)
+  const instruments: ColumnDef<any>[] = callbacks?.renderInstruments
+    ? [
+        {
+          id: "instruments",
+          meta: { headerLabel: "Instrument" },
+          header: () => <StaticHeader title="Instrument" />,
+          cell: ({ row }) =>
+            callbacks.renderInstruments?.(getTuneIdFromRow(row.original)),
+          size: 128,
+          minSize: 112,
+          maxSize: 160,
+          enableSorting: false,
+        },
+      ]
+    : [];
+  const prefix = callbacks?.renderPin ? 3 : 2;
   return [
-    baseColumns[1], // id
-    ...practiceSpecificColumns, // Bucket, Evaluation, Goal
-    ...baseColumns.slice(2),
+    ...baseColumns.slice(0, prefix),
+    ...instruments,
+    ...practiceSpecificColumns,
+    ...baseColumns.slice(prefix),
   ];
 }
 

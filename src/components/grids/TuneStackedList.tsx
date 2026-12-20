@@ -671,6 +671,25 @@ export const TuneStackedList = (props: ITuneStackedListProps) => {
 
                     {/* Row 2: Type + Mode badges + purpose-specific interactive control */}
                     <div class="mt-1 flex flex-wrap items-center gap-1.5">
+                      <Show
+                        when={
+                          !isTuneSet &&
+                          (props.cellCallbacks?.renderPin ||
+                            props.cellCallbacks?.renderInstruments)
+                        }
+                      >
+                        <div class="pointer-events-auto relative z-20 flex items-center gap-1">
+                          {isColVisible("practicePin") &&
+                            props.cellCallbacks?.renderPin?.(
+                              String(itemId),
+                              title
+                            )}
+                          {isColVisible("instruments") &&
+                            props.cellCallbacks?.renderInstruments?.(
+                              String(itemId)
+                            )}
+                        </div>
+                      </Show>
                       <Show when={isColVisible("type")}>
                         <div class="pointer-events-auto relative z-20">
                           <TypeBadge

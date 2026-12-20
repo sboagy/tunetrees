@@ -9,13 +9,13 @@
  * - Spacebar to reveal/hide notation
  * - Number keys 1-4 to select evaluation
  * - Progress indicator (N of M)
- * - Respects "Show Submitted" filter
+ * - Respects "Show Submitted" and offers instrument selection for combined practice
  *
  * @module components/practice/FlashcardView
  */
 
 import { ChevronLeft, ChevronRight } from "lucide-solid";
-import type { Accessor, Component } from "solid-js";
+import type { Accessor, Component, JSX } from "solid-js";
 import {
   createEffect,
   createMemo,
@@ -39,6 +39,7 @@ export interface FlashcardViewProps {
   tunes: Accessor<ITuneOverview[]>;
   /** Queue order before Show Submitted and tune-set filtering. */
   fullQueue?: Accessor<ITuneOverview[]>;
+  renderInstrument?: (id: string) => JSX.Element;
   onRecallEvalChange?: (tuneId: string, value: string) => void;
   fieldVisibility?: FlashcardFieldVisibilityByFace;
   // Shared evaluation state (same as TunesGridScheduled)
@@ -217,7 +218,7 @@ export const FlashcardView: Component<FlashcardViewProps> = (props) => {
         class="flex-shrink-0 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 px-6 py-3"
         data-testid="flashcard-header"
       >
-        <div class="flex items-center justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div
             class="text-sm text-gray-600 dark:text-gray-400"
             data-testid="flashcard-counter"
@@ -231,6 +232,11 @@ export const FlashcardView: Component<FlashcardViewProps> = (props) => {
             </span>
           </div>
 
+          <Show when={props.renderInstrument && currentTune()?.id} keyed>
+            {(id) => (
+              <div class="w-32 max-w-full">{props.renderInstrument?.(id)}</div>
+            )}
+          </Show>
           {/* Keyboard Shortcuts Help */}
           <div class="hidden md:flex items-center gap-4 text-xs text-gray-500 dark:text-gray-400">
             <span>
