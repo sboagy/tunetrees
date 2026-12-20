@@ -330,6 +330,16 @@ finish during teardown. Any new outbox ID requires another review. Clearing the
 database removes its sync timestamp, so the replacement worker starts a full
 download. Reset waits for that exchange and checks readiness before reporting success.
 
+On first sign-in and after reset, `sync/profile-bootstrap.ts` creates a local
+`user_profile` for foreign keys with capture suppressed and an epoch timestamp.
+That lets even an old server profile restore the saved storage destination.
+Before gathering uploads, the first authenticated sync checks the Worker for
+the owner when it sees this placeholder or pending dependent edits without a
+profile edit. Only a completed lookup with no owner queues a profile for
+creation. Failed lookups retry with sync. Ordinary profile edits still use the
+outbox. As with other concurrent edits, the lookup and upload are separate
+requests, so two devices creating the same new account profile can race.
+
 ### Table Metadata Overrides
 
 TuneTrees uses `tableMeta` overrides to keep app-specific semantics out of oosync core:

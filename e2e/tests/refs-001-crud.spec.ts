@@ -324,7 +324,9 @@ test.describe("REFS-001: References CRUD Operations", () => {
     await expect(page.getByText(/valid URL/i)).toBeVisible({ timeout: 5000 });
   });
 
-  test("should cancel reference creation", async () => {
+  test("should confirm cancellation of an unsaved reference", async ({
+    page,
+  }) => {
     // Click Add button to create a new reference
     await ttPage.referencesAddButton.click();
 
@@ -336,8 +338,11 @@ test.describe("REFS-001: References CRUD Operations", () => {
     // Enter a URL
     await ttPage.referenceUrlInput.fill("https://example.com");
 
-    // Cancel
     await ttPage.referenceCancelButton.click();
+    const confirmation = page.getByRole("dialog", { name: "Discard Changes?" });
+    await expect(confirmation).toBeVisible({ timeout: 10_000 });
+    await confirmation.getByRole("button", { name: "Discard Changes" }).click();
+    await page.waitForLoadState("networkidle", { timeout: 15_000 });
 
     // Verify form is closed
     await expect(ttPage.referenceForm).not.toBeVisible();

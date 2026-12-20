@@ -1,3 +1,4 @@
+/** Shows local notes for the selected tune and handles editing, media and reordering. */
 import {
   GripVertical,
   Plus,
@@ -10,6 +11,7 @@ import {
 import {
   type Component,
   createEffect,
+  createMemo,
   createResource,
   createSignal,
   For,
@@ -116,7 +118,7 @@ const ResolvedNoteContent: Component<{
  */
 export const NotesPanel: Component = () => {
   const { currentTuneId } = useCurrentTune();
-  const { session, user } = useAuth();
+  const { session, user, localDb, remoteSyncDownCompletionVersion } = useAuth();
   const { sidebarFontSize } = useUIPreferences();
   const currentUserId = () => user()?.id ?? null;
 
@@ -136,12 +138,23 @@ export const NotesPanel: Component = () => {
   const [draggedNoteId, setDraggedNoteId] = createSignal<string | null>(null);
   const [dragOverNoteId, setDragOverNoteId] = createSignal<string | null>(null);
 
-  // Load notes for current tune
-  const [notes, { refetch }] = createResource(currentTuneId, async (tuneId) => {
-    if (!tuneId) return [];
-    const db = getDb();
-    return await getNotesByTune(db, tuneId);
-  });
+  // A background refresh replaces the list rows. Keep the editor mounted
+  // until the user finishes, then catch up with any downloads.
+  const notesRevision = createMemo(
+    (previous: number) =>
+      editingNoteId() ? previous : remoteSyncDownCompletionVersion(),
+    0
+  );
+
+  // Tune selection can be restored before the account's local database is ready.
+  const [notes, { refetch }] = createResource(
+    () => ({
+      db: localDb(),
+      tuneId: currentTuneId(),
+      sync: notesRevision(),
+    }),
+    ({ db, tuneId }) => (db && tuneId ? getNotesByTune(db, tuneId) : null)
+  );
   const canManageNote = (note: { userRef: string | null }) => {
     // Do not treat matching nulls as ownership while auth/user state is still loading.
     const userId = currentUserId();
@@ -368,10 +381,16 @@ export const NotesPanel: Component = () => {
             class={`${fontClasses().text} font-medium text-gray-700 dark:text-gray-300`}
             data-testid="notes-count"
           >
-            {notes()?.length || 0} {notes()?.length === 1 ? "note" : "notes"}
+            <Show when={notes()} fallback="Notes">
+              {(rows) => (
+                <>
+                  {rows().length} {rows().length === 1 ? "note" : "notes"}
+                </>
+              )}
+            </Show>
           </h4>
         </div>
-        <Show when={currentTuneId() && !isAdding()}>
+        <Show when={currentTuneId() && localDb() && !isAdding()}>
           <button
             type="button"
             onClick={() => setIsAdding(true)}
@@ -442,7 +461,7 @@ export const NotesPanel: Component = () => {
       </Show>
 
       {/* Loading state */}
-      <Show when={notes.loading}>
+      <Show when={currentTuneId() && !notes()}>
         <p
           class={`${fontClasses().text} text-gray-500 dark:text-gray-400`}
           data-testid="notes-loading"

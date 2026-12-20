@@ -90,6 +90,10 @@ import {
   type SyncCompletion,
   type SyncProblem,
 } from "../sync/practice-sync-status";
+import {
+  createProfileAnchor,
+  prepareProfileUpload,
+} from "../sync/profile-bootstrap";
 import { createResetDownload } from "../sync/reset-download";
 import { assertResetReview, type ResetReview } from "../sync/reset-review";
 
@@ -373,78 +377,6 @@ function isUserAnonymous(user: User | null): boolean {
     user.identities?.length === 1 &&
     user.identities[0]?.provider === "anonymous";
   return hasNoEmail && (hasNoIdentities || hasOnlyAnonymousIdentity);
-}
-
-function getDisplayNameFromAuthUser(authUser: User): string | null {
-  const metadataName = authUser.user_metadata?.name;
-  if (typeof metadataName === "string" && metadataName.trim().length > 0) {
-    return metadataName;
-  }
-  return authUser.email?.split("@")[0] ?? null;
-}
-
-const PROFILE_DEPENDENT_PENDING_TABLES = [
-  "daily_practice_queue",
-  "goal",
-  "group_member",
-  "media_asset",
-  "note",
-  "practice_record",
-  "prefs_scheduling_options",
-  "prefs_spaced_repetition",
-  "reference",
-  "repertoire",
-  "repertoire_tune",
-  "setlist",
-  "table_state",
-  "table_transient_data",
-  "tag",
-  "tune",
-  "tune_override",
-  "tune_set",
-  "user_genre_selection",
-  "user_group",
-] as const;
-
-async function repairMissingUserProfileOutboxItem(
-  db: SqliteDatabase,
-  userId: string
-): Promise<void> {
-  const pendingProfileRows = db.all<{ count: number }>(sql`
-    SELECT COUNT(*) AS count
-    FROM sync_push_queue
-    WHERE table_name = 'user_profile'
-      AND row_id = ${userId}
-      AND status IN ('pending', 'failed', 'in_progress')
-  `);
-  if (Number(pendingProfileRows[0]?.count ?? 0) > 0) return;
-
-  const dependentTableList = PROFILE_DEPENDENT_PENDING_TABLES.map(
-    (tableName) => `'${tableName}'`
-  ).join(", ");
-  const pendingDependentRows = db.all<{ count: number }>(
-    sql.raw(`
-    SELECT COUNT(*) AS count
-    FROM sync_push_queue
-    WHERE table_name IN (${dependentTableList})
-      AND status IN ('pending', 'failed', 'in_progress')
-  `)
-  );
-  if (Number(pendingDependentRows[0]?.count ?? 0) === 0) return;
-
-  db.run(sql`
-    INSERT INTO sync_push_queue (id, table_name, row_id, operation, changed_at)
-    VALUES (
-      lower(hex(randomblob(16))),
-      'user_profile',
-      ${userId},
-      'UPDATE',
-      strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-    )
-  `);
-  markSyncBaselineEvent("local-db:user-profile-outbox-repaired", {
-    userId,
-  });
 }
 
 // ---------------------------------------------------------------------------
@@ -802,22 +734,10 @@ const TTInner: ParentComponent = (props) => {
   ): Promise<{ id: string; created: boolean }> {
     const existingId = await getUserInternalIdFromLocalDb(db, authUser.id);
     if (existingId) {
-      await repairMissingUserProfileOutboxItem(db, existingId);
       return { id: existingId, created: false };
     }
 
-    const { userProfile } = await import("@/lib/db/schema");
-    const now = new Date().toISOString();
-    await db.insert(userProfile).values({
-      id: authUser.id,
-      name: getDisplayNameFromAuthUser(authUser),
-      email: authUser.email ?? null,
-      srAlgType: "fsrs",
-      deleted: 0,
-      syncVersion: 1,
-      lastModifiedAt: now,
-      deviceId: "local",
-    });
+    await createProfileAnchor(db, authUser);
 
     markSyncBaselineEvent("local-db:user-profile-anchor-created", {
       userId: authUser.id,
@@ -997,7 +917,11 @@ const TTInner: ParentComponent = (props) => {
     await captureSyncBaselineSnapshot("before-sync-worker", db, authUserId);
     if (!isCurrentStartup()) return;
 
+    let checkProfile = !isAnonymousUser;
     let firstSyncCompletionHandled = false;
+    // An anonymous database can already hold usable offline practice data.
+    const waitingForFirstDownload = () =>
+      !isAnonymousUser && !initialSyncComplete();
     const signalAffectedChangeCategories = (affectedTables?: string[]) => {
       try {
         if (!affectedTables || affectedTables.length === 0) {
@@ -1297,6 +1221,14 @@ const TTInner: ParentComponent = (props) => {
       notifyError: (message: string) => {
         if (!isCurrentSync()) return;
         resetDownload?.onStartupError();
+        // During startup the service notifies only after exhausting retries.
+        // Release the loading state without claiming that Practice is ready.
+        if (waitingForFirstDownload()) {
+          firstSyncCompletionHandled = true;
+          setInitialSyncComplete(true);
+          setRemoteSyncDownCompletionVersion((prev) => prev + 1);
+          triggerAllViewSignals();
+        }
         const title = firstRejectedUploadTitle(message);
         if (title) {
           toast.error(title, {
@@ -1321,6 +1253,16 @@ const TTInner: ParentComponent = (props) => {
         assertRequestOwner();
         const overrides = await requestOverridesProvider();
         assertRequestOwner();
+        if (checkProfile) {
+          await prepareProfileUpload(
+            db,
+            authUserId,
+            rhizome.session(),
+            assertRequestOwner
+          );
+          assertRequestOwner();
+          checkProfile = false;
+        }
         return overrides;
       },
       onSyncComplete: async (result: SyncCompletion) => {
@@ -1369,6 +1311,15 @@ const TTInner: ParentComponent = (props) => {
           }
         }
         if (!isCurrentSync()) return;
+        // A failed attempt is already visible in sync status. Until the
+        // service finishes startup, the catalog may still be empty. A held
+        // stream can end startup with the legacy download complete.
+        if (
+          waitingForFirstDownload() &&
+          !result.success &&
+          !result.rowSync?.legacyComplete
+        )
+          return;
         const isFirstSyncCompletion = !firstSyncCompletionHandled;
         if (isFirstSyncCompletion) firstSyncCompletionHandled = true;
 
