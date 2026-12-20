@@ -5,7 +5,7 @@
  * Wrapper handles:
  * - Evaluation state staging and callbacks
  * - Data transformation for grid display
- * - Minimal stats footer
+ * - Selection, removal, pins, instrument controls and the stats footer
  */
 
 import {
@@ -16,17 +16,23 @@ import {
   createSignal,
   Show,
 } from "solid-js";
+import { toast } from "solid-sonner";
 import { useAuth } from "../../lib/auth/AuthContext";
-import { useCurrentRepertoire } from "../../lib/context/CurrentRepertoireContext";
 import { useCurrentTune } from "../../lib/context/CurrentTuneContext";
 import { getGoals } from "../../lib/db/queries/user-settings";
 import { getViewColumnDescriptions } from "../../lib/db/queries/view-column-meta";
 import { useSidebarResize } from "../layout/SidebarResizeContext";
+import { PracticePin } from "../practice/PracticePin";
+import { QueueRemoval, type RemovalScope } from "../practice/QueueRemoval";
 import { RhythmDialog } from "../rhythm/RhythmDialog";
 import { GridStatusMessage } from "./GridStatusMessage";
 import { TunesGrid } from "./TunesGrid";
-import type { VisibilityState } from "./tanstack-table";
-import type { IGridBaseProps, ITuneOverview } from "./types";
+import type { Table, VisibilityState } from "./tanstack-table";
+import type {
+  ICellEditorCallbacks,
+  IGridBaseProps,
+  ITuneOverview,
+} from "./types";
 
 // Sync re-reads the flat SQLite view even when none of these rows changed.
 // Replacing TanStack's data in that case remounts focused cells and their menus.
@@ -47,12 +53,34 @@ function samePracticeRows<T extends object>(previous: T[], next: T[]) {
 }
 
 export const TunesGridScheduled: Component<
-  IGridBaseProps & Required<Pick<IGridBaseProps, "getEvaluationModel">>
+  IGridBaseProps &
+    Pick<ICellEditorCallbacks, "renderInstruments"> & {
+      removal?: RemovalScope;
+      selectionScope?: string;
+      progress?: string;
+      activeRepertoire?: (id: string) => string;
+    } & Required<Pick<IGridBaseProps, "getEvaluationModel">>
 > = (props) => {
   // No direct staging here; parent handles DB side-effects.
   const { localDb, repertoireListChanged, remoteSyncDownCompletionVersion } =
     useAuth();
-  const { currentRepertoireId } = useCurrentRepertoire();
+  const [grid, setGrid] = createSignal<Table<ITuneOverview>>();
+  const selected = createMemo(
+    () =>
+      grid()
+        ?.getSelectedRowModel()
+        .flatRows.map((r) => r.original) ?? []
+  );
+  let lastScope: string | undefined;
+  createEffect(() => {
+    const scope = props.selectionScope;
+    if (scope !== lastScope) {
+      lastScope = scope;
+      if (selected().length)
+        toast.info("Selection cleared for the new queue or filter.");
+      grid()?.resetRowSelection();
+    }
+  });
   const { currentTuneId, setCurrentTuneId } = useCurrentTune();
 
   // When the sidebar is bottom-docked, use the sticky footer as the resize
@@ -74,9 +102,9 @@ export const TunesGridScheduled: Component<
     }
   );
 
-  // Column visibility: ensure select column hidden and only valid keys propagate
+  // Keep the checkbox column visible for queue membership actions.
   const [columnVisibility, setColumnVisibility] = createSignal<VisibilityState>(
-    { select: false }
+    { select: !!props.removal }
   );
   createEffect(() => {
     props.onColumnVisibilityChange?.(columnVisibility());
@@ -114,7 +142,10 @@ export const TunesGridScheduled: Component<
         return {
           ...entry,
           tune_id: entry.id, // PracticeListStagedRow uses 'id' field
-          bucket: bucketNames[entry.bucket] || "Due Today",
+          bucket:
+            props.renderInstruments && !entry.queue_entry_id
+              ? ""
+              : bucketNames[entry.bucket] || "Due Today",
           // Override recall_eval with local state if user has made a selection.
           // Otherwise, fall back to DB-staged value from the joined VIEW (table_transient_data).
           recall_eval:
@@ -192,12 +223,18 @@ export const TunesGridScheduled: Component<
     if (isLoading()) return "loading" as const;
     return "success" as const;
   };
+  const progress = () =>
+    props.progress ??
+    `${tunes().length} tune${tunes().length === 1 ? "" : "s"} due`;
   const gridStatusTitle = () => {
     if (isLoading()) return "Loading practice queue...";
+    if (props.renderInstruments) return "No Tunes in These Queues";
     return "All Caught Up!";
   };
   const gridStatusDescription = () => {
     if (isLoading()) return "Syncing your scheduled tunes.";
+    if (props.renderInstruments)
+      return "Choose Add More to include extra tunes.";
     return "No tunes are due for practice right now.";
   };
   // Positive-named computed to avoid negated condition in Show's when prop
@@ -205,49 +242,72 @@ export const TunesGridScheduled: Component<
 
   return (
     <div class="h-full flex flex-col">
-      {/* Show grid when data is available */}
-      <Show
-        when={gridReady()}
-        fallback={
-          <GridStatusMessage
-            variant={gridStatusVariant()}
-            title={gridStatusTitle()}
-            description={gridStatusDescription()}
+      <Show when={props.removal}>
+        {(scope) => (
+          <QueueRemoval
+            scope={scope()}
+            userId={props.userId}
+            selected={gridReady() ? selected() : []}
+            clear={() => grid()?.resetRowSelection()}
           />
-        }
-      >
-        <TunesGrid
-          tablePurpose="scheduled"
-          userId={props.userId}
-          repertoireId={currentRepertoireId() || undefined}
-          data={tunes()}
-          columnDescriptions={columnDescriptions()}
-          currentRowId={currentTuneId() || undefined}
-          enableColumnReorder={true}
-          enableRowSelection={false}
-          onRowClick={(row) => handleRowClick(row)}
-          onRowDoubleClick={(row) => handleRowDoubleClick(row)}
-          columnVisibility={columnVisibility()}
-          onColumnVisibilityChange={setColumnVisibility}
-          cellCallbacks={{
-            onRecallEvalChange: handleRecallEvalChange,
-            getEvaluationModel: props.getEvaluationModel,
-            onPracticeAgain: props.onPracticeAgain,
-            onRetryEvaluation: props.onRetryEvaluation,
-            getRecallEvalOpen,
-            setRecallEvalOpen,
-            onGoalChange: props.onGoalChange,
-            onScheduledChange: props.onScheduledChange,
-            goals: () => goalsData() ?? [],
-            onTypeBadgeClick: (params) => setRhythmDialog(params),
-          }}
-          onTableReady={(tbl) => {
-            props.onTableReady?.(tbl as any);
-            props.onTableInstanceChange?.(tbl as any);
-          }}
-        />
+        )}
       </Show>
-
+      <div class="min-h-0 flex-1">
+        <Show
+          when={gridReady()}
+          fallback={
+            <GridStatusMessage
+              variant={gridStatusVariant()}
+              title={gridStatusTitle()}
+              description={gridStatusDescription()}
+            />
+          }
+        >
+          <TunesGrid
+            tablePurpose="scheduled"
+            userId={props.userId}
+            repertoireId={props.repertoireId}
+            data={tunes()}
+            columnDescriptions={columnDescriptions()}
+            currentRowId={currentTuneId() || undefined}
+            enableColumnReorder={true}
+            enableRowSelection={!!props.removal}
+            onRowClick={(row) => handleRowClick(row)}
+            onRowDoubleClick={(row) => handleRowDoubleClick(row)}
+            columnVisibility={columnVisibility()}
+            onColumnVisibilityChange={setColumnVisibility}
+            cellCallbacks={{
+              renderInstruments: props.renderInstruments,
+              renderPin: (id, title) => (
+                <PracticePin
+                  userId={props.userId}
+                  repertoireId={
+                    props.activeRepertoire?.(id) ?? props.repertoireId!
+                  }
+                  title={title}
+                  tuneId={id}
+                  disabled={!!props.removal?.blocked}
+                />
+              ),
+              onRecallEvalChange: handleRecallEvalChange,
+              getEvaluationModel: props.getEvaluationModel,
+              onPracticeAgain: props.onPracticeAgain,
+              onRetryEvaluation: props.onRetryEvaluation,
+              getRecallEvalOpen,
+              setRecallEvalOpen,
+              onGoalChange: props.onGoalChange,
+              onScheduledChange: props.onScheduledChange,
+              goals: () => goalsData() ?? [],
+              onTypeBadgeClick: (params) => setRhythmDialog(params),
+            }}
+            onTableReady={(tbl) => {
+              setGrid(tbl as unknown as Table<ITuneOverview>);
+              props.onTableReady?.(tbl as any);
+              props.onTableInstanceChange?.(tbl as any);
+            }}
+          />
+        </Show>
+      </div>
       {/* Sticky Footer with Stats.
           When the sidebar is bottom-docked, resizeHandlers() is non-null and
           the entire footer bar doubles as the resize drag handle. A centered
@@ -258,9 +318,7 @@ export const TunesGridScheduled: Component<
         fallback={
           <div class="sticky bottom-0 z-10 bg-gray-100 dark:bg-gray-800 border-t border-gray-300 dark:border-gray-600 px-4 py-2">
             <div class="flex items-center justify-between text-xs text-gray-600 dark:text-gray-400">
-              <span>
-                {tunes().length} tune{tunes().length === 1 ? "" : "s"} due
-              </span>
+              <span>{progress()}</span>
             </div>
           </div>
         }
@@ -275,9 +333,7 @@ export const TunesGridScheduled: Component<
             aria-label="Drag to resize sidebar"
           >
             <div class="flex items-center justify-between text-xs text-gray-600 dark:text-gray-400">
-              <span>
-                {tunes().length} tune{tunes().length === 1 ? "" : "s"} due
-              </span>
+              <span>{progress()}</span>
             </div>
           </button>
         )}

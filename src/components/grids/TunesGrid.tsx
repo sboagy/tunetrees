@@ -1,3 +1,4 @@
+/** Shared virtualized tune grid with per-view layout and session-scoped practice selection. */
 import {
   type ColumnOrderState,
   type ColumnPinningState,
@@ -203,6 +204,22 @@ export const TunesGrid = (<T extends { id: string | number }>(
         seen.add(mapped);
         out.push(mapped);
       }
+      // TanStack appends unknown columns after the entire saved order. Keep
+      // the new controls close to the action while respecting custom positions.
+      if (out.length && allowedColumnIds.has("practicePin")) {
+        if (props.tablePurpose === "scheduled" && !seen.has("select"))
+          out.unshift("select");
+        if (!seen.has("practicePin"))
+          out.splice(out.indexOf("select") + 1, 0, "practicePin");
+        if (allowedColumnIds.has("instruments") && !seen.has("instruments")) {
+          const rating = out.indexOf("evaluation");
+          out.splice(
+            rating < 0 ? out.indexOf("practicePin") + 1 : rating,
+            0,
+            "instruments"
+          );
+        }
+      }
       return out;
     };
 
@@ -302,7 +319,9 @@ export const TunesGrid = (<T extends { id: string | number }>(
   };
 
   const [rowSelection, setRowSelection] = createSignal<RowSelectionState>(
-    compactRowSelection(initialState.rowSelection || {})
+    props.tablePurpose === "scheduled"
+      ? {}
+      : compactRowSelection(initialState.rowSelection || {})
   );
 
   const toColumnPinningState = (
@@ -490,6 +509,10 @@ export const TunesGrid = (<T extends { id: string | number }>(
           : undefined
       )
     );
+    if (props.tablePurpose === "scheduled") {
+      setRowSelection({});
+      return;
+    }
     if (loaded?.rowSelection) {
       if (Object.keys(loaded.rowSelection).length > 0) {
         console.log(
@@ -732,7 +755,13 @@ export const TunesGrid = (<T extends { id: string | number }>(
       allowedColumnIds
     );
     setViewModeOverride(normalizeViewMode(merged.viewMode));
-    if (merged.columnVisibility) setColumnVisibility(merged.columnVisibility);
+    if (merged.columnVisibility)
+      setColumnVisibility({
+        ...merged.columnVisibility,
+        ...(props.tablePurpose === "scheduled" && {
+          select: !!props.enableRowSelection,
+        }),
+      });
     if (merged.columnOrder?.length) setColumnOrder(merged.columnOrder);
     if (merged.columnSizing && Object.keys(merged.columnSizing).length)
       setColumnSizing(merged.columnSizing);
@@ -792,11 +821,26 @@ export const TunesGrid = (<T extends { id: string | number }>(
   // DOM (never unmounted), so the ref is set once at mount and never changes.
   let containerRef: HTMLDivElement | undefined;
 
-  const currentRows = createMemo(() => table.getRowModel().rows);
+  // Sort the combined grid when the musician asks to sort, then hold the
+  // displayed order while individual rows change instrument, goal or rating.
+  let priorSort: SortingState | undefined;
+  let priorOrder: string[] = [];
+  const currentRows = createMemo(() => {
+    const rows = table.getRowModel().rows;
+    if (!props.cellCallbacks?.renderInstruments) return rows;
+    if (priorSort === sorting() && priorOrder.length === rows.length) {
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      if (priorOrder.every((id) => byId.has(id)))
+        return priorOrder.map((id) => byId.get(id)!);
+    }
+    priorSort = sorting();
+    priorOrder = rows.map((row) => row.id);
+    return rows;
+  });
   const stackedListData = createMemo<IStackedListRow[]>(() =>
     currentRows().map((row) => {
       const originalRow = row.original as IStackedListRow & {
-        rowKind?: IStackedListRow["stacked_kind"];
+        rowKind?: NonNullable<IStackedListRow["stacked_kind"]>;
       };
 
       return {
@@ -898,7 +942,7 @@ export const TunesGrid = (<T extends { id: string | number }>(
   createEffect(() => {
     const state = {
       sorting: sorting(),
-      rowSelection: rowSelection(),
+      rowSelection: props.tablePurpose === "scheduled" ? {} : rowSelection(),
       columnSizing: columnSizing(),
       columnOrder: columnOrder(),
       columnVisibility: columnVisibility(),
@@ -1141,6 +1185,70 @@ export const TunesGrid = (<T extends { id: string | number }>(
       ? " bg-emerald-100/80 dark:bg-emerald-950/45"
       : " bg-white dark:bg-gray-900";
   };
+
+  function renderBodyRow(rowIndex: number) {
+    // Use stable column identities so the browser never has
+    // to move the focused instrument button between cells.
+    const initial = currentRows()[rowIndex];
+    if (!initial) return null;
+    const currentRow = () => currentRows()[rowIndex] ?? initial;
+    const cells = createMemo(() => currentRow().getVisibleCells());
+    const columns = createMemo(() => cells().map((c) => c.column));
+    const currentRowProps = () => props.getRowProps?.(currentRow().original);
+    const currentRowMatchId = () => {
+      const original = currentRow().original as T & {
+        tune_id?: string | number | null;
+      };
+      return original.tune_id ?? currentRow().original.id;
+    };
+    const currentRowIsSelected = () =>
+      props.currentRowId === currentRowMatchId();
+    const highlightClass = () =>
+      currentRowIsSelected()
+        ? "cursor-pointer transition-colors dark:bg-blue-900/25 bg-blue-50 hover:bg-blue-100 dark:hover:bg-gray-800/50 border-t-2 border-b-2 border-blue-200 dark:border-blue-600/25"
+        : "cursor-pointer transition-colors bg-emerald-100/80 hover:bg-emerald-100 border-t border-b border-emerald-200/70 dark:bg-emerald-950/45 dark:hover:bg-emerald-900/40 dark:border-emerald-800/60";
+    const trClass = () =>
+      rowBelongsToSet(currentRow().original) || currentRowIsSelected()
+        ? highlightClass()
+        : ROW_CLASSES;
+    return (
+      <tr
+        class={`${trClass()} ${currentRowProps()?.class ?? ""}`.trim()}
+        onClick={() => props.onRowClick?.(currentRow().original)}
+        onDblClick={() => props.onRowDoubleClick?.(currentRow().original)}
+        data-index={rowIndex}
+        draggable={currentRowProps()?.draggable}
+        data-testid={currentRowProps()?.["data-testid"]}
+        data-setlist-item-id={currentRowProps()?.["data-setlist-item-id"]}
+        onDragStart={currentRowProps()?.onDragStart}
+        onDragEnd={currentRowProps()?.onDragEnd}
+        onDragOver={currentRowProps()?.onDragOver}
+        onDrop={currentRowProps()?.onDrop}
+      >
+        <For each={columns()}>
+          {(column, index) => {
+            const cell = () => cells()[index()];
+            const instrument =
+              column.id === "instruments" &&
+              props.cellCallbacks?.renderInstruments;
+            return (
+              <td
+                class={`${CELL_CLASSES}${getPinnedCellBgClass(
+                  cell(),
+                  currentRow().original
+                )}${getPinnedBorderClass(column)}`}
+                style={getPinnedCellStyle(column, column.getSize())}
+              >
+                {instrument
+                  ? instrument(String(initial.original.id))
+                  : renderCellContent(cell())}
+              </td>
+            );
+          }}
+        </For>
+      </tr>
+    );
+  }
 
   return (
     <div class="h-full flex flex-col">
@@ -1385,72 +1493,16 @@ export const TunesGrid = (<T extends { id: string | number }>(
               <For each={rowVirtualizer.getVirtualItems()}>
                 {(virtualRow) => {
                   const row = () => currentRows()[virtualRow.index];
-                  const getProps = (r: ReturnType<typeof row>) => {
-                    if (!r) return undefined;
-                    return props.getRowProps?.(r.original);
-                  };
-
                   return (
-                    <Show when={row()} keyed>
-                      {(currentRow) => {
-                        if (!currentRow) return null;
-                        const currentRowProps = () => getProps(currentRow);
-                        const currentRowMatchId = () => {
-                          const original = currentRow.original as T & {
-                            tune_id?: string | number | null;
-                          };
-                          return original.tune_id ?? currentRow.original.id;
-                        };
-                        const currentRowIsSelected = () =>
-                          props.currentRowId === currentRowMatchId();
-                        const highlightClass = () =>
-                          currentRowIsSelected()
-                            ? "cursor-pointer transition-colors dark:bg-blue-900/25 bg-blue-50 hover:bg-blue-100 dark:hover:bg-gray-800/50 border-t-2 border-b-2 border-blue-200 dark:border-blue-600/25"
-                            : "cursor-pointer transition-colors bg-emerald-100/80 hover:bg-emerald-100 border-t border-b border-emerald-200/70 dark:bg-emerald-950/45 dark:hover:bg-emerald-900/40 dark:border-emerald-800/60";
-                        const trClass = () =>
-                          rowBelongsToSet(currentRow.original) ||
-                          currentRowIsSelected()
-                            ? highlightClass()
-                            : ROW_CLASSES;
-                        return (
-                          <tr
-                            class={`${trClass()} ${currentRowProps()?.class ?? ""}`.trim()}
-                            onClick={() =>
-                              props.onRowClick?.(currentRow.original)
-                            }
-                            onDblClick={() =>
-                              props.onRowDoubleClick?.(currentRow.original)
-                            }
-                            data-index={virtualRow.index}
-                            draggable={currentRowProps()?.draggable}
-                            data-testid={currentRowProps()?.["data-testid"]}
-                            data-setlist-item-id={
-                              currentRowProps()?.["data-setlist-item-id"]
-                            }
-                            onDragStart={currentRowProps()?.onDragStart}
-                            onDragEnd={currentRowProps()?.onDragEnd}
-                            onDragOver={currentRowProps()?.onDragOver}
-                            onDrop={currentRowProps()?.onDrop}
-                          >
-                            <For each={currentRow.getVisibleCells()}>
-                              {(cell) => (
-                                <td
-                                  class={`${CELL_CLASSES}${getPinnedCellBgClass(
-                                    cell,
-                                    currentRow.original
-                                  )}${getPinnedBorderClass(cell.column)}`}
-                                  style={getPinnedCellStyle(
-                                    cell.column,
-                                    cell.column.getSize()
-                                  )}
-                                >
-                                  {renderCellContent(cell)}
-                                </td>
-                              )}
-                            </For>
-                          </tr>
-                        );
-                      }}
+                    <Show
+                      when={
+                        props.cellCallbacks?.renderInstruments
+                          ? row()?.id
+                          : row()
+                      }
+                      keyed
+                    >
+                      {(_identity) => renderBodyRow(virtualRow.index)}
                     </Show>
                   );
                 }}

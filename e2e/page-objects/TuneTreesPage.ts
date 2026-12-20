@@ -1308,7 +1308,9 @@ export class TuneTreesPage {
     const leave = this.page.getByRole("alertdialog");
     await expect(leave.or(current)).toBeVisible({ timeout: timeoutMs });
     if (await leave.isVisible())
-      await leave.getByRole("button", { name: /Today’s Queue/ }).click();
+      await leave
+        .getByRole("button", { name: /^(Start New Queue|Open Today’s Queue)$/ })
+        .click();
     await this.page.waitForLoadState("networkidle", { timeout: 15000 });
     await expect(current).toBeVisible({ timeout: timeoutMs });
     await picker.getByRole("button", { name: "Close dialog" }).click();

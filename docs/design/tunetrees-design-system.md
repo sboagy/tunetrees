@@ -84,6 +84,7 @@ For dialog editors, follow the [IBM Carbon transactional modal pattern](https://
 | Play/Pause, Stop, Previous/Next | Name the next action; media sliders expose value/units |
 | Drag handle (`GripVertical`) | “Reorder [item]”; provide T6 move actions; announce move results, no invented pressed/expanded state |
 | Mobile navigation (`Menu`), panel toggle (`PanelLeft`/`PanelRight`) | “Navigation” or “[panel name] panel”; `aria-expanded` and `aria-controls` |
+| Practice pin (`Pin`) | Name the tune and new-queue scope. Use `aria-pressed` for the pinned state. |
 | Current tune (`PanelRightOpen`) | “Show [tune] in panels”; `aria-current="true"` only for the current tune, per T2 |
 | Favorite reference (`Star`) | “Favorite [reference]” with `aria-pressed`. Keep the star visible on personal references and the catalog entry matching the default tune link, per T2a. |
 | Formatting (e.g. Bold, Italic) | Stable command name; `aria-pressed` for toggle formatting; dialog-opening commands expose popup semantics instead |
@@ -235,6 +236,10 @@ Use [Button](../../src/components/ui/button.tsx), [confirmation](../../src/compo
 Component documentation describes props, composition, and examples and links to rule IDs here. It must not define a competing interaction policy. Add reusable behavior to shared primitives instead of overriding styles/handlers in each caller. Preserve SolidJS, local-first, performance, and selector requirements in [src/AGENTS.md](../../src/AGENTS.md).
 
 ## 11. Exceptions and maintenance
+
+Practice uses one toolbar and one queue picker across single and combined queues. Selecting a queue updates the selection and tune preview in place. The picker stays open until the musician activates Close/X. Backdrop clicks and Escape leave it open. Nested confirmations and help retain their own dismissal behavior.
+
+The practice queue prototype (#1047, #1048) uses compact pin and instrument controls in tune grids to preserve title and rating space. Show the configured short name for the repertoire or the full name with an ellipsis when space runs out. Include a key for rating marks. Use a radio menu with the active repertoire checked and an explicit action to add membership. On narrow screens use a labeled native picker. Give both controls the tune name and show full repertoire names and rating states in the options. Review this scoped A2 exception after phone and desktop trials, especially with several repertoires for one instrument.
 
 Approved exceptions: the blocked-upgrade recovery confirmation may use filled destructive for explicitly discarding an account’s entire local database and recovery backup; T5 filter-dialog commit vocabulary; E6 Settings shell and independent Goals record dialogs; C3 evaluation arrays; V2 categorical chart and goal-identity palettes; A3 filled destructive for account-wide irreversible deletion. No blanket grandfathering for existing screens. New exceptions need scope, rationale, and review condition here; a comment saying “matches existing UI” is insufficient. When changing policy, update affected references and acceptance expectations together. Keep rules here, examples in component documentation, and audit findings in the Q1 tracking destination so this file stays compact.
 

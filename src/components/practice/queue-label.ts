@@ -1,3 +1,4 @@
+/** Shared practice toolbar dates and disambiguation for saved queues on the same day. */
 import {
   type ActiveQueueWindowSummary,
   sameQueueDestination,
@@ -31,21 +32,26 @@ export function ambiguousCreation(
   );
 }
 
+export function practiceQueueLabel(queueDate: string) {
+  const date = new Date(`${queueDate}T12:00:00`).toLocaleDateString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+  });
+  return `Practice Queue · ${date}`;
+}
+
 export function queueLabel(
   window: ActiveQueueWindowSummary | null | undefined,
   windows: readonly ActiveQueueWindowSummary[]
 ) {
   if (!window) return "Select Practice Queue";
-  const date = new Date(`${window.queueDate}T12:00:00`).toLocaleDateString(
-    undefined,
-    { weekday: "short", month: "short", day: "numeric" }
-  );
   const siblings = windows.filter(
     (other) =>
       other.queueDate === window.queueDate &&
       !sameQueueDestination(window, other)
   );
-  const label = `Practice Queue · ${date}`;
+  const label = practiceQueueLabel(window.queueDate);
   if (!siblings.length) return label;
   const zone = window.queueTimeZone ?? "timezone unknown";
   if (!siblings.some((other) => other.queueTimeZone === window.queueTimeZone))

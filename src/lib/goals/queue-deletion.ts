@@ -1,4 +1,4 @@
-/** Snapshot a single queue for confirmation, then recheck it before removing its drafts and retiring its entries. */
+/** Review exact entries before retiring a whole queue or removing selected tunes. */
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { SqliteDatabase } from "../db/client-sqlite";
 import { practiceTimestampSql } from "../db/practice-history-sql";
@@ -11,6 +11,8 @@ import type { QueueWindow } from "../utils/practice-day";
 import { normalizePracticeTimestamp as utc } from "../utils/practice-history";
 import { forgetQueue, readEmptyWindows } from "../utils/queue-date-storage";
 
+import { clearPracticeEvaluationDraft } from "./staging";
+
 export interface DeleteQueueAction {
   kind: "delete";
   windowStart: string;
@@ -22,11 +24,12 @@ const changed =
 
 /** Read the whole window, including retired entries and repeat drafts. No
  * date-default resolution, grid filtering or counts as a proxy for identity. */
-export function reviewQueueDeletion(
+function reviewWindow(
   db: SqliteDatabase,
   owner: string,
   repertoire: string,
-  target: QueueWindow
+  target: QueueWindow,
+  selected?: ReadonlySet<string>
 ) {
   const window = readQueueWindows(db, owner, repertoire).find((w) =>
     sameQueueDestination(w, target)
@@ -41,7 +44,7 @@ export function reviewQueueDeletion(
   const timestamp = sql.raw(
     practiceTimestampSql("daily_practice_queue.window_start_utc")
   );
-  const entries = db
+  const all = db
     .select()
     .from(dailyPracticeQueue)
     .where(
@@ -53,6 +56,13 @@ export function reviewQueueDeletion(
     )
     .orderBy(dailyPracticeQueue.id)
     .all();
+  const entries = selected
+    ? all.filter((row) => row.active === 1 && selected.has(row.id))
+    : all;
+  if (selected && (!selected.size || entries.length !== selected.size))
+    throw new Error(
+      "The selected entries changed. Review the queue and try again."
+    );
   const ids = entries.map((entry) => entry.id);
   const drafts = db
     .select()
@@ -69,10 +79,32 @@ export function reviewQueueDeletion(
   const marker = readEmptyWindows(owner, repertoire).find(
     (w) => utc(w.windowStartUtc) === start
   );
+  return {
+    entries,
+    drafts,
+    ids,
+    all,
+    start,
+    snapshot: JSON.stringify({ owner, repertoire, marker, entries, drafts }),
+  };
+}
+
+export function reviewQueueDeletion(
+  db: SqliteDatabase,
+  owner: string,
+  repertoire: string,
+  target: QueueWindow
+) {
+  const { ids, drafts, start, snapshot } = reviewWindow(
+    db,
+    owner,
+    repertoire,
+    target
+  );
   const action: DeleteQueueAction = {
     kind: "delete",
     windowStart: start,
-    snapshot: JSON.stringify({ owner, repertoire, marker, entries, drafts }),
+    snapshot,
   };
   return {
     action,
@@ -125,4 +157,71 @@ export function deleteReviewedQueue(
   }
   forgetQueue(owner, repertoire, window.windowStartUtc);
   return review.ids.length > 0;
+}
+
+export interface RemoveQueueEntries {
+  kind: "remove";
+  windowStart: string;
+  ids: string[];
+  snapshot: string;
+}
+
+export function reviewEntryRemoval(
+  db: SqliteDatabase,
+  owner: string,
+  repertoire: string,
+  target: QueueWindow,
+  selected: readonly string[]
+) {
+  const { ids, drafts, start, snapshot } = reviewWindow(
+    db,
+    owner,
+    repertoire,
+    target,
+    new Set(selected)
+  );
+  const action: RemoveQueueEntries = {
+    kind: "remove",
+    windowStart: start,
+    ids,
+    snapshot,
+  };
+  return {
+    action,
+    ratings: drafts
+      .filter((d) => d.evaluationId || d.recallEval || d.practiced)
+      .map((d) => d.queueEntryId),
+  };
+}
+
+/** Called inside the queue command transaction. Keep notes, purpose and completed event links. */
+export function removeReviewedEntries(
+  db: SqliteDatabase,
+  userId: string,
+  repertoireId: string,
+  window: QueueWindow,
+  action: RemoveQueueEntries,
+  stamp: string
+) {
+  const selected = new Set(action.ids);
+  const review = reviewWindow(db, userId, repertoireId, window, selected);
+  if (
+    review.snapshot !== action.snapshot ||
+    action.windowStart !== review.start
+  )
+    throw new Error(
+      "The selected entries changed. Review their ratings before removing them."
+    );
+  for (const draft of review.drafts) clearPracticeEvaluationDraft(db, draft);
+  db.update(dailyPracticeQueue)
+    .set({
+      active: 0,
+      // Only unused outcomes can represent an explicit skip. Preserve recorded outcomes.
+      outcome: sql.raw(`coalesce(${dailyPracticeQueue.outcome.name}, 'skip')`),
+      lastModifiedAt: stamp,
+      syncVersion: sql.raw(`${dailyPracticeQueue.syncVersion.name} + 1`),
+    })
+    .where(inArray(dailyPracticeQueue.id, review.ids))
+    .run();
+  return review.all.filter((row) => row.active === 1 && !selected.has(row.id));
 }

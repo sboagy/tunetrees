@@ -46,6 +46,7 @@ export interface PracticeSubmitProps {
 }
 
 export interface PracticeSubmitState {
+  hasUnsavedSubmission: Accessor<boolean>;
   submitError: Accessor<string>;
   againNotice: Accessor<string>;
   recovery: Accessor<GoalPracticeRecoveryError | null>;
@@ -424,6 +425,7 @@ export function usePracticeSubmit(
   };
 
   return {
+    hasUnsavedSubmission: () => !!submitError() && !!retry,
     submitError,
     againNotice,
     recovery,

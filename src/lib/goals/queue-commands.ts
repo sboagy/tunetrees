@@ -1,3 +1,4 @@
+/** Serialize queue changes and retry failed local saves without repeating mutations. */
 import type { SqliteDatabase } from "../db/client-sqlite";
 import {
   defaultQueueForDate,
@@ -64,6 +65,8 @@ export async function runGoalQueueCommand(
   action: GoalQueueAction,
   isCurrent: () => boolean
 ): Promise<GoalQueueResult> {
+  if (action.kind === "remove" && !request.window)
+    throw new Error("Select a saved queue before removing tunes.");
   if (action.kind === "delete" && !request.window)
     throw new Error("Select a saved practice queue to delete.");
   const timeZone = request.timeZone ?? deviceTimeZone();

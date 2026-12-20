@@ -1,3 +1,4 @@
+/** Scope staging, optimistic choices and retries to one repertoire and queue window. */
 import { and, eq } from "drizzle-orm";
 import {
   type Accessor,
@@ -15,6 +16,7 @@ import { changePracticeGoals } from "../../lib/goals/assignment";
 import type { PracticeEvaluationModel } from "../../lib/goals/practice-session";
 import { readPracticeSession } from "../../lib/goals/practice-session";
 import { prepareLadderDuePreviews } from "../../lib/goals/preview";
+import type { readGoalRepertoireSnapshot } from "../../lib/goals/resolve";
 import {
   clearGoalPracticeEvaluation,
   stageGoalPracticeEvaluation,
@@ -28,6 +30,13 @@ export interface PracticeEvaluationsProps {
   filteredPracticeList: Accessor<ITuneOverview[]>;
   userId: Accessor<string | null>;
   windowStart: Accessor<string>;
+  unqueuedDefinition?: (
+    id: string
+  ) =>
+    | ReturnType<
+        ReturnType<typeof readGoalRepertoireSnapshot>["resolveAssignment"]
+      >
+    | undefined;
   settingsVersion?: Accessor<unknown>;
   isSubmitting?: Accessor<boolean>;
   incrementPracticeListStagedChanged: () => void;
@@ -47,6 +56,7 @@ export interface PracticeEvaluationsState {
   evaluationsCount: Accessor<number>;
   handleRecallEvalChange: (tuneId: string, evaluation: string) => Promise<void>;
   handleGoalChange: (tuneId: string, goal: string | null) => Promise<void>;
+  forgetRemoved: (ids: string[]) => void;
   prepareClearEvaluations: () => () => void;
 }
 
@@ -425,17 +435,39 @@ export function usePracticeEvaluations(
   };
 
   return {
+    forgetRemoved(ids) {
+      const removed = new Set(ids);
+      for (const id of ids) {
+        attempted.delete(id);
+        revisions.delete(id);
+      }
+      setRepeating(
+        (prev) => new Set([...prev].filter((id) => !removed.has(id)))
+      );
+      setOverrides((prev) =>
+        Object.fromEntries(
+          Object.entries(prev).filter(([id]) => !removed.has(id))
+        )
+      );
+      setErrors((prev) =>
+        Object.fromEntries(
+          Object.entries(prev).filter(([id]) => !removed.has(id))
+        )
+      );
+      setRevision((v) => v + 1);
+    },
     getEvaluationModel: (tuneId) => {
       const state = session();
       const row = state.rows.get(tuneId);
+      const definition = row?.definition ?? props.unqueuedDefinition?.(tuneId);
       const submittedLabel = row?.submittedLabel ?? "Not available";
       const override = evaluations()[tuneId];
       const hasDraft =
         override === undefined ? !!row?.draft?.evaluationId : !!override;
       return {
-        choices: row?.definition.config.evaluations ?? [],
+        choices: definition?.config.evaluations ?? [],
         loadDuePreviews:
-          row?.definition.config.scheduler.id === "builtin:interval-ladder"
+          definition?.config.scheduler.id === "builtin:interval-ladder"
             ? async () => {
                 const db = props.localDb(),
                   userId = props.userId(),
@@ -467,7 +499,7 @@ export function usePracticeEvaluations(
           requests().has(`goal:${tuneId}`) ||
           !!props.isSubmitting?.(),
         error: errors()[tuneId] || state.error || undefined,
-        unavailable: !row,
+        unavailable: !definition,
       };
     },
     practiceAgain: (tuneId) => {

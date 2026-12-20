@@ -23,6 +23,7 @@ import {
   createMemo,
   createResource,
   createSignal,
+  For,
   onCleanup,
   Show,
 } from "solid-js";
@@ -32,12 +33,17 @@ import { buildDefaultTuneSetName } from "@/lib/tune-sets/name";
 import { useAuth } from "../../lib/auth/AuthContext";
 import { useCurrentTuneSet } from "../../lib/context/CurrentTuneSetContext";
 import { getDb, persistDb } from "../../lib/db/client-sqlite";
-import { removeTuneFromRepertoire } from "../../lib/db/queries/repertoires";
+import {
+  addTunesToRepertoireBulk,
+  getUserRepertoires,
+  removeTuneFromRepertoire,
+} from "../../lib/db/queries/repertoires";
 import {
   addTunesToTuneSet,
   createTuneSetFromTunes,
   getPersonalTuneSets,
 } from "../../lib/db/queries/tune-sets";
+import { practiceInstruments } from "../../lib/goals/combined-queue";
 import { runGoalQueueCommand } from "../../lib/goals/queue-commands";
 import {
   offerGoalQueueSaveRecovery,
@@ -187,6 +193,54 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
     selectedRows().map((row) => row.original.title ?? "")
   );
 
+  const [copy, setCopy] = createSignal<{ ids: string[]; owner: string }>();
+  const [copyProblem, setCopyProblem] = createSignal("");
+  const [copying, setCopying] = createSignal(false);
+  const [targets] = createResource(copy, async (selection) => {
+    const db = localDb();
+    if (!db) return [];
+    return practiceInstruments(
+      await getUserRepertoires(db, selection.owner)
+    ).filter((r) => r.repertoireId !== props.repertoireId);
+  });
+  function chooseRepertoire() {
+    const owner = user()?.id;
+    if (!owner) return;
+    setShowOverflowMenu(false);
+    setCopyProblem("");
+    setCopy({ ids: getSelectedTuneIds(), owner });
+  }
+  async function copyTo(repertoireId: string) {
+    const selection = copy(),
+      db = localDb();
+    if (!selection || copying() || !db || selection.owner !== user()?.id)
+      return;
+    setCopying(true);
+    try {
+      const result = await addTunesToRepertoireBulk(
+        db,
+        repertoireId,
+        selection.ids,
+        selection.owner
+      );
+      // Bulk addition persists changes itself. A retry after a disk error
+      // may find every tune already present in the in-memory database.
+      if (!result.added) await persistDb();
+      if (selection.owner !== user()?.id || localDb() !== db) return;
+      incrementRepertoireListChanged();
+      setCopy(undefined);
+      props.table?.resetRowSelection();
+      toast.success(
+        `${result.added} added. ${result.skipped} already in the repertoire.`
+      );
+    } catch {
+      setCopyProblem(
+        "Could not save to the repertoire. Retry the same destination."
+      );
+    } finally {
+      setCopying(false);
+    }
+  }
   const defaultTuneSetName = createMemo(() =>
     buildDefaultTuneSetName(selectedTuneTitles())
   );
@@ -230,7 +284,7 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
   const reviewLabel = () => {
     const target = reviewTarget();
     if (!target) return "Add To Review";
-    if (!target.destination) return "Start Today’s Queue and Add to Review";
+    if (!target.destination) return "Start New Queue and Add to Review";
     return `Add to Review · ${target.destination.queueDate} (${target.destination.queueTimeZone ?? "timezone unknown"})`;
   };
 
@@ -555,6 +609,14 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
               </button>
 
               <button
+                class={mobileMenuItemClasses}
+                type="button"
+                disabled={!hasSelectedRows()}
+                onClick={chooseRepertoire}
+              >
+                Add to Another Repertoire
+              </button>
+              <button
                 type="button"
                 data-testid="repertoire-add-to-tune-set-button"
                 class={mobileMenuItemClasses}
@@ -662,6 +724,11 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
                 <span>{reviewLabel()}</span>
               </button>
 
+              <Show when={hasSelectedRows()}>
+                <Button variant="outline" onClick={chooseRepertoire}>
+                  Add to Another Repertoire ({selectedTuneIds().length})
+                </Button>
+              </Show>
               <div class={TOOLBAR_SEARCH_CONTAINER}>
                 <Search class={TOOLBAR_SEARCH_ICON} aria-hidden="true" />
                 <input
@@ -803,6 +870,61 @@ export const RepertoireToolbar: Component<RepertoireToolbarProps> = (props) => {
         />
       </Show>
 
+      <Show when={copy()} keyed>
+        {(selection) => (
+          <AlertDialog
+            open
+            onOpenChange={(open) => {
+              if (!open && !copying()) setCopy(undefined);
+            }}
+          >
+            <AlertDialogContent
+              class="w-[calc(100vw-2rem)] max-w-md"
+              onPointerDownOutside={(e) => e.preventDefault()}
+            >
+              <AlertDialogTitle>Add to Another Repertoire</AlertDialogTitle>
+              <AlertDialogDescription>
+                Choose where to add {selection.ids.length} selected tunes. The
+                originals stay in this repertoire.
+              </AlertDialogDescription>
+              <Button
+                variant="outline"
+                disabled={copying()}
+                onClick={() => setCopy(undefined)}
+              >
+                Cancel
+              </Button>
+              <Show when={targets.error || copyProblem()}>
+                <p role="alert">
+                  {copyProblem() ||
+                    "Could not load repertoires. Close and retry."}
+                </p>
+              </Show>
+              <Show
+                when={!targets.error && !targets.loading}
+                fallback={
+                  <Show when={targets.loading}>Loading repertoires…</Show>
+                }
+              >
+                <For
+                  each={targets()}
+                  fallback={<p>Create another repertoire first.</p>}
+                >
+                  {(item) => (
+                    <Button
+                      variant="outline"
+                      disabled={copying()}
+                      onClick={() => void copyTo(item.repertoireId)}
+                    >
+                      Add to {item.label}
+                    </Button>
+                  )}
+                </For>
+              </Show>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
+      </Show>
       <AddTuneDialog
         open={showAddTuneDialog()}
         onOpenChange={setShowAddTuneDialog}

@@ -44,7 +44,7 @@ function setup(props: Partial<QueueDateSelectorProps> = {}) {
   });
 }
 
-it("focuses the dialog, contains Tab navigation, and restores the opener after Escape", async () => {
+it("contains Tab navigation and keeps the picker open on Escape until Close is activated", async () => {
   const user = userEvent.setup();
   setup();
   const opener = screen.getByRole("button", { name: "Choose queue" });
@@ -57,13 +57,15 @@ it("focuses the dialog, contains Tab navigation, and restores the opener after E
   await user.tab();
   expect(document.activeElement).toBe(help);
   await user.keyboard("{Escape}");
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Close dialog" }));
   await vi.waitFor(() => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
 });
 
-it("dismisses from the backdrop and restores focus", async () => {
+it("keeps the picker open on backdrop clicks and restores focus on Close", async () => {
   const user = userEvent.setup();
   setup();
   const opener = screen.getByRole("button", { name: "Choose queue" });
@@ -72,6 +74,8 @@ it("dismisses from the backdrop and restores focus", async () => {
     pointerType: "mouse",
     button: 0,
   });
+  expect(screen.getByRole("dialog")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Close dialog" }));
   await vi.waitFor(() => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);
@@ -161,7 +165,7 @@ it("retries a failed save inside the picker without allocating a second queue", 
     }),
   });
   await user.click(screen.getByRole("button", { name: "Choose queue" }));
-  await user.click(screen.getByRole("button", { name: "Start Today’s Queue" }));
+  await user.click(screen.getByRole("button", { name: "Start New Queue" }));
   expect(screen.getByRole("alert").textContent).toBe("Disk full");
   await user.click(
     within(screen.getByRole("dialog")).getByRole("button", {
