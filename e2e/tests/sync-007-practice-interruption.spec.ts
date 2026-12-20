@@ -101,7 +101,9 @@ test("interrupts an open queue, keeps the draft through Cancel and resumes on co
     await dialog.getByRole("button", { name: "Cancel" }).click();
     await expect(rating).toBeDisabled(ready);
   } finally {
-    await page.unroute(endpoint);
+    // A background sync can still be awaiting route.fetch() when we cancel.
+    // Let it fulfill before removing interception and restoring connectivity.
+    await page.unrouteAll({ behavior: "wait" });
     await setOfflineForTest(context, false);
     finish();
     // Restore a healthy exchange even if a UI assertion fails.

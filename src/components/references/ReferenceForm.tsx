@@ -2,7 +2,7 @@
  * ReferenceForm Component
  *
  * Form for creating or editing tune references.
- * Includes URL validation and auto-detection of reference type.
+ * Validates URLs and detects types for new links while preserving copied or restored types.
  *
  * @module components/references/ReferenceForm
  */
@@ -289,14 +289,17 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
     if (currentUrl && isValidUrl(currentUrl)) {
       setUrlError(null);
 
-      // Auto-detect type if not manually changed
-      if (!props.reference || !refType()) {
+      // A copy or restored draft can describe audio even without a file extension.
+      if (!props.reference && !props.initialData?.refType) {
         const detectedType = detectReferenceType(currentUrl);
         setRefType(detectedType);
       }
 
       // Auto-suggest title if empty
-      if (!title()) {
+      if (
+        !title() &&
+        currentUrl !== (props.reference?.url ?? props.initialData?.url)
+      ) {
         const suggestedTitle = extractTitleFromUrl(currentUrl);
         setTitle(suggestedTitle);
       }
@@ -369,6 +372,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
           <Button
             type="button"
             onClick={props.onCancel}
+            disabled={props.saving}
             variant="outline"
             size="sm"
             class={fontClasses().textSmall}
