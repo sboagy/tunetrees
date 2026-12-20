@@ -35,6 +35,15 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 let ttPage: TuneTreesPage;
 let currentDate: Date;
 
+// Pins and saved column preferences change the position of Title and Type.
+async function repertoireCells(column: "Title" | "Type") {
+  const index = await ttPage.getColumnIndexByHeaderText(
+    "tunes-grid-repertoire",
+    column
+  );
+  return ttPage.getRows("repertoire").locator(`td:nth-child(${index + 1})`);
+}
+
 test.describe("OFFLINE-002: Repertoire Tab Offline CRUD", () => {
   test.beforeEach(async ({ page, context, testUser }) => {
     ttPage = new TuneTreesPage(page);
@@ -128,59 +137,42 @@ test.describe("OFFLINE-002: Repertoire Tab Offline CRUD", () => {
     // Go offline
     await goOffline(page);
 
-    const getTitles = async (): Promise<string[]> => {
-      return await ttPage.getRows("repertoire").evaluateAll((rows) =>
-        rows.map((row) => {
-          const cells = row.querySelectorAll("td");
-          return (cells[1]?.textContent ?? "").trim();
-        })
-      );
-    };
-
-    // Click on title column sort control to sort
-    const titleSortButton = page.getByTestId("column-sort-title");
-    const titlesBefore = await getTitles();
-    await titleSortButton.click();
-    await expect
-      .poll(async () => getTitles(), {
-        timeout: 10_000,
-        intervals: [250, 500, 1000],
-      })
-      .not.toEqual(titlesBefore);
-
-    const titlesAfterFirstClick = await getTitles();
-    const expectedAsc = [...titlesAfterFirstClick].sort((a, b) =>
-      a.localeCompare(b)
-    );
+    const titles = await repertoireCells("Title");
+    const ready = { timeout: 10_000 };
+    await expect(titles).toHaveCount(10, ready);
+    const titlesBefore = (await titles.allTextContents()).map((s) => s.trim());
+    expect(titlesBefore).not.toContain("");
+    const expectedAsc = [...titlesBefore].sort((a, b) => a.localeCompare(b));
     const expectedDesc = [...expectedAsc].reverse();
-    // The UI's first Title sort click produces descending order.
-    expect(titlesAfterFirstClick).toEqual(expectedDesc);
+
+    // The first Title click sorts descending. Check the full original tune set.
+    const titleSortButton = page.getByTestId("column-sort-title");
+    expect(titlesBefore).not.toEqual(expectedDesc);
+    await titleSortButton.click();
+    await expect(titles).toHaveText(expectedDesc, ready);
 
     // Go back online
     await goOnline(page);
 
     // Verify sorting still works after going online (toggle to ascending)
     await titleSortButton.click();
-    await expect
-      .poll(async () => getTitles(), {
-        timeout: 10_000,
-        intervals: [250, 500, 1000],
-      })
-      .not.toEqual(titlesAfterFirstClick);
-
-    const titlesAfterSecondClick = await getTitles();
-    expect(titlesAfterSecondClick).toEqual(expectedAsc);
+    await expect(titles).toHaveText(expectedAsc, ready);
   });
 
   test("should filter repertoire by tune type offline", async ({ page }) => {
     // Go offline
     await goOffline(page);
 
+    const types = await repertoireCells("Type");
+    const ready = { timeout: 15_000 };
+    await expect(types).toHaveCount(10, ready);
+    const originalTypes = (await types.allTextContents()).map((s) => s.trim());
+    const jigs = originalTypes.filter((type) => type === "JigD");
+    expect(jigs.length).toBeGreaterThan(0);
+    expect(jigs.length).toBeLessThan(originalTypes.length);
+
     // Open filters panel
     await ttPage.filtersButton.click();
-
-    // Wait for filter panel
-    await page.waitForTimeout(500);
 
     const filterByType = page.getByRole("button", { name: "Filter by Type" });
     await filterByType.click();
@@ -192,22 +184,7 @@ test.describe("OFFLINE-002: Repertoire Tab Offline CRUD", () => {
     // Close the filters
     await ttPage.filtersButton.click();
 
-    await expect
-      .poll(async () => ttPage.getRows("repertoire").count(), {
-        timeout: 15_000,
-        intervals: [250, 500, 1000],
-      })
-      .toBeLessThan(10);
-
-    // Verify filtered tunes contain "Jig" in type column
-    const typeCell = await ttPage
-      .getRows("repertoire")
-      .first()
-      .locator("td")
-      .nth(2) // Type column
-      .textContent();
-
-    expect(typeCell?.toLowerCase()).toContain("jig");
+    await expect(types).toHaveText(jigs, ready);
 
     // Clear filter
     await ttPage.filtersButton.click();
@@ -215,12 +192,7 @@ test.describe("OFFLINE-002: Repertoire Tab Offline CRUD", () => {
     // Close the filters panel
     await ttPage.filtersButton.click();
 
-    await expect
-      .poll(async () => ttPage.getRows("repertoire").count(), {
-        timeout: 15_000,
-        intervals: [250, 500, 1000],
-      })
-      .toBe(10);
+    await expect(types).toHaveText(originalTypes, ready);
 
     // Go back online
     await goOnline(page);
