@@ -1,15 +1,11 @@
-import { spawnSync } from "node:child_process";
+/** Check the remote migration history and apply pending files on the same guarded connection. */
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import postgres from "postgres";
 
-const SUPABASE_CLI_VERSION = "2.122.1";
 const MIGRATIONS_DIR = join(process.cwd(), "supabase", "migrations");
-// Absolute path avoids PATH-search command injection (SonarQube S4036).
-const NPX = join(dirname(process.execPath), "npx");
-
 function fail(message) {
   console.error(message);
   process.exit(1);
@@ -25,23 +21,23 @@ function requireEnv(name) {
 
 function parseArgs(argv) {
   const envFlagIndex = argv.indexOf("--env");
-  if (envFlagIndex === -1 || !argv[envFlagIndex + 1]) {
+  if (
+    envFlagIndex !== 0 ||
+    !(
+      argv.length === 2 ||
+      (argv.length === 3 && argv[2] === "--preflight-only")
+    )
+  ) {
     fail(
-      "Usage: node scripts/run-supabase-schema-push.mjs --env staging|production"
+      "Usage: node scripts/run-supabase-schema-push.mjs --env staging|production [--preflight-only]"
     );
   }
 
   const targetEnv = argv[envFlagIndex + 1];
   if (!["staging", "production"].includes(targetEnv)) {
-    fail(`Unsupported schema push target: ${targetEnv}`);
+    fail("Unsupported schema push target");
   }
   return { targetEnv };
-}
-
-function mask(value) {
-  if (process.env.GITHUB_ACTIONS === "true" && value) {
-    console.log(`::add-mask::${value}`);
-  }
 }
 
 function appendSummary(markdown) {
@@ -59,10 +55,8 @@ function parseProjectRefFromSupabaseUrl(value) {
       throw new Error(`not a Supabase project host: ${url.hostname}`);
     }
     return projectRef;
-  } catch (err) {
-    fail(
-      `Unable to parse SUPABASE_URL project ref: ${err instanceof Error ? err.message : String(err)}`
-    );
+  } catch {
+    fail("Unable to parse SUPABASE_URL project ref.");
   }
 }
 
@@ -78,17 +72,6 @@ function redactedDatabaseTarget(databaseUrl) {
       .digest("hex")
       .slice(0, 12),
   };
-}
-
-function databaseUrlForSupabaseCli(databaseUrl) {
-  const url = new URL(databaseUrl);
-  if (!url.searchParams.has("default_query_exec_mode")) {
-    // Supabase remote URLs may use the IPv4-capable pooler in CI. Supabase CLI
-    // uses pgx, and pgx's default prepared statement cache can collide with
-    // pooler connections as "prepared statement lrupsc_* already exists".
-    url.searchParams.set("default_query_exec_mode", "describe_exec");
-  }
-  return url.toString();
 }
 
 function assertTargetEnvironment({ targetEnv, databaseUrl, supabaseUrl }) {
@@ -116,40 +99,6 @@ function assertTargetEnvironment({ targetEnv, databaseUrl, supabaseUrl }) {
 - Database target hash: \`${target.hash}\`
 - Database target: \`${target.redacted}\`
 `);
-}
-
-function runSupabase(args, label) {
-  console.log(`Running ${label}...`);
-  const result = spawnSync(
-    NPX,
-    ["--yes", `supabase@${SUPABASE_CLI_VERSION}`, ...args],
-    {
-      env: process.env,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }
-  );
-
-  const stdout = result.stdout ?? "";
-  const stderr = result.stderr ?? "";
-  if (stdout) {
-    process.stdout.write(stdout);
-  }
-  if (stderr) {
-    process.stderr.write(stderr);
-  }
-
-  if (result.error) {
-    throw result.error;
-  }
-  if (result.status !== 0) {
-    const error = new Error(`${label} failed with exit code ${result.status}`);
-    error.stdout = stdout;
-    error.stderr = stderr;
-    throw error;
-  }
-
-  return `${stdout}\n${stderr}`;
 }
 
 async function getLocalMigrations() {
@@ -190,7 +139,9 @@ async function ensureMigrationTable(sql) {
 }
 
 async function getRemoteMigrationVersions(sql) {
-  await ensureMigrationTable(sql);
+  const [table] =
+    await sql`SELECT to_regclass('supabase_migrations.schema_migrations') AS name`;
+  if (!table.name) return new Set();
   const rows = await sql`
     SELECT version
     FROM supabase_migrations.schema_migrations
@@ -199,11 +150,12 @@ async function getRemoteMigrationVersions(sql) {
   return new Set(rows.map((row) => row.version));
 }
 
-async function applyPendingMigrations(databaseUrl) {
+async function applyPendingMigrations(databaseUrl, targetEnv, preflightOnly) {
   const sql = postgres(databaseUrl, {
     max: 1,
     prepare: false,
     idle_timeout: 5,
+    onnotice: () => {},
   });
 
   try {
@@ -213,6 +165,21 @@ async function applyPendingMigrations(databaseUrl) {
       ({ version }) => !remoteVersions.has(version)
     );
 
+    const localVersions = new Set(localMigrations.map((row) => row.version));
+    const remoteOnly = [...remoteVersions].filter(
+      (version) => !localVersions.has(version)
+    );
+    const summary = [
+      `Recorded: ${remoteVersions.size} migrations`,
+      `Pending: ${pendingMigrations.map((row) => row.version).join(", ") || "none"}`,
+      `Remote only: ${remoteOnly.map((v) => (/^\d+$/.test(v) ? v : "unrecognized version")).join(", ") || "none"}`,
+    ].join("\n");
+    console.log(summary);
+    appendSummary(
+      `### Supabase migration preflight (${targetEnv})\n\n${summary}`
+    );
+    if (preflightOnly) return { status: "preflight only", applied: [] };
+    await ensureMigrationTable(sql);
     if (pendingMigrations.length === 0) {
       return {
         status: "skipped: no pending migrations",
@@ -247,31 +214,19 @@ async function applyPendingMigrations(databaseUrl) {
 async function main() {
   const { targetEnv } = parseArgs(process.argv.slice(2));
   const databaseUrl = requireEnv("DATABASE_URL");
-  const supabaseCliDatabaseUrl = databaseUrlForSupabaseCli(databaseUrl);
   const supabaseUrl = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
   if (!supabaseUrl) {
     fail("Missing SUPABASE_URL or VITE_SUPABASE_URL.");
   }
 
-  mask(databaseUrl);
-  mask(supabaseCliDatabaseUrl);
   assertTargetEnvironment({ targetEnv, databaseUrl, supabaseUrl });
 
   try {
-    const migrationListOutput = runSupabase(
-      ["migration", "list", "--db-url", supabaseCliDatabaseUrl],
-      `${targetEnv} migration preflight`
+    const { status, applied } = await applyPendingMigrations(
+      databaseUrl,
+      targetEnv,
+      process.argv.includes("--preflight-only")
     );
-    appendSummary(`
-### Supabase migration preflight (${targetEnv})
-
-\`\`\`text
-${migrationListOutput.trim() || "(no output)"}
-\`\`\`
-`);
-
-    console.log(`Running ${targetEnv} schema push...`);
-    const { status, applied } = await applyPendingMigrations(databaseUrl);
 
     appendSummary(`
 ### Supabase schema push (${targetEnv})
@@ -286,12 +241,15 @@ ${migrationListOutput.trim() || "(no output)"}
 - Result: \`failed\`
 - Action: inspect \`npm run db:${targetEnv}:schema:push\` output before retrying.
 `);
-    fail(err instanceof Error ? err.message : String(err));
+    const code = /^[A-Z0-9_]{3,32}$/.test(err?.code) ? err.code : "unknown";
+    fail(
+      `${targetEnv} schema preflight or apply failed (${code}). Check migration history before retrying.`
+    );
   }
 }
 
 try {
   await main();
-} catch (err) {
-  fail(err instanceof Error ? err.message : String(err));
+} catch {
+  fail("Invalid schema target or configuration.");
 }

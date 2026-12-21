@@ -65,8 +65,8 @@ jobs:
       - name: Run typecheck
         run: npm run typecheck
 
-      - name: Test worker process recovery
-        run: node --test worker/scripts/run-wrangler-dev.test.mjs
+      - name: Test credential handling and worker process recovery
+        run: npm run test:credentials
 
   # --------------------------------------------------------------------------
   # JOB 1: UNIT TESTS (VITEST)
@@ -132,8 +132,7 @@ jobs:
       VITE_SUPABASE_URL: ""
       VITE_SUPABASE_ANON_KEY: ""
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
-      # Local Supabase service role key (well-known default, not a real secret)
-      SUPABASE_SERVICE_ROLE_KEY: super-secret-jwt-token-with-at-least-32-characters-long
+      SUPABASE_SERVICE_ROLE_KEY: ""
 
     steps:
       - name: Checkout TuneTrees
@@ -351,7 +350,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             echo "🚀 Supabase start attempt $attempt/3..."
-            if supabase start; then
+            if supabase start >/dev/null 2>&1; then
               echo "✅ Supabase started successfully on attempt $attempt"
               break
             fi
@@ -368,11 +367,7 @@ jobs:
               exit 1
             fi
           done
-          echo "SUPABASE_URL=$(supabase status --output json | jq -r '.API_URL')" >> "$GITHUB_ENV"
-          echo "SUPABASE_ANON_KEY=$(supabase status --output json | jq -r '.ANON_KEY')" >> "$GITHUB_ENV"
-          echo "VITE_SUPABASE_URL=$(supabase status --output json | jq -r '.API_URL')" >> "$GITHUB_ENV"
-          echo "VITE_SUPABASE_ANON_KEY=$(supabase status --output json | jq -r '.ANON_KEY')" >> "$GITHUB_ENV"
-          echo "SUPABASE_SERVICE_ROLE_KEY=$(supabase status --output json | jq -r '.SERVICE_ROLE_KEY')" >> "$GITHUB_ENV"
+          SUPABASE_EXECUTABLE=/usr/local/bin/supabase node ../scripts/bootstrap-ci-env.mjs ../.env.local.template --local-status
 
       - name: Wait for Supabase API (Health Check)
         run: |
@@ -393,6 +388,7 @@ jobs:
         # Creates the shared test user accounts without touching app-specific tables.
         working-directory: rhizome
         run: |
+          test -f ./scripts/postgres-tools.mjs || { echo "Update Rhizome before seeding shared auth users."; exit 1; }
           bash ./scripts/seed-shared-auth-users-local.sh
         env:
           DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
@@ -457,9 +453,6 @@ jobs:
           cd worker
           npm ci --ignore-scripts
           : "${SUPABASE_URL:?SUPABASE_URL not set after Supabase start}"
-          echo "SUPABASE_URL=$SUPABASE_URL" > .dev.vars
-          echo "SUPABASE_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long" >> .dev.vars
-          echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres" >> .dev.vars
 
       - name: Create Playwright output directories
         run: |
@@ -469,7 +462,6 @@ jobs:
         # Leave time for diagnostics and artifact uploads before the job deadline.
         timeout-minutes: 45
         env:
-          WRANGLER_LOG_PATH: ${{ github.workspace }}/ci-diagnostics/wrangler
           WRANGLER_LOG_SANITIZE: "true"
         run: |
           set -o pipefail
@@ -547,7 +539,7 @@ jobs:
       VITE_SUPABASE_URL: ""
       VITE_SUPABASE_ANON_KEY: ""
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
-      SUPABASE_SERVICE_ROLE_KEY: super-secret-jwt-token-with-at-least-32-characters-long
+      SUPABASE_SERVICE_ROLE_KEY: ""
 
     steps:
       - name: Checkout TuneTrees
@@ -758,7 +750,7 @@ jobs:
         run: |
           for attempt in 1 2 3; do
             echo "🚀 Supabase start attempt $attempt/3..."
-            if supabase start; then
+            if supabase start >/dev/null 2>&1; then
               echo "✅ Supabase started successfully on attempt $attempt"
               break
             fi
@@ -775,11 +767,7 @@ jobs:
               exit 1
             fi
           done
-          echo "SUPABASE_URL=$(supabase status --output json | jq -r '.API_URL')" >> "$GITHUB_ENV"
-          echo "SUPABASE_ANON_KEY=$(supabase status --output json | jq -r '.ANON_KEY')" >> "$GITHUB_ENV"
-          echo "VITE_SUPABASE_URL=$(supabase status --output json | jq -r '.API_URL')" >> "$GITHUB_ENV"
-          echo "VITE_SUPABASE_ANON_KEY=$(supabase status --output json | jq -r '.ANON_KEY')" >> "$GITHUB_ENV"
-          echo "SUPABASE_SERVICE_ROLE_KEY=$(supabase status --output json | jq -r '.SERVICE_ROLE_KEY')" >> "$GITHUB_ENV"
+          SUPABASE_EXECUTABLE=/usr/local/bin/supabase node ../scripts/bootstrap-ci-env.mjs ../.env.local.template --local-status
 
       - name: Wait for Supabase API
         run: |
@@ -798,6 +786,7 @@ jobs:
       - name: Seed shared auth users (Rhizome)
         working-directory: rhizome
         run: |
+          test -f ./scripts/postgres-tools.mjs || { echo "Update Rhizome before seeding shared auth users."; exit 1; }
           bash ./scripts/seed-shared-auth-users-local.sh
         env:
           DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
@@ -824,9 +813,6 @@ jobs:
           cd worker
           npm ci --ignore-scripts
           : "${SUPABASE_URL:?SUPABASE_URL not set after Supabase start}"
-          echo "SUPABASE_URL=$SUPABASE_URL" > .dev.vars
-          echo "SUPABASE_JWT_SECRET=super-secret-jwt-token-with-at-least-32-characters-long" >> .dev.vars
-          echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:54322/postgres" >> .dev.vars
 
       - name: Install Playwright Browsers
         # Use the local playwright CLI from @playwright/test to guarantee the
@@ -850,7 +836,6 @@ jobs:
         # Leave time for diagnostics and artifact uploads before the job deadline.
         timeout-minutes: 15
         env:
-          WRANGLER_LOG_PATH: ${{ github.workspace }}/ci-diagnostics/wrangler
           WRANGLER_LOG_SANITIZE: "true"
         run: |
           : "${SUPABASE_URL:?SUPABASE_URL not set after Supabase start}"
@@ -1076,11 +1061,8 @@ jobs:
         env:
           PGMAX_PIPELINE: "1"
         run: |
-          node scripts/run-with-env.mjs ".env.staging.template" -- sh -c '
-            npx tsx node_modules/oosync/src/codegen-schema.ts \
-              --check \
-              --databaseUrl="$DATABASE_URL"
-          '
+          node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
+            node_modules/.bin/tsx node_modules/oosync/src/codegen-schema.ts --check
           npm run typecheck
 
       - name: Verify staging Worker dry run
@@ -1100,7 +1082,7 @@ jobs:
 
       - name: Deploy staging Pages
         run: |
-          node scripts/run-with-env.mjs ".env.staging.template" -- \
+          node scripts/run-with-env.mjs ".env.staging.template" --scope=pages -- \
             npx wrangler pages deploy dist \
               --project-name=tunetrees-pwa \
               --branch=staging

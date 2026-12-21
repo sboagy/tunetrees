@@ -1,41 +1,15 @@
+/** Launch Wrangler with local bindings, propagate shutdown and bound CI retries. */
 import { spawn } from "node:child_process";
+import { devBindings } from "./dev-bindings.mjs";
 
-const supabaseUrl = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
-
-if (!supabaseUrl) {
+const options = process.argv.slice(2);
+if (options.length && (options.length !== 1 || options[0] !== "--local"))
   throw new Error(
-    "Missing SUPABASE_URL/VITE_SUPABASE_URL for worker dev. The worker must target the same Supabase project as the app."
+    "Worker launcher accepts only --local. Configure bindings in the environment."
   );
-}
-
-const args = ["wrangler", "dev", "--var", `SUPABASE_URL:${supabaseUrl}`];
-
-if (process.env.SUPABASE_JWT_SECRET) {
-  args.push("--var", `SUPABASE_JWT_SECRET:${process.env.SUPABASE_JWT_SECRET}`);
-}
-
-if (process.env.OOSYNC_CURSOR_SECRET) {
-  args.push(
-    "--var",
-    `OOSYNC_CURSOR_SECRET:${process.env.OOSYNC_CURSOR_SECRET}`
-  );
-}
-
-if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
-  args.push(
-    "--var",
-    `SUPABASE_SERVICE_ROLE_KEY:${process.env.SUPABASE_SERVICE_ROLE_KEY}`
-  );
-}
-
-if (process.env.GOOGLE_CLIENT_SECRET) {
-  args.push(
-    "--var",
-    `GOOGLE_CLIENT_SECRET:${process.env.GOOGLE_CLIENT_SECRET}`
-  );
-}
-
-args.push(...process.argv.slice(2));
+const root = process.cwd();
+const { args, env } = devBindings(root, process.env);
+args.push(...options);
 
 const command = process.platform === "win32" ? "npx.cmd" : "npx";
 // A local Wrangler proxy disconnect can exit the entire dev server mid-shard.
@@ -76,12 +50,19 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
 
 function startWorker() {
   child = spawn(command, args, {
-    stdio: "inherit",
-    env: process.env,
+    stdio: ["inherit", "pipe", "pipe"],
+    env,
     detached: useProcessGroup,
   });
 
-  // Arguments contain secrets; lifecycle records include only metadata.
+  // Do not forward arbitrary CLI diagnostics (including request headers or bindings).
+  // Keep useful readiness signals without repeating the matching line.
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.on("data", (chunk) => {
+      if (/ready on|listening on/i.test(chunk.toString()))
+        console.log("[worker-launcher] ready");
+    });
+  }
   child.on("spawn", () => {
     console.error(
       `[worker-launcher] ${new Date().toISOString()} started pid=${child.pid}`

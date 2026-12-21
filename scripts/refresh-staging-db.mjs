@@ -1,11 +1,11 @@
 #!/usr/bin/env node
+
 /**
  * Refresh staging from production while protecting the source database.
  * Check the target and schema, prepare the data dumps, then restore, sanitize
  * and verify staging data and its replication history.
  */
 
-import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -15,6 +15,7 @@ import {
   preRestoreSql,
   verifyRestoredSyncSql,
 } from "./lib/incremental-restore.mjs";
+import { runPostgres } from "./lib/postgres-tools.mjs";
 import { orderStagingCopyBlocks } from "./lib/staging-restore-order.mjs";
 
 // Hash for a deliberately disabled staging account — not a live credential.
@@ -68,7 +69,12 @@ function regexLiteral(value) {
 
 async function readWhitelist(filePath) {
   const raw = await readFile(filePath, "utf8");
-  const parsed = JSON.parse(raw);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid staging whitelist JSON.");
+  }
   if (!Array.isArray(parsed)) {
     throw new TypeError("Staging whitelist must be a JSON array.");
   }
@@ -89,9 +95,9 @@ async function readWhitelist(filePath) {
     if (regex) {
       try {
         new RegExp(regex);
-      } catch (err) {
+      } catch {
         throw new Error(
-          `Whitelist entry ${index} regex "${regex}" is not a valid pattern: ${err.message}`
+          `Whitelist entry ${index} contains invalid regex syntax.`
         );
       }
     }
@@ -255,39 +261,12 @@ ON CONFLICT (id) DO NOTHING;
 `;
 }
 
-async function run(command, args, options = {}) {
-  const label = options.label ?? command;
-  console.log(`Running ${label}...`);
-  await new Promise((resolveRun, rejectRun) => {
-    const child = spawn(command, args, {
-      cwd: options.cwd,
-      env: options.env ?? process.env,
-      stdio: ["ignore", "inherit", "inherit"],
-    });
-
-    child.on("error", rejectRun);
-    child.on("exit", (code) => {
-      if (code === 0) {
-        resolveRun();
-      } else {
-        rejectRun(new Error(`${label} failed with exit code ${code}`));
-      }
-    });
-  });
-}
-
-async function runPsql(databaseUrl, sqlPath, label) {
-  await run(
+function runPsql(databaseUrl, sqlPath, label) {
+  return runPostgres(
     "psql",
-    [
-      "--set=ON_ERROR_STOP=1",
-      "--no-psqlrc",
-      "--quiet",
-      databaseUrl,
-      "--file",
-      sqlPath,
-    ],
-    { label }
+    databaseUrl,
+    ["--set=ON_ERROR_STOP=1", "--no-psqlrc", "--quiet", "--file", sqlPath],
+    label
   );
 }
 
@@ -310,9 +289,9 @@ function verifySmtpSafety() {
   let pattern;
   try {
     pattern = new RegExp(safeHostPattern, "i");
-  } catch (error) {
+  } catch {
     throw new Error(
-      `STAGING_SMTP_SAFE_HOST_PATTERN contains invalid regex syntax: ${error.message}`
+      "STAGING_SMTP_SAFE_HOST_PATTERN contains invalid regex syntax."
     );
   }
 
@@ -830,7 +809,7 @@ async function main() {
     );
     await writeFile(cleanupPath, cleanupSql(whitelist));
 
-    await run("pg_dump", [
+    await runPostgres("pg_dump", sourceDatabaseUrl, [
       "--data-only",
       "--no-owner",
       "--no-acl",
@@ -839,9 +818,8 @@ async function main() {
       "--exclude-table=public.sync_change_log",
       "--file",
       publicDump,
-      sourceDatabaseUrl,
     ]);
-    await run("pg_dump", [
+    await runPostgres("pg_dump", sourceDatabaseUrl, [
       "--data-only",
       "--no-owner",
       "--no-acl",
@@ -849,7 +827,6 @@ async function main() {
       "auth.users",
       "--file",
       authUsersDump,
-      sourceDatabaseUrl,
     ]);
 
     const authSql = sanitizeAuthUsersDump(
@@ -882,11 +859,10 @@ async function main() {
       "staging schema preflight"
     );
     destructiveRestoreStarted = true;
-    await run("psql", [
+    await runPostgres("psql", targetDatabaseUrl, [
       "--set=ON_ERROR_STOP=1",
       "--no-psqlrc",
       "--single-transaction",
-      targetDatabaseUrl,
       "--file",
       combinedDump,
     ]);
@@ -922,16 +898,14 @@ async function main() {
         cleanupPath,
         "fail-safe auth.users cleanup"
       );
-    } catch (cleanupError) {
-      console.error("Fail-safe cleanup also failed:", cleanupError);
+    } catch {
+      console.error(
+        "Fail-safe cleanup also failed. Check staging before retrying."
+      );
     }
     throw error;
   } finally {
-    if (process.env.KEEP_STAGING_REFRESH_WORKDIR === "true") {
-      console.log(`Keeping staging refresh work directory: ${workDir}`);
-    } else {
-      await rm(workDir, { recursive: true, force: true });
-    }
+    await rm(workDir, { recursive: true, force: true });
   }
 }
 

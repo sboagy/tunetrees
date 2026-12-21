@@ -771,6 +771,15 @@ bootstrap also puts a failing `op` stub on PATH for subsequent steps. The
 service account token is available only during bootstrap, not during tests,
 server recovery, builds, or deployment commands.
 
+Scoped commands re-enter the dispatcher after template loading. The dispatcher
+selects environment variables for each tool from `scripts/lib/tool-env.mjs`.
+The bootstrap job and unscoped orchestrators still have broader access. Nested
+database and deployment clients get a separate environment for each operation.
+Staging codegen receives `OOSYNC_DATABASE_URL`. Migration preflight reads history
+using the same in-process client that applies migrations. Worker development
+declares supplied bindings by name and deployment sends secret values to
+Wrangler on stdin. The launcher filters raw output before it reaches CI logs.
+
 ## Deployment Dependency Parity
 
 Both staging deployment workflows and production install root and Worker

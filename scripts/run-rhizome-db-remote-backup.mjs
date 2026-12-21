@@ -1,18 +1,9 @@
-import { execSync, spawnSync } from "node:child_process";
+/** Delegate remote backups with only the selected database or linked project credentials. */
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 
-/** Resolve a command name to its absolute path so spawnSync never searches PATH. */
-function resolveBin(name) {
-  const resolved = execSync(`command -v ${name}`, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  }).trim();
-  if (!resolved) {
-    throw new Error(`Could not resolve binary: ${name}`);
-  }
-  return resolved;
-}
+import { toolEnv } from "./lib/tool-env.mjs";
 
 function repoHasPackageJson(dirPath) {
   return existsSync(path.join(dirPath, "package.json"));
@@ -20,8 +11,8 @@ function repoHasPackageJson(dirPath) {
 
 function findRhizomeRepo(repoRoot) {
   const envPath = process.env.RHIZOME_REPO_PATH;
-  if (envPath && repoHasPackageJson(envPath)) {
-    return envPath;
+  if (envPath) {
+    return path.resolve(envPath);
   }
 
   const parent = path.resolve(repoRoot, "..");
@@ -62,15 +53,26 @@ function main() {
     `[tunetrees] Delegating remote DB backup to rhizome at ${rhizomeRepo}`
   );
 
-  const npmPath = resolveBin("npm");
-  const result = spawnSync(
-    npmPath,
-    ["run", "db:remote:backup", "--", ...forwardedArgs],
-    {
-      cwd: rhizomeRepo,
-      stdio: "inherit",
-    }
+  const script = path.join(
+    rhizomeRepo,
+    "scripts",
+    "backup-supabase-linked.mjs"
   );
+  if (!existsSync(path.join(rhizomeRepo, "scripts", "postgres-tools.mjs"))) {
+    throw new Error(
+      "Select a Rhizome checkout with credential-safe backup scripts using RHIZOME_REPO_PATH."
+    );
+  }
+  const result = spawnSync(process.execPath, [script, ...forwardedArgs], {
+    cwd: rhizomeRepo,
+    env: toolEnv([
+      "RHIZOME_DB_BACKUP_SCHEMAS",
+      ...(process.env.DATABASE_URL
+        ? ["DATABASE_URL"]
+        : ["SUPABASE_ACCESS_TOKEN", "SUPABASE_DB_PASSWORD", "DOCKER_HOST"]),
+    ]),
+    stdio: "inherit",
+  });
 
   if (result.error) {
     throw result.error;

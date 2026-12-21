@@ -1,3 +1,4 @@
+/** Apply the TuneTrees view SQL files to the selected database. */
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { config } from "dotenv";
@@ -16,7 +17,6 @@ if (!connectionString) {
   process.exit(1);
 }
 
-const sql = postgres(connectionString);
 const repoRoot = process.cwd();
 
 const viewFiles = [
@@ -25,7 +25,8 @@ const viewFiles = [
   "sql_scripts/view_practice_list_staged.sql",
 ] as const;
 
-async function main() {
+async function main(connection: string) {
+  const sql = postgres(connection, { onnotice: () => {} });
   console.log("\nCreating TuneTrees Postgres views");
 
   try {
@@ -42,4 +43,7 @@ async function main() {
   }
 }
 
-await main();
+await main(connectionString).catch(() => {
+  console.error("Could not apply database views.");
+  process.exitCode = 1;
+});

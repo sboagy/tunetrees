@@ -75,6 +75,9 @@ jobs:
             exit 1
           fi
 
+      - name: Require scoped deployment support in the selected ref
+        run: node scripts/run-with-env.mjs --check-scopes stagingCodegen pages
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
@@ -112,11 +115,8 @@ jobs:
         env:
           PGMAX_PIPELINE: "1"
         run: |
-          node scripts/run-with-env.mjs ".env.staging.template" -- sh -c '
-            npx tsx node_modules/oosync/src/codegen-schema.ts \
-              --check \
-              --databaseUrl="$DATABASE_URL"
-          '
+          node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
+            node_modules/.bin/tsx node_modules/oosync/src/codegen-schema.ts --check
           npm run typecheck
 
       - name: Verify staging Worker dry run
@@ -136,7 +136,7 @@ jobs:
 
       - name: Deploy staging Pages
         run: |
-          node scripts/run-with-env.mjs ".env.staging.template" -- \
+          node scripts/run-with-env.mjs ".env.staging.template" --scope=pages -- \
             npx wrangler pages deploy dist \
               --project-name=tunetrees-pwa \
               --branch=staging
