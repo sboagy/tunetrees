@@ -154,7 +154,7 @@
     "jodit": "^4.19.7",
     "loglevel": "^1.9.2",
     "lucide-solid": "^1.89.0",
-    "marked": "^18.4.0",
+    "marked": "^18.4.2",
     "oosync": "https://codeload.github.com/sboagy/oosync/tar.gz/52f7fe9b303c0d7fe3b4f342ed390e1d6f81b7af",
     "papaparse": "^5.7.1",
     "quickjs-emscripten": "^0.32.0",
