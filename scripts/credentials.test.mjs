@@ -248,6 +248,7 @@ for (const exit of [0, 6])
   `
     );
     const result = f.run("scripts/refresh-staging-db.mjs", [], {
+      TMPDIR: f.cwd,
       SOURCE_ENV: "production",
       TARGET_ENV: "staging",
       STAGING_DATABASE_URL: connection,
