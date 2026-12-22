@@ -755,10 +755,14 @@ Do not treat generated files as the place where business logic lives. In TuneTre
 
 ## CI Secret Loading
 
-`scripts/bootstrap-ci-env.mjs` is the only CI secret-loading boundary. Each local
-E2E job reads the shared test password once and exports both password aliases;
-Supabase startup supplies the local database credentials. Unit tests require no
-1Password access. Each deployment job resolves its environment template once.
+`scripts/bootstrap-ci-env.mjs` is the only CI secret-loading boundary. Browser
+jobs use `.env.ci.template`. Main and owner-triggered, owner-authored PRs in
+this repository read the local Worker URL and test password from the CI vault.
+Other PRs use a disposable password with the same local Worker. Both paths
+export both password aliases and mark the local stack ready for npm scripts
+without resolving the laptop template. Supabase startup supplies the local API
+keys. Unit tests require no 1Password access. Each deployment job resolves its
+environment template once.
 Resolved values live in the job environment, with secret values registered for
 GitHub log masking; they are not cached or uploaded as artifacts.
 

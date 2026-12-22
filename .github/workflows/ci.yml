@@ -4,8 +4,8 @@
 # Check application code, schema drift and database behavior before running
 # browser suites and deploying eligible builds.
 #
-# OP_SERVICE_ACCOUNT_TOKEN is scoped to bootstrap steps only. Local E2E jobs
-# read the shared password once; deployment jobs resolve their template once.
+# OP_SERVICE_ACCOUNT_TOKEN is scoped to bootstrap steps only. Browser tests
+# use the CI vault on main and owner PRs, or disposable logins on other PRs.
 # All subsequent npm commands inherit the environment without contacting 1Password.
 
 name: CI - Tests
@@ -76,7 +76,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [quality]
-    environment: tunetrees_ci_env
     concurrency:
       group: ci-fast-unit-${{ github.ref }}
       cancel-in-progress: true
@@ -123,7 +122,7 @@ jobs:
         shard: [1, 2, 3, 4]
 
     timeout-minutes: 60
-    environment: tunetrees_ci_env
+    environment: ci
     env:
       # Runtime values for the LOCAL Supabase instance.
       # Values are populated after `supabase start` via $GITHUB_ENV.
@@ -260,13 +259,28 @@ jobs:
             }
           '
 
-      - name: Install 1Password CLI
+      - &install-ci-op
+        name: Install 1Password CLI
+        id: install-ci-op
+        if: >-
+          github.ref == 'refs/heads/main' ||
+          (github.event_name == 'pull_request' &&
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.event.pull_request.user.login == github.repository_owner &&
+           github.actor == github.repository_owner)
         uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
 
-      - name: Resolve test secrets from 1Password
-        run: node scripts/bootstrap-ci-env.mjs .env.local.template
+      - &bootstrap-ci
+        name: Resolve test settings from the CI vault
+        if: steps.install-ci-op.outcome == 'success'
+        run: node scripts/bootstrap-ci-env.mjs .env.ci.template
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+
+      - &bootstrap-disposable
+        name: Prepare isolated test logins without vault access
+        if: steps.install-ci-op.outcome == 'skipped'
+        run: node scripts/bootstrap-ci-env.mjs .env.ci.template --ephemeral
 
       # --- Supabase Setup (from Rhizome — the shared multi-tenant instance) ---
       - name: Cache Supabase CLI
@@ -367,7 +381,7 @@ jobs:
               exit 1
             fi
           done
-          SUPABASE_EXECUTABLE=/usr/local/bin/supabase node ../scripts/bootstrap-ci-env.mjs ../.env.local.template --local-status
+          SUPABASE_EXECUTABLE=/usr/local/bin/supabase node ../scripts/bootstrap-ci-env.mjs ../.env.ci.template --local-status
 
       - name: Wait for Supabase API (Health Check)
         run: |
@@ -532,7 +546,7 @@ jobs:
     permissions:
       actions: write
       contents: read
-    environment: tunetrees_ci_env
+    environment: ci
     env:
       SUPABASE_URL: ""
       SUPABASE_ANON_KEY: ""
@@ -663,13 +677,9 @@ jobs:
             }
           '
 
-      - name: Install 1Password CLI
-        uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
-
-      - name: Resolve test secrets from 1Password
-        run: node scripts/bootstrap-ci-env.mjs .env.local.template
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+      - *install-ci-op
+      - *bootstrap-ci
+      - *bootstrap-disposable
 
       # --- Supabase Setup (from Rhizome — the shared multi-tenant instance) ---
       - name: Cache Supabase CLI
@@ -767,7 +777,7 @@ jobs:
               exit 1
             fi
           done
-          SUPABASE_EXECUTABLE=/usr/local/bin/supabase node ../scripts/bootstrap-ci-env.mjs ../.env.local.template --local-status
+          SUPABASE_EXECUTABLE=/usr/local/bin/supabase node ../scripts/bootstrap-ci-env.mjs ../.env.ci.template --local-status
 
       - name: Wait for Supabase API
         run: |

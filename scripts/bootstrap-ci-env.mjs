@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "dotenv";
+import { ciTestSettings } from "./lib/ci-test-env.mjs";
 import { toolEnv } from "./lib/tool-env.mjs";
 import { resolveExecutable } from "./resolve-executable.mjs";
 
@@ -65,34 +66,45 @@ if (mode === "--local-status") {
   process.exit(0);
 }
 
-const values = parse(readFileSync(environment));
-if (environment === resolve(".env.local.template")) {
-  // Local Supabase supplies its own keys later. Only the shared password comes
-  // from 1Password; OAuth and Gemini credentials aren't needed by local tests.
-  const reference = values.ALICE_TEST_PASSWORD;
-  if (!reference?.startsWith("op://"))
-    throw new Error("Expected a 1Password reference for ALICE_TEST_PASSWORD.");
-  let password;
+function readCiField(reference) {
+  if (!process.env.OP_SERVICE_ACCOUNT_TOKEN) {
+    throw new Error("The CI environment needs its 1Password service account.");
+  }
   try {
-    password = execFileSync(
+    return execFileSync(
       resolveExecutable("op", process.env.OP_EXECUTABLE),
       ["read", reference],
       {
+        env: toolEnv(["OP_SERVICE_ACCOUNT_TOKEN"]),
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
       }
     ).replace(/\r?\n$/, "");
   } catch {
-    throw new Error("Unable to resolve the shared test password.");
+    throw new Error("Unable to resolve a CI test setting from 1Password.");
   }
+}
+
+const isTest = environment === resolve(".env.ci.template");
+if (
+  !isTest &&
+  ![resolve(".env.staging.template"), resolve(".env.prod.template")].includes(
+    environment
+  )
+) {
+  throw new Error("Unsupported CI template.");
+}
+const values = parse(readFileSync(environment));
+if (isTest) {
+  if (mode && mode !== "--ephemeral") throw new Error("Invalid CI test mode.");
+  const { settings, password } = ciTestSettings(
+    values,
+    readCiField,
+    mode === "--ephemeral"
+  );
   exportValue("ALICE_TEST_PASSWORD", password, true);
   exportValue("TEST_USER_PASSWORD", password);
-  for (const [key, value] of Object.entries(values)) {
-    if (!value.startsWith("op://") && value !== "") {
-      exportValue(key, process.env[key] || value);
-    }
-  }
-  exportValue("VITE_WORKER_URL", "http://localhost:8787");
+  for (const [key, value] of Object.entries(settings)) exportValue(key, value);
 } else if (mode === "--export") {
   // Export only template keys, never the service account token. op run handles
   // resolution once; later job steps and all descendants inherit these values.
@@ -118,7 +130,12 @@ if (environment === resolve(".env.local.template")) {
   );
   process.exit(0);
 }
-exportValue("TUNETREES_LOADED_ENV", environment);
+// The npm scripts for Vite, Worker and Playwright all request the local stack.
+// Mark that stack ready without opening the laptop template in Actions.
+exportValue(
+  "TUNETREES_LOADED_ENV",
+  isTest ? resolve(".env.local.template") : environment
+);
 
 // Prevent a future test helper or subprocess from silently restoring API calls.
 // GitHub adds this directory to PATH for subsequent steps in this job only.

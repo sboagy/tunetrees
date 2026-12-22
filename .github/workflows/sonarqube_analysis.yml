@@ -1,3 +1,4 @@
+# Run coverage and scan with the repository Sonar token, independently of 1Password.
 name: SonarQube Cloud Analysis
 
 on:
@@ -15,7 +16,6 @@ jobs:
     name: SonarQube Cloud Scan
     if: github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
-    environment: tunetrees_ci_env
 
     steps:
       - name: Checkout Code
