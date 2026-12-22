@@ -245,6 +245,21 @@ if [[ "$RESET_ONLY" == true ]]; then
     exit 0
 fi
 
+if [[ -n "${CODEX_SANDBOX:-}" && -z "${CI:-}" ]]; then
+    # Playwright handles the proxy for its own HTTP requests. Enable Node's
+    # proxy only in test workers via playwright.config.ts.
+    unset NODE_USE_ENV_PROXY
+    # Avoid conflicting lowercase settings inherited from a parent npm script.
+    unset npm_config_offline npm_config_update_notifier
+    export NPM_CONFIG_OFFLINE=true NPM_CONFIG_UPDATE_NOTIFIER=false
+    # Playwright deletes its output directory before running. Keep existing
+    # results intact and use a private parent for each sandboxed run.
+    run_dir="$(mktemp -d "${TMPDIR:?Missing sandbox temporary directory}/tunetrees-e2e.XXXXXXXX")"
+    export PLAYWRIGHT_HTML_OUTPUT_DIR="$run_dir/report" PLAYWRIGHT_HTML_OPEN=never
+    set -- "$@" --output="$run_dir/results"
+    echo "Playwright artifacts: $run_dir"
+fi
+
 SECONDS=0
 npm run test:e2e:chromium:all:html -- "$@" 2>&1 | tee "$LOG_FILE"
 # npm run test:e2e:chromium:html -- "$@" 2>&1 | tee "$LOG_FILE"
