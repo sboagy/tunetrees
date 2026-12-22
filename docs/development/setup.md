@@ -99,7 +99,11 @@ Run `npm run sonar:scan` for the current branch or `npm run sonar:scan:pr` for i
 open pull request. These commands still load `SONAR_TOKEN` through
 `.env.sonar.template` and use `sonar-project.properties` for the project and Cloud
 endpoint. The existing `sonar:scan-and-fetch` commands also work with the CLI.
-CI uses the SonarSource scan action and does not require a local CLI installation.
+Both local variables, `SONAR_TOKEN` and `SONARQUBE_TOKEN`, reference
+`op://TuneTrees-Dev/sonar/terminal-cli`. CI uses the SonarSource scan action
+and reads the GitHub Actions secret `SONAR_TOKEN`. Its designated 1Password
+source is `op://TuneTrees-Dev/sonar/github_actions_token`. Keep that reference
+out of the local template.
 
 The npm `@sonar/scan` wrapper was removed to eliminate its vulnerable `node-forge`
 dependency. Use the standalone CLI rather than reinstalling the npm wrapper.

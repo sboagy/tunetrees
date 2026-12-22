@@ -5,7 +5,7 @@
 #   OP_SERVICE_ACCOUNT_TOKEN  — 1Password Service Account token (for op run)
 #
 # Production app, Worker, Supabase, and Cloudflare values are resolved at runtime
-# through `.env.prod.template` and 1Password `op://rhizome/shared-production/...`
+# through `.env.prod.template` and 1Password `op://TuneTrees-Production/shared-production/...`
 # references. Do not duplicate those values directly into GitHub secrets.
 
 name: Deploy Production

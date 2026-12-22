@@ -78,8 +78,14 @@ The deploy jobs apply migrations with `npm run db:staging:schema:push` or `npm r
 
 `DATABASE_URL` must come from:
 
-- production: `op://rhizome/shared-production/Supabase/DATABASE_URL`
-- staging: `op://rhizome/shared-staging/Supabase/DATABASE_URL`
+- production: `op://TuneTrees-Production/shared-production/Supabase/DATABASE_URL`
+- staging: `op://TuneTrees-Staging/shared-staging/Supabase/DATABASE_URL`
+
+The staging template supplies only the staging connection. The data refresh
+requires separate `PRODUCTION_DATABASE_URL` and `PRODUCTION_SUPABASE_URL`
+inputs from a trusted refresh job. Until those inputs are wired separately,
+the refresh stops before copying data. Keep production access out of the
+staging service account.
 
 `scripts/run-supabase-schema-push.mjs` verifies the project and compares local migration versions to the remote history in process. It reports pending and remote-only versions and returns before creating any objects in read-only mode. Apply uses the same connection with prepared statements disabled for the Supabase pooler. CI registers the database URL for masking during bootstrap. Keep it out of command arguments and job summaries.
 
@@ -130,7 +136,7 @@ Use:
 - GitHub Environment `production`
 - secret `OP_SERVICE_ACCOUNT_TOKEN`
 - `.env.prod.template`
-- 1Password paths under `op://rhizome/shared-production/...`
+- 1Password paths under `op://TuneTrees-Production/shared-production/...`
 
 The 1Password service account token exposed to GitHub should be scoped to the minimum vault/items needed for production deployment.
 
