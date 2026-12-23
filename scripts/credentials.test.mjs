@@ -228,21 +228,45 @@ test("schema preflight refuses a mismatched project before opening a connection"
 for (const exit of [0, 6])
   test(`refresh isolates production reads from staging writes, exit ${exit}`, (t) => {
     const f = fixture(t);
+    const expectedCa = resolve("config/supabase-prod-ca-2021.crt");
+    const checkTls = `
+    check(env.PGSSLMODE==="verify-full");
+    check(env.PGSSLROOTCERT===${JSON.stringify(expectedCa)});
+    check(fs.existsSync(env.PGSSLROOTCERT));
+    `;
     writeFileSync(join(f.cwd, "allowed.json"), "[]");
     mkdirSync(join(f.cwd, "sql_scripts"));
     writeFileSync(join(f.cwd, "sql_scripts/seed_goal_configuration.sql"), "");
     f.stub(
       "pg_dump",
-      `
+      String.raw`
+    ${checkTls}
     check(env.PGPASSWORD==="synthetic-production" && env.PGHOST==="db.prod.supabase.co" && !env.STAGING_DATABASE_URL && !env.PRODUCTION_DATABASE_URL && !env.ALICE_TEST_PASSWORD);
-    fs.writeFileSync(args[args.indexOf("--file")+1],"COPY auth.users (id,email,phone,raw_user_meta_data,raw_app_meta_data,email_change,encrypted_password,phone_change,phone_change_token,confirmation_token,recovery_token,email_change_token_new,email_change_token_current,reauthentication_token) FROM stdin;\\n\\\\.\\n");
+    check(env.PGUSER==="tt_refresh_reader" && !env.STAGING_INVITEES_JSON);
+    check(args[args.indexOf("-n")+1]==="public" && !args.includes("-t"));
+    fs.writeFileSync(args[args.indexOf("--file")+1],"COPY public.user_profile (id, email) FROM stdin;\n00000000-0000-4000-8000-000000000001\tfixture@example.org\n\\.\n");
     console.error(env.PGPASSWORD);
   `
     );
     f.stub(
       "psql",
       `
-    check(env.PGPASSWORD==="synthetic-stage@pw" && env.PGSSLMODE==="require" && env.PGPORT==="6543" && !env.PRODUCTION_DATABASE_URL && !env.DATABASE_URL && !env.ALICE_TEST_PASSWORD);
+    ${checkTls}
+    const file=args[args.indexOf("--file")+1];
+    check(!env.STAGING_INVITEES_JSON && !env.ALICE_TEST_PASSWORD && !env.STAGING_DATABASE_URL);
+    if (file.endsWith("check_refresh_reader.sql")) {
+      check(env.PGUSER==="tt_refresh_reader" && env.PGPASSWORD==="synthetic-production" && env.PGHOST==="db.prod.supabase.co");
+      process.exit(0);
+    }
+    if (file.endsWith("combined.sql")) {
+      const sql=fs.readFileSync(file,"utf8");
+      check(args.includes("--single-transaction") && args.includes("--set=ON_ERROR_STOP=1"));
+      check(sql.includes("INSERT INTO auth.users") && !sql.includes("COPY auth.users"));
+      check(sql.includes("UPDATE public.user_profile") && sql.includes("Unexpected staging login state"));
+      check(sql.includes("INSERT INTO auth.identities") && sql.includes("@staging.invalid"));
+      check(!sql.includes("synthetic-") && !sql.includes("COMMIT;"));
+    }
+    check(env.PGPASSWORD==="synthetic-stage@pw" && env.PGPORT==="6543" && !env.PRODUCTION_DATABASE_URL && !env.DATABASE_URL && !env.ALICE_TEST_PASSWORD);
     console.log(env.PGPASSWORD);
     process.exit(${exit});
   `
@@ -253,13 +277,14 @@ for (const exit of [0, 6])
       TARGET_ENV: "staging",
       STAGING_DATABASE_URL: connection,
       PRODUCTION_DATABASE_URL: fixtureConnection(
-        "postgres://user@db.prod.supabase.co/prod",
+        "postgres://tt_refresh_reader@db.prod.supabase.co/prod?sslmode=require&sslrootcert=system",
         "synthetic-production"
       ),
       SUPABASE_URL: "https://stage.supabase.co",
       PRODUCTION_SUPABASE_URL: "https://prod.supabase.co",
       SUPABASE_SMTP_HOST: "smtp.invalid",
       STAGING_SMTP_SAFE_HOST_PATTERN: "^smtp[.]invalid$",
+      STAGING_INVITEES_JSON: "[]",
       STAGING_WHITELIST_PATH: "allowed.json",
       ALICE_TEST_PASSWORD: "synthetic-alice",
     });
@@ -267,21 +292,19 @@ for (const exit of [0, 6])
     const operations = f
       .calls()
       .map((args) => args[args.indexOf("--file") + 1].split("/").at(-1));
-    const initial = ["public.sql", "auth-users.sql", "schema-preflight.sql"];
+    const initial = [
+      "check_refresh_reader.sql",
+      "public.sql",
+      "schema-preflight.sql",
+    ];
     assert.deepEqual(
       operations,
       exit
         ? initial
-        : [
-            ...initial,
-            "combined.sql",
-            "seed_goal_configuration.sql",
-            "sanitize.sql",
-          ]
+        : [...initial, "combined.sql", "seed_goal_configuration.sql"]
     );
     if (exit) assert.match(result.logs, /psql, exit 6/);
   });
-
 test("installed Wrangler resolves the declared local bindings without starting a Worker", (t) => {
   const f = fixture(t);
   const wrangler = resolve("worker/node_modules/wrangler");
@@ -413,6 +436,64 @@ test("read-only migration check compares versions without writing or invoking a 
   const report = readFileSync(summary, "utf8");
   assert.doesNotMatch(report, /synthetic-|postgresql:\/\//);
   assert.match(report, /preflight only/);
+});
+
+test("staging smoke resolves and masks only the required staging fields", (t) => {
+  const f = fixture(t);
+  const template = ".env.staging.template";
+  const path = join(f.cwd, template);
+  const contents = readFileSync(template, "utf8");
+  writeFileSync(path, contents);
+  // Unlike the downstream command stubs, the vault reader needs its token.
+  writeFileSync(
+    join(f.cwd, "op"),
+    `#!${process.execPath}
+const [command, ref] = process.argv.slice(2);
+if (command !== "read" || process.env.OP_SERVICE_ACCOUNT_TOKEN !== "synthetic-op"
+    || process.env.UNRELATED_SECRET) process.exit(88);
+require("node:fs").appendFileSync("calls", JSON.stringify(ref) + "\\n");
+console.log("fixture-" + ref.split("/").at(-1));
+`,
+    { mode: 0o700 }
+  );
+  const job = join(f.cwd, "job-env");
+  const run = () =>
+    f.run("scripts/bootstrap-ci-env.mjs", [template, "--staging-smoke"], {
+      GITHUB_ENV: job,
+    });
+  const result = run();
+  assert.equal(result.status, 0, result.logs);
+  const root = "op://TuneTrees-Staging/shared-staging/";
+  const expected = [
+    "Supabase/SUPABASE_URL",
+    "Supabase/VITE_SUPABASE_ANON_KEY",
+    "Test/ALICE_TEST_PASSWORD",
+    "Vite/VITE_WORKER_URL_TUNETREES",
+  ].map((field) => root + field);
+  assert.deepEqual(f.calls().sort(), expected);
+  const output = readFileSync(job, "utf8");
+  assert.deepEqual(
+    Array.from(output.matchAll(/^(\w+)<</gm), (match) => match[1]).sort(),
+    [
+      "ALICE_TEST_PASSWORD",
+      "STAGING_BASE_URL",
+      "SUPABASE_URL",
+      "TUNETREES_LOADED_ENV",
+      "VITE_SUPABASE_ANON_KEY",
+      "VITE_SUPABASE_URL",
+      "VITE_WORKER_URL",
+    ]
+  );
+  for (const ref of expected) {
+    const value = `fixture-${ref.split("/").at(-1)}`;
+    assert.ok(output.includes(value));
+    assert.ok(result.logs.includes(`::add-mask::${value}\n`));
+  }
+  writeFileSync(path, contents.replaceAll(root, "op://other/staging/"));
+  const rejected = run();
+  assert.equal(rejected.status, 1);
+  assert.match(rejected.logs, /Unexpected staging vault reference/);
+  assert.deepEqual(f.calls().sort(), expected);
 });
 
 test("local CI registers masks without exporting unrelated Supabase settings", (t) => {

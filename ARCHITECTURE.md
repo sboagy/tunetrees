@@ -755,16 +755,34 @@ Do not treat generated files as the place where business logic lives. In TuneTre
 
 ## CI Secret Loading
 
-`scripts/bootstrap-ci-env.mjs` is the only CI secret-loading boundary. Browser
+`scripts/bootstrap-ci-env.mjs` loads test and deployment settings. Browser
 jobs use `.env.ci.template`. Main and owner-triggered, owner-authored PRs in
 this repository read the local Worker URL and test password from the CI vault.
 Other PRs use a disposable password with the same local Worker. Both paths
 export both password aliases and mark the local stack ready for npm scripts
 without resolving the laptop template. Supabase startup supplies the local API
 keys. Unit tests require no 1Password access. Each deployment job resolves its
-environment template once.
-Resolved values live in the job environment, with secret values registered for
-GitHub log masking; they are not cached or uploaded as artifacts.
+environment template once. The separate staging verification job installs
+Chromium first, then resolves only the six settings in the staging smoke
+scope. It skips database connections and deployment credentials. The bootstrap
+registers secret values for GitHub log masking before exporting them to the
+job environment. Jobs keep these values out of caches and artifacts.
+
+Before staging deployment, CI on main runs the same read-only script as
+the manual **Validate staging refresh** workflow. It reads seven fields from the refresh vault, verifies
+both TLS connections, checks reader privileges and matches invitations
+against active production profiles. A manual run ends after validation.
+Both the validation and restore jobs use the main-only `staging-refresh`
+environment. The restore uses `op run` directly for a
+single command. Neither the restricted production database login nor the
+invitation list is written to the job environment. For both projects the
+refresh passes the bundled public Supabase CA and `verify-full` directly
+to each PostgreSQL client so it checks the server certificate and hostname.
+The refresh exports
+application data only. It reconstructs staging users from profile and rhythm
+pattern owner UUIDs, cleans up profile data, synthesizes email identities and
+validates the result in the restore transaction. A separate staging job must
+pass smoke tests for the same revision before it can issue promotion proof.
 
 Npm commands use `scripts/run-with-env.mjs`. It reuses an inherited environment
 identified by the absolute template path, including nested commands in `worker/`.

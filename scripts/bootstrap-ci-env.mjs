@@ -12,7 +12,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "dotenv";
 import { ciTestSettings } from "./lib/ci-test-env.mjs";
-import { toolEnv } from "./lib/tool-env.mjs";
+import { stagingSmoke, toolEnv } from "./lib/tool-env.mjs";
 import { resolveExecutable } from "./resolve-executable.mjs";
 
 const [template, mode] = process.argv.slice(2);
@@ -85,6 +85,29 @@ function readCiField(reference) {
   }
 }
 
+function exportStagingSmoke(values) {
+  if (environment !== resolve(".env.staging.template")) {
+    throw new Error("Staging smoke checks require the staging template.");
+  }
+  // The two Supabase URL aliases share a vault field. Resolve it only once.
+  const resolved = new Map();
+  for (const key of stagingSmoke) {
+    const ref = values[key];
+    if (key === "STAGING_BASE_URL") {
+      if (ref !== "https://staging.tunetrees.com") {
+        throw new Error("Unexpected staging smoke origin.");
+      }
+      exportValue(key, ref);
+      continue;
+    }
+    if (!ref?.startsWith("op://TuneTrees-Staging/shared-staging/")) {
+      throw new Error(`Unexpected staging vault reference for ${key}`);
+    }
+    if (!resolved.has(ref)) resolved.set(ref, readCiField(ref));
+    exportValue(key, resolved.get(ref), true);
+  }
+}
+
 const isTest = environment === resolve(".env.ci.template");
 if (
   !isTest &&
@@ -95,7 +118,9 @@ if (
   throw new Error("Unsupported CI template.");
 }
 const values = parse(readFileSync(environment));
-if (isTest) {
+if (mode === "--staging-smoke") {
+  exportStagingSmoke(values);
+} else if (isTest) {
   if (mode && mode !== "--ephemeral") throw new Error("Invalid CI test mode.");
   const { settings, password } = ciTestSettings(
     values,

@@ -16,14 +16,14 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      skip_staging_data_refresh:
-        description: "Skip production-to-staging database refresh before staging smoke tests"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
+
+# Keep the manual branch workflow out of staging between deployment and proof.
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && 'staging-deploy' || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 # Opt into Node.js 24 for all JavaScript actions (required before June 2026 forced migration).
 env:
@@ -1002,19 +1002,57 @@ jobs:
   # --------------------------------------------------------------------------
   # JOB 5: STAGING DEPLOY + DATA REFRESH + SMOKE TESTS
   # --------------------------------------------------------------------------
-  deploy-staging:
-    name: Deploy staging and verify
-    runs-on: ubuntu-latest
+  validate-staging-refresh:
+    name: Check the refresh vault, connections and invitations
     needs: [test-unit, test, test-pwa-offline]
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'workflow_dispatch'
-    environment: tunetrees_ci_env
-    concurrency:
-      group: staging-deploy
-      cancel-in-progress: false
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: staging-refresh
+      deployment: false
+    steps:
+      - &main-checkout
+        name: Checkout trusted main revision
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - &main-node
+        name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Check the runner's PostgreSQL client
+        run: psql --version
+
+      - &main-dependencies
+        name: Install locked dependencies
+        run: npm ci --ignore-scripts
+
+      - &main-op
+        name: Install 1Password CLI
+        uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
+
+      # Use the same read-only check as the manual validation workflow.
+      - name: Validate without exporting or restoring data
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+        run: node scripts/validate-staging-refresh.mjs
+
+  deploy-staging:
+    name: Deploy staging
+    runs-on: ubuntu-latest
+    needs: validate-staging-refresh
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    environment:
+      name: staging
+      deployment: false
     permissions:
       contents: read
-      deployments: write
 
     steps:
       # Pinned to a full commit SHA (not @v5) because this job has access to
@@ -1100,16 +1138,63 @@ jobs:
       - name: Verify staging Pages assets through the public hostname
         run: npm run verify:deployed-pages-assets -- https://staging.tunetrees.com
 
+  refresh-staging:
+    name: Refresh staging from application data
+    needs: deploy-staging
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: staging-refresh
+      deployment: false
+    permissions:
+      contents: read
+    steps:
+      - *main-checkout
+      - *main-node
+      - *main-dependencies
+
       - name: Install PostgreSQL 17 client
-        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.skip_staging_data_refresh != 'true' }}
         run: *install-postgres-client
 
+      - *main-op
+
+      # No job exports, cross-job outputs or artifacts containing refresh data.
       - name: Refresh staging data from production
-        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.skip_staging_data_refresh != 'true' }}
-        run: npm run db:staging:refresh
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+        run: |
+          if [ -z "$OP_SERVICE_ACCOUNT_TOKEN" ]; then
+            echo "::error::Configure OP_SERVICE_ACCOUNT_TOKEN in the staging-refresh GitHub environment. See docs/development/staging-refresh.md."
+            exit 1
+          fi
+          op run --env-file=.env.refresh.template -- \
+            /usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN node scripts/refresh-staging-db.mjs
+
+  verify-staging:
+    name: Verify refreshed staging and record promotion proof
+    needs: refresh-staging
+    if: github.ref == 'refs/heads/main' && needs.refresh-staging.result == 'success'
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      deployment: false
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - *main-checkout
+      - *main-node
+      - *main-dependencies
 
       - name: Install Playwright browser for staging smoke
         run: node_modules/.bin/playwright install --with-deps chromium
+
+      - *main-op
+      - name: Resolve only staging smoke settings
+        run: node scripts/bootstrap-ci-env.mjs .env.staging.template --staging-smoke
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
       - name: Run staging smoke tests
         run: npm run test:e2e:staging
@@ -1125,7 +1210,7 @@ jobs:
             --arg ref "${GITHUB_SHA}" \
             --arg environment "staging" \
             --arg description "TuneTrees staging deploy verified by CI" \
-            '{ref: $ref, environment: $environment, auto_merge: false, required_contexts: [], description: $description}' \
+            '{ref: $ref, environment: $environment, task: "verify-staging-refresh", auto_merge: false, required_contexts: [], description: $description}' \
             > "${deployment_request}"
 
           if ! gh api "repos/${GITHUB_REPOSITORY}/deployments" \

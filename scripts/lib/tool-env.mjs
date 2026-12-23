@@ -65,6 +65,16 @@ export const devNames = [
   "SYNC_DIAGNOSTICS_USER_ID",
 ];
 
+// CI resolves exactly these settings for the standalone staging smoke job.
+export const stagingSmoke = [
+  "STAGING_BASE_URL",
+  "VITE_WORKER_URL",
+  "VITE_SUPABASE_URL",
+  "SUPABASE_URL",
+  "VITE_SUPABASE_ANON_KEY",
+  "ALICE_TEST_PASSWORD",
+];
+
 const scopes = {
   vite: [
     "GITHUB_SHA",
@@ -129,7 +139,7 @@ const scopes = {
     "TARGET_ENV",
     "PRODUCTION_DATABASE_URL",
     "STAGING_DATABASE_URL",
-    "DATABASE_URL",
+    "STAGING_INVITEES_JSON",
     "SUPABASE_URL",
     "PRODUCTION_SUPABASE_URL",
     "STAGING_WHITELIST_PATH",
@@ -138,14 +148,7 @@ const scopes = {
     "SUPABASE_SMTP_HOST",
     "STAGING_SMTP_SAFE_HOST_PATTERN",
   ],
-  stagingSmoke: [
-    "STAGING_BASE_URL",
-    "VITE_WORKER_URL",
-    "VITE_SUPABASE_URL",
-    "SUPABASE_URL",
-    "VITE_SUPABASE_ANON_KEY",
-    "ALICE_TEST_PASSWORD",
-  ],
+  stagingSmoke,
   productionSmoke: [
     "PRODUCTION_BASE_URL",
     "VITE_WORKER_URL",

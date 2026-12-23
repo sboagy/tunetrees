@@ -1,7 +1,8 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # yamllint disable rule:line-length
 #
-# Secrets required in the `production` environment, or as repository secrets:
+# Manual promotion requires a main commit verified by staging CI and refresh.
+# Secrets required in the `production` environment:
 #   OP_SERVICE_ACCOUNT_TOKEN  — 1Password Service Account token (for op run)
 #
 # Production app, Worker, Supabase, and Cloudflare values are resolved at runtime
@@ -17,15 +18,6 @@ on:
         description: "Exact 40-character TuneTrees commit SHA to deploy"
         required: true
         type: string
-      override_staging_check:
-        description: "Emergency override: deploy even without matching staging proof"
-        required: true
-        type: boolean
-        default: false
-      override_reason:
-        description: "Required human-readable reason when override_staging_check is true"
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -37,6 +29,7 @@ env:
 jobs:
   deploy-production:
     name: Deploy production
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: production
     concurrency:
@@ -45,11 +38,9 @@ jobs:
     permissions:
       contents: read
       deployments: read
-      issues: write
+      actions: read
     env:
       DEPLOY_SHA: ${{ inputs.deploy_sha }}
-      OVERRIDE_STAGING_CHECK: ${{ inputs.override_staging_check }}
-      OVERRIDE_REASON: ${{ inputs.override_reason }}
 
     steps:
       - name: Validate deploy SHA input
@@ -78,41 +69,26 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if [[ "${OVERRIDE_STAGING_CHECK}" == "true" ]]; then
-            reason="${OVERRIDE_REASON}"
-            reason="${reason#"${reason%%[![:space:]]*}"}"
-            reason="${reason%"${reason##*[![:space:]]}"}"
-            if [[ -z "${reason}" ]]; then
-              echo "override_reason is required when override_staging_check is true." >&2
-              exit 1
-            fi
-
-            {
-              echo "### Staging proof override"
-              echo
-              echo "- SHA: \`${DEPLOY_SHA}\`"
-              echo "- Actor: \`${GITHUB_ACTOR}\`"
-              echo "- Timestamp: \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`"
-              echo "- Reason: ${reason}"
-              echo
-            } >> "$GITHUB_STEP_SUMMARY"
-
-            {
-              echo "Production staging-proof override by \`${GITHUB_ACTOR}\` for \`${DEPLOY_SHA}\` at \`$(date -u +"%Y-%m-%dT%H:%M:%SZ")\`."
-              echo
-              echo "Reason: ${reason}"
-              echo
-              echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-            } > override-audit.md
-            gh issue comment 337 --repo "${GITHUB_REPOSITORY}" --body-file override-audit.md
-            exit 0
+          # GITHUB_SHA is the main revision that supplied this manual workflow.
+          base="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${DEPLOY_SHA}...${GITHUB_SHA}" \
+            --jq '.merge_base_commit.sha')"
+          if [[ "$base" != "$DEPLOY_SHA" ]]; then
+            echo "The selected commit is not in main's history."
+            exit 1
           fi
+
+          # Match proof to the successful main CI run that issued it.
+          runs="$(mktemp)"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs" \
+            --method GET -f branch=main -f head_sha="$DEPLOY_SHA" -f status=success \
+            --paginate --slurp > "$runs"
 
           deployments_response="$(mktemp)"
           if ! gh api "repos/${GITHUB_REPOSITORY}/deployments" \
             --method GET \
             -F environment="staging" \
-            -F ref="${DEPLOY_SHA}" \
+            -f sha="${DEPLOY_SHA}" \
+            -f task=verify-staging-refresh \
             --paginate \
             --slurp \
             > "${deployments_response}"; then
@@ -124,7 +100,8 @@ jobs:
           mapfile -t deployment_ids < <(
             jq -r \
               --arg deploy_sha "${DEPLOY_SHA}" \
-              'add | .[] | select((.sha == $deploy_sha) or (.ref == $deploy_sha)) | .id' \
+              'add | .[] | select(.sha == $deploy_sha and .environment == "staging"
+                and .task == "verify-staging-refresh" and .creator.login == "github-actions[bot]") | .id' \
               "${deployments_response}"
           )
 
@@ -150,7 +127,12 @@ jobs:
             fi
 
             status_id="$(
-              jq -r 'map(select(.state == "success")) | first | .id // empty' \
+              jq -r --slurpfile runs "$runs" --arg sha "$DEPLOY_SHA" '
+                [ $runs[0][] | .workflow_runs[] |
+                  select(.head_branch == "main" and .head_sha == $sha and .conclusion == "success"
+                    and (.event == "push" or .event == "workflow_dispatch")) | .html_url ] as $urls |
+                .[0] | select(.state == "success" and .creator.login == "github-actions[bot]") |
+                select(.log_url as $url | $urls | index($url) != null) | .id // empty' \
                 "${statuses_response}"
             )"
             if [[ -n "${status_id}" ]]; then

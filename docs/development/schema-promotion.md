@@ -59,7 +59,9 @@ Shared-branch integration tests do not replace this pinned staging validation.
 Staging proofs made before deployment dependency parity was enforced should be
 regenerated with the corrected workflow before promotion.
 
-Existing staging proofs created before the staging migration gate was added are valid only for app-only releases with no Supabase migrations.
+All releases require the `verify-staging-refresh` deployment task linked to a
+successful main CI run for the same SHA. Manual pre-merge deployments reuse
+existing staging data and cannot create this proof.
 
 ## Required Commands
 
@@ -72,7 +74,10 @@ npm run db:staging:schema:preflight
 npm run db:production:schema:preflight
 ```
 
-The branch staging and production workflows first check that the selected revision supports scoped deployment commands. Older revisions without this support stop before the workflow loads secrets or applies migrations. Select a revision containing the scoped dispatcher and its checks.
+For manual staging, trusted main resolves the staging template before checking
+out the requested revision. The selected revision receives staging settings
+and must support scoped deployment commands before migrations run. Production
+checks the selected main revision's dispatcher before loading deployment secrets.
 
 The deploy jobs apply migrations with `npm run db:staging:schema:push` or `npm run db:production:schema:push`. Use the separate `:preflight` commands above when inspecting the database.
 
@@ -81,11 +86,10 @@ The deploy jobs apply migrations with `npm run db:staging:schema:push` or `npm r
 - production: `op://TuneTrees-Production/shared-production/Supabase/DATABASE_URL`
 - staging: `op://TuneTrees-Staging/shared-staging/Supabase/DATABASE_URL`
 
-The staging template supplies only the staging connection. The data refresh
-requires separate `PRODUCTION_DATABASE_URL` and `PRODUCTION_SUPABASE_URL`
-inputs from a trusted refresh job. Until those inputs are wired separately,
-the refresh stops before copying data. Keep production access out of the
-staging service account.
+The staging template supplies only the staging connection. The isolated
+[refresh job](staging-refresh.md) reads its own template with separate source
+and target connections. Keep production access out of the staging service
+account. Review grants for each new public table or sequence before promotion.
 
 `scripts/run-supabase-schema-push.mjs` verifies the project and compares local migration versions to the remote history in process. It reports pending and remote-only versions and returns before creating any objects in read-only mode. Apply uses the same connection with prepared statements disabled for the Supabase pooler. CI registers the database URL for masking during bootstrap. Keep it out of command arguments and job summaries.
 

@@ -7,7 +7,8 @@
 # `staging` environment. Production promotion proof remains reserved for the
 # normal main-branch staging deploy in ci.yml.
 #
-# Secrets required in the `tunetrees_ci_env` environment:
+# Use existing staging data. This workflow must never have production database access.
+# Secrets required in the `staging` environment:
 #   OP_SERVICE_ACCOUNT_TOKEN  — 1Password Service Account token (for op run)
 
 name: Deploy Branch to Staging
@@ -19,11 +20,6 @@ on:
         description: "TuneTrees branch, tag, or SHA to deploy to shared staging"
         required: true
         type: string
-      skip_staging_data_refresh:
-        description: "Skip production-to-staging database refresh before staging smoke tests"
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -34,8 +30,11 @@ env:
 jobs:
   deploy-branch-staging:
     name: Deploy branch to staging
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: tunetrees_ci_env
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-deploy
       cancel-in-progress: false
@@ -45,6 +44,31 @@ jobs:
       DEPLOY_REF: ${{ inputs.deploy_ref }}
 
     steps:
+      # Never give the selected revision the vault token or let it choose
+      # secret references. Only reviewed revisions may handle staging values.
+      - name: Checkout trusted main for staging bootstrap
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup bootstrap Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install bootstrap dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install 1Password CLI
+        uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
+
+      - name: Resolve staging secrets using main
+        run: node scripts/bootstrap-ci-env.mjs .env.staging.template
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+
       - name: Checkout TuneTrees
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
@@ -98,14 +122,6 @@ jobs:
             }
           '
 
-      - name: Install 1Password CLI
-        uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
-
-      - name: Resolve staging secrets once
-        run: node scripts/bootstrap-ci-env.mjs .env.staging.template
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
-
       - name: Apply staging Supabase migrations
         run: npm run db:staging:schema:push
 
@@ -141,23 +157,6 @@ jobs:
               --project-name=tunetrees-pwa \
               --branch=staging
 
-      - name: Install PostgreSQL 17 client
-        if: ${{ !inputs.skip_staging_data_refresh }}
-        run: |
-          sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-            https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
-            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends postgresql-client-17
-          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
-
-      - name: Refresh staging data from production
-        if: ${{ !inputs.skip_staging_data_refresh }}
-        run: npm run db:staging:refresh
-
       - name: Install Playwright browser for staging smoke
         run: node_modules/.bin/playwright install --with-deps chromium
 
@@ -172,6 +171,7 @@ jobs:
             echo "- Requested ref: \`${DEPLOY_REF}\`"
             echo "- Checked out SHA: \`${{ steps.tunetrees_ref.outputs.sha }}\`"
             echo "- Production promotion proof: not created"
+            echo "- Staging data: existing data, no production refresh"
             echo
             echo "After branch testing, run the normal main staging deploy before production promotion."
           } >> "$GITHUB_STEP_SUMMARY"

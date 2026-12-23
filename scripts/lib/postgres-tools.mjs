@@ -53,16 +53,32 @@ export function databaseEnv(connection) {
   return env;
 }
 
-export async function runPostgres(command, connection, args, label = command) {
+export async function runPostgres(
+  command,
+  connection,
+  args,
+  { label = command, verifiedRootCert, input } = {}
+) {
   const env = databaseEnv(connection);
+  // Apply the caller's TLS policy after parsing any URL-supplied options.
+  if (verifiedRootCert) {
+    env.PGSSLMODE = "verify-full";
+    env.PGSSLROOTCERT = verifiedRootCert;
+  }
   const executable = resolveExecutable(command);
   console.log(`Running ${label}...`);
   await new Promise((resolve, reject) => {
     const child = spawn(executable, ["--no-password", ...args], {
       env,
-      stdio: ["inherit", "ignore", "ignore"],
+      stdio: [input === undefined ? "inherit" : "pipe", "ignore", "ignore"],
     });
     child.once("error", () => reject(new Error(`Could not start ${command}`)));
+    if (child.stdin) {
+      child.stdin.once("error", () =>
+        reject(new Error(`Could not send input to ${command}`))
+      );
+      child.stdin.end(input);
+    }
     child.once("close", (code, signal) => {
       if (code === 0) resolve();
       else
