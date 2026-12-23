@@ -5,7 +5,6 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import postgres from "postgres";
 
-const MIGRATIONS_DIR = join(process.cwd(), "supabase", "migrations");
 function fail(message) {
   console.error(message);
   process.exit(1);
@@ -25,11 +24,12 @@ function parseArgs(argv) {
     envFlagIndex !== 0 ||
     !(
       argv.length === 2 ||
-      (argv.length === 3 && argv[2] === "--preflight-only")
+      (argv.length === 3 &&
+        ["--preflight-only", "--require-known-history"].includes(argv[2]))
     )
   ) {
     fail(
-      "Usage: node scripts/run-supabase-schema-push.mjs --env staging|production [--preflight-only]"
+      "Usage: node scripts/run-supabase-schema-push.mjs --env staging|production [--preflight-only|--require-known-history]"
     );
   }
 
@@ -37,7 +37,7 @@ function parseArgs(argv) {
   if (!["staging", "production"].includes(targetEnv)) {
     fail("Unsupported schema push target");
   }
-  return { targetEnv };
+  return { targetEnv, mode: argv[2] };
 }
 
 function appendSummary(markdown) {
@@ -101,8 +101,10 @@ function assertTargetEnvironment({ targetEnv, databaseUrl, supabaseUrl }) {
 `);
 }
 
-async function getLocalMigrations() {
-  const entries = await readdir(MIGRATIONS_DIR, { withFileTypes: true });
+export async function getLocalMigrations(
+  directory = join(process.cwd(), "supabase", "migrations")
+) {
+  const entries = await readdir(directory, { withFileTypes: true });
   return entries
     .filter((entry) => entry.isFile())
     .map((entry) => {
@@ -114,7 +116,7 @@ async function getLocalMigrations() {
       return {
         version,
         name,
-        path: join(MIGRATIONS_DIR, entry.name),
+        path: join(directory, entry.name),
       };
     })
     .filter(Boolean)
@@ -150,7 +152,16 @@ async function getRemoteMigrationVersions(sql) {
   return new Set(rows.map((row) => row.version));
 }
 
-async function applyPendingMigrations(databaseUrl, targetEnv, preflightOnly) {
+export function requireKnownHistory(remoteOnly) {
+  if (remoteOnly.length) {
+    console.error(
+      "Reconcile remote-only migration versions with main before deploying."
+    );
+    throw new Error("Unknown migration history");
+  }
+}
+
+async function applyPendingMigrations(databaseUrl, targetEnv, mode) {
   const sql = postgres(databaseUrl, {
     max: 1,
     prepare: false,
@@ -178,7 +189,9 @@ async function applyPendingMigrations(databaseUrl, targetEnv, preflightOnly) {
     appendSummary(
       `### Supabase migration preflight (${targetEnv})\n\n${summary}`
     );
-    if (preflightOnly) return { status: "preflight only", applied: [] };
+    if (mode === "--preflight-only")
+      return { status: "preflight only", applied: [] };
+    if (mode === "--require-known-history") requireKnownHistory(remoteOnly);
     await ensureMigrationTable(sql);
     if (pendingMigrations.length === 0) {
       return {
@@ -212,7 +225,7 @@ async function applyPendingMigrations(databaseUrl, targetEnv, preflightOnly) {
 }
 
 async function main() {
-  const { targetEnv } = parseArgs(process.argv.slice(2));
+  const { targetEnv, mode } = parseArgs(process.argv.slice(2));
   const databaseUrl = requireEnv("DATABASE_URL");
   const supabaseUrl = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
   if (!supabaseUrl) {
@@ -225,7 +238,7 @@ async function main() {
     const { status, applied } = await applyPendingMigrations(
       databaseUrl,
       targetEnv,
-      process.argv.includes("--preflight-only")
+      mode
     );
 
     appendSummary(`
@@ -248,8 +261,10 @@ async function main() {
   }
 }
 
-try {
-  await main();
-} catch {
-  fail("Invalid schema target or configuration.");
+if (import.meta.main) {
+  try {
+    await main();
+  } catch {
+    fail("Invalid schema target or configuration.");
+  }
 }

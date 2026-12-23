@@ -2,6 +2,7 @@
 
 import { spawn } from "node:child_process";
 import { resolve } from "node:path";
+import { failureCategory, summarizeLines } from "./lib/safe-diagnostics.mjs";
 import { scopedEnv } from "./lib/tool-env.mjs";
 
 const [template, ...parameters] = process.argv.slice(2);
@@ -33,19 +34,27 @@ if (process.env.CI && !loaded) {
 const target = scope
   ? [process.execPath, ...process.argv.slice(1)]
   : [command, ...args];
-// These tools can echo credentials on failure. Publish only their exit status.
+// These tools can echo credentials on failure. Allow only fixed categories.
 const quiet = loaded && ["pages", "linked", "localDb"].includes(scope);
 const child = spawn(
   loaded ? command : "op",
   loaded ? args : ["run", `--env-file=${environment}`, "--", ...target],
   {
-    stdio: quiet ? "ignore" : "inherit",
+    stdio: quiet ? ["ignore", "pipe", "pipe"] : "inherit",
     env:
       loaded && scope
         ? scopedEnv(scope)
         : { ...process.env, TUNETREES_LOADED_ENV: environment },
   }
 );
+
+if (quiet) {
+  for (const stream of [child.stdout, child.stderr]) {
+    summarizeLines(stream, failureCategory, (reason) =>
+      console.error(`[${scope}] ${reason}`)
+    );
+  }
+}
 
 // Preserve graceful shutdown for Playwright's long-running web servers.
 for (const signal of ["SIGINT", "SIGTERM"]) {
@@ -55,7 +64,7 @@ child.on("error", (error) => {
   console.error(`Environment command failed: ${error.code ?? "unknown"}`);
   process.exitCode = 1;
 });
-child.on("exit", (code, signal) => {
+child.on("close", (code, signal) => {
   if (quiet) console.log(`${scope} command exited (${code ?? signal})`);
   process.exitCode = code ?? (signal === "SIGINT" ? 130 : 143);
 });

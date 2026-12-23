@@ -1,4 +1,5 @@
 // Local and CI Playwright projects, including sandboxed runs against existing servers.
+
 import { setGlobalProxyFromEnv } from "node:http";
 import path, { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +9,7 @@ import { defineConfig, devices } from "@playwright/test";
  * https://github.com/motdotla/dotenv
  */
 import dotenv from "dotenv";
+import { playwrightOutput } from "./scripts/playwright-output";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -21,6 +23,7 @@ if (!sandboxRun) {
 const DEV_PORT = 5173; // Your standard development port
 const PREVIEW_PORT = 4173; // The port for the production build
 const WORKER_PORT = 8787;
+const output = playwrightOutput(process.env.TT_CI_DIAGNOSTICS === "true");
 
 /**
  * See https://playwright.dev/docs/test-configuration.
@@ -44,9 +47,7 @@ const config = defineConfig({
   // flaky under parallel workers even with isolated users. Run that suite on a
   // single worker when invoked directly; keep broader suites parallel.
   workers: process.env.CI ? 2 : 8,
-  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  // reporter: process.env.CI ? [["blob"], ["list"]] : [["html"], ["list"]],
-  reporter: process.env.CI ? [["blob"], ["list"]] : [["list"]],
+  reporter: output.reporter,
   // Global expect configuration (assertion polling timeout). Adjust as needed.
   // Increasing for debug sessions helps when stepping through code.
   expect: {
@@ -57,15 +58,7 @@ const config = defineConfig({
     /* Base URL to use in actions like `await page.goto('')`. */
     baseURL: `http://localhost:${DEV_PORT}/`,
 
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
-    // trace: "on-first-retry",
-    trace: "retain-on-failure",
-
-    /* Record video only on failure to save disk space in CI */
-    video: "retain-on-failure",
-
-    /* Take screenshots only on failure */
-    screenshot: "only-on-failure",
+    ...output.capture,
 
     // headless: true,
   },

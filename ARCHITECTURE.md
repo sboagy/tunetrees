@@ -800,6 +800,9 @@ Chromium first, then resolves only the six settings in the staging smoke
 scope. It skips database connections and deployment credentials. The bootstrap
 registers secret values for GitHub log masking before exporting them to the
 job environment. Jobs keep these values out of caches and artifacts.
+Browser jobs publish only an allowlisted summary by default. Manual
+[diagnostics](docs/development/ci-diagnostics.md) use disposable logins,
+skip deployment, and encrypt each shard before upload for one day.
 
 Before staging deployment, CI on main runs the same read-only script as
 the manual **Validate staging refresh** workflow. It reads seven fields from the refresh vault, verifies
@@ -815,7 +818,11 @@ The refresh exports
 application data only. It reconstructs staging users from profile and rhythm
 pattern owner UUIDs, cleans up profile data, synthesizes email identities and
 validates the result in the restore transaction. A separate staging job must
-pass smoke tests for the same revision before it can issue promotion proof.
+pass smoke tests for the same revision and run attempt as deployment and
+refresh before it can issue promotion proof. Main rejects remote-only
+migration versions before migration and checks again before restoring data.
+The staging Worker requires live Supabase sessions for sync, Google token
+exchange and media, so a rebuilt user ID cannot revive an earlier login.
 
 Npm commands use `scripts/run-with-env.mjs`. It reuses an inherited environment
 identified by the absolute template path, including nested commands in `worker/`.

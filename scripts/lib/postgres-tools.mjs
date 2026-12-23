@@ -1,6 +1,11 @@
 /** Invoke one libpq client with a scoped connection. Only forward operation metadata. */
 import { spawn } from "node:child_process";
 import { resolveExecutable } from "../resolve-executable.mjs";
+import {
+  failureCategory,
+  sqlSummary,
+  summarizeLines,
+} from "./safe-diagnostics.mjs";
 
 // Only these libpq options may be supplied via a connection URL.
 const options = new Map([
@@ -70,8 +75,16 @@ export async function runPostgres(
   await new Promise((resolve, reject) => {
     const child = spawn(executable, ["--no-password", ...args], {
       env,
-      stdio: [input === undefined ? "inherit" : "pipe", "ignore", "ignore"],
+      stdio: [
+        input === undefined ? "inherit" : "pipe",
+        command === "psql" ? "pipe" : "ignore",
+        "pipe",
+      ],
     });
+    if (child.stdout) summarizeLines(child.stdout, sqlSummary);
+    summarizeLines(child.stderr, failureCategory, (reason) =>
+      console.error(`[${label}] ${reason}`)
+    );
     child.once("error", () => reject(new Error(`Could not start ${command}`)));
     if (child.stdin) {
       child.stdin.once("error", () =>

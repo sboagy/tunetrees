@@ -16,17 +16,23 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      diagnostics:
+        description: "Diagnostics only on main (disposable accounts, encrypted reports, no deploy)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 # Keep the manual branch workflow out of staging between deployment and proof.
 concurrency:
-  group: ${{ github.ref == 'refs/heads/main' && 'staging-deploy' || format('ci-run-{0}', github.run_id) }}
+  group: ${{ github.ref == 'refs/heads/main' && !inputs.diagnostics && 'staging-deploy' || format('ci-run-{0}', github.run_id) }}
   cancel-in-progress: false
 
 # Opt into Node.js 24 for all JavaScript actions (required before June 2026 forced migration).
 env:
+  TT_CI_DIAGNOSTICS: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostics && 'true' || 'false' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
@@ -37,7 +43,7 @@ jobs:
     name: Run Quality Checks
     runs-on: ubuntu-latest
     concurrency:
-      group: ci-fast-quality-${{ github.ref }}
+      group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-quality-${{ github.ref }}
       cancel-in-progress: true
 
     steps:
@@ -56,6 +62,17 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Test encrypted reports with a one-use synthetic key
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y age
+          python3 -ISB scripts/test-ci-diagnostics.py
+
+      - name: Validate diagnostic recipient before browser jobs
+        if: inputs.diagnostics
+        run: |
+          [[ "$GITHUB_REF" == refs/heads/main ]] || exit 1
+          bash scripts/encrypt-diagnostics.sh --check
+
       - name: Run Biome check
         run: npm run check
 
@@ -68,6 +85,9 @@ jobs:
       - name: Test credential handling and worker process recovery
         run: npm run test:credentials
 
+      - name: Verify staging account rebuild and rollback in disposable PostgreSQL 17
+        run: node scripts/test-refresh-postgres.mjs
+
   # --------------------------------------------------------------------------
   # JOB 1: UNIT TESTS (VITEST)
   # --------------------------------------------------------------------------
@@ -77,7 +97,7 @@ jobs:
     timeout-minutes: 30
     needs: [quality]
     concurrency:
-      group: ci-fast-unit-${{ github.ref }}
+      group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-unit-${{ github.ref }}
       cancel-in-progress: true
 
     steps:
@@ -110,10 +130,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: [quality]
     concurrency:
-      group: ci-fast-e2e-${{ github.ref }}-${{ matrix.shard }}
+      group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-e2e-${{ github.ref }}-${{ matrix.shard }}
       cancel-in-progress: true
     permissions:
-      actions: write
       contents: read
 
     strategy:
@@ -246,7 +265,7 @@ jobs:
         run: |
           echo "rhizome source SHA: $(git -C rhizome rev-parse HEAD)"
           echo "oosync source SHA: $(git -C oosync rev-parse HEAD)"
-          node -e '
+          node <<'NODE'
             const fs = require("node:fs");
             for (const [packageName, manifestPath] of Object.entries({
               "@rhizome/core": "node_modules/@rhizome/core/package.json",
@@ -257,17 +276,18 @@ jobs:
               const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
               console.log(`${packageName}: version=${manifest.version} manifest=${fs.realpathSync(manifestPath)}`);
             }
-          '
+          NODE
 
       - &install-ci-op
         name: Install 1Password CLI
         id: install-ci-op
         if: >-
-          github.ref == 'refs/heads/main' ||
+          env.TT_CI_DIAGNOSTICS != 'true' &&
+          (github.ref == 'refs/heads/main' ||
           (github.event_name == 'pull_request' &&
            github.event.pull_request.head.repo.full_name == github.repository &&
            github.event.pull_request.user.login == github.repository_owner &&
-           github.actor == github.repository_owner)
+           github.actor == github.repository_owner))
         uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
 
       - &bootstrap-ci
@@ -279,6 +299,7 @@ jobs:
 
       - &bootstrap-disposable
         name: Prepare isolated test logins without vault access
+        id: disposable
         if: steps.install-ci-op.outcome == 'skipped'
         run: node scripts/bootstrap-ci-env.mjs .env.ci.template --ephemeral
 
@@ -362,9 +383,10 @@ jobs:
         # here — that would wipe ALL app schemas (TuneTrees + CubeFSRS).
         working-directory: rhizome
         run: |
+          set -o pipefail
           for attempt in 1 2 3; do
             echo "🚀 Supabase start attempt $attempt/3..."
-            if supabase start >/dev/null 2>&1; then
+            if supabase start 2>&1 | node ../scripts/safe-supabase-output.mjs; then
               echo "✅ Supabase started successfully on attempt $attempt"
               break
             fi
@@ -387,7 +409,7 @@ jobs:
         run: |
           echo "🔍 Checking Supabase API health at $SUPABASE_URL/rest/v1"
           ATTEMPTS=0
-          until CODE=$(curl -fsS -o /dev/null -w '%{http_code}' "$SUPABASE_URL/rest/v1" || true) && echo "$CODE" | grep -qE '200|401|404'; do
+          until CODE=$(curl -fsS -o /dev/null -w '%{http_code}' "$SUPABASE_URL/rest/v1" || true) && [[ "$CODE" =~ ^(200|401|404)$ ]]; do
             ATTEMPTS=$((ATTEMPTS+1))
             if [ "$ATTEMPTS" -ge 30 ]; then exit 1; fi
             sleep 2
@@ -479,9 +501,13 @@ jobs:
           WRANGLER_LOG_SANITIZE: "true"
         run: |
           set -o pipefail
-          bash scripts/ci-diagnostics.sh &
-          DIAGNOSTICS_PID=$!
-          trap 'kill "$DIAGNOSTICS_PID" 2>/dev/null || true; wait "$DIAGNOSTICS_PID" || true' EXIT
+          LOG=/dev/null
+          if [[ "$TT_CI_DIAGNOSTICS" == true ]]; then
+            LOG=playwright-logs/playwright.log
+            bash scripts/ci-diagnostics.sh >/dev/null 2>&1 &
+            DIAGNOSTICS_PID=$!
+          fi
+          trap 'if [[ -n "${DIAGNOSTICS_PID:-}" ]]; then kill "$DIAGNOSTICS_PID" 2>/dev/null || true; wait "$DIAGNOSTICS_PID" || true; fi' EXIT
           echo "🎬 Running sharded test suite (shard ${{ matrix.shard }}/4)"
           # Remote wrangler dev can lose its tunnel part-way through a shard,
           # cascading into connection-refused sync failures. All E2E services
@@ -489,44 +515,24 @@ jobs:
           # already used by the offline suite.
           PLAYWRIGHT_USE_LOCAL_WORKER=true npm run test:e2e:both:ci -- \
             --shard=${{ matrix.shard }}/4 \
-            2>&1 | tee "playwright-logs/playwright-shard-${{ matrix.shard }}.log"
+            > "$LOG" 2>&1
 
-      - name: Collect final CI diagnostics
-        if: always()
-        timeout-minutes: 1
-        run: bash scripts/ci-diagnostics.sh --final
+      - name: Encrypt diagnostic bundle
+        id: encrypt
+        if: always() && !cancelled() && inputs.diagnostics && steps.disposable.outcome == 'success'
+        run: |
+          bash scripts/ci-diagnostics.sh --final >/dev/null 2>&1 || true
+          sudo apt-get update -qq && sudo apt-get install -y age
+          bash scripts/encrypt-diagnostics.sh
 
-      - name: Upload CI diagnostics
-        if: always()
+      - name: Upload only encrypted diagnostics
+        if: always() && inputs.diagnostics && steps.encrypt.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ci-diagnostics-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ci-diagnostics/
-          retention-days: 7
-
-      - name: Upload Playwright log (Shard ${{ matrix.shard }}/4)
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-log-${{ matrix.shard }}
-          path: playwright-logs/playwright-shard-${{ matrix.shard }}.log
-          retention-days: 7
-
-      - name: Upload blob report to GitHub Actions Artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: blob-report-${{ matrix.shard }}
-          path: blob-report/
+          name: diagnostics-shard-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics.tar.gz.age
+          if-no-files-found: error
           retention-days: 1
-
-      - name: Upload Test Artifacts
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results-${{ matrix.shard }}
-          path: test-results/
-          retention-days: 7
 
       - name: Stop Supabase
         if: always()
@@ -541,10 +547,9 @@ jobs:
     timeout-minutes: 30
     needs: [quality]
     concurrency:
-      group: ci-fast-pwa-${{ github.ref }}
+      group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-pwa-${{ github.ref }}
       cancel-in-progress: true
     permissions:
-      actions: write
       contents: read
     environment: ci
     env:
@@ -664,7 +669,7 @@ jobs:
         run: |
           echo "rhizome source SHA: $(git -C rhizome rev-parse HEAD)"
           echo "oosync source SHA: $(git -C oosync rev-parse HEAD)"
-          node -e '
+          node <<'NODE'
             const fs = require("node:fs");
             for (const [packageName, manifestPath] of Object.entries({
               "@rhizome/core": "node_modules/@rhizome/core/package.json",
@@ -675,7 +680,7 @@ jobs:
               const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
               console.log(`${packageName}: version=${manifest.version} manifest=${fs.realpathSync(manifestPath)}`);
             }
-          '
+          NODE
 
       - *install-ci-op
       - *bootstrap-ci
@@ -758,9 +763,10 @@ jobs:
       - name: Start Supabase from Rhizome
         working-directory: rhizome
         run: |
+          set -o pipefail
           for attempt in 1 2 3; do
             echo "🚀 Supabase start attempt $attempt/3..."
-            if supabase start >/dev/null 2>&1; then
+            if supabase start 2>&1 | node ../scripts/safe-supabase-output.mjs; then
               echo "✅ Supabase started successfully on attempt $attempt"
               break
             fi
@@ -782,7 +788,7 @@ jobs:
       - name: Wait for Supabase API
         run: |
           ATTEMPTS=0
-          until CODE=$(curl -fsS -o /dev/null -w '%{http_code}' "$SUPABASE_URL/rest/v1" || true) && echo "$CODE" | grep -qE '200|401|404'; do
+          until CODE=$(curl -fsS -o /dev/null -w '%{http_code}' "$SUPABASE_URL/rest/v1" || true) && [[ "$CODE" =~ ^(200|401|404)$ ]]; do
             ATTEMPTS=$((ATTEMPTS+1))
             if [ "$ATTEMPTS" -ge 30 ]; then exit 1; fi
             sleep 2
@@ -853,15 +859,21 @@ jobs:
           export VITE_SUPABASE_URL="$SUPABASE_URL"
           export VITE_SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
           set -o pipefail
-          bash scripts/ci-diagnostics.sh &
-          DIAGNOSTICS_PID=$!
+          LOG=/dev/null
+          if [[ "$TT_CI_DIAGNOSTICS" == true ]]; then
+            LOG=playwright-logs/playwright.log
+            bash scripts/ci-diagnostics.sh >/dev/null 2>&1 &
+            DIAGNOSTICS_PID=$!
+          fi
           echo "🚀 Starting Preview Server on port 4173..."
           npm run preview:local > playwright-logs/preview.log 2>&1 &
           PREVIEW_PID=$!
 
           cleanup() {
-            kill "$DIAGNOSTICS_PID" 2>/dev/null || true
-            wait "$DIAGNOSTICS_PID" || true
+            if [[ -n "${DIAGNOSTICS_PID:-}" ]]; then
+              kill "$DIAGNOSTICS_PID" 2>/dev/null || true
+              wait "$DIAGNOSTICS_PID" || true
+            fi
             kill "$PREVIEW_PID" 2>/dev/null || true
             pkill -f "vite preview" 2>/dev/null || true
           }
@@ -878,134 +890,38 @@ jobs:
           done
 
           echo "🎭 Running PWA Offline Tests..."
-          PLAYWRIGHT_USE_LOCAL_WORKER=true npm run test:e2e:offline:ci -- \
-            2>&1 | tee "playwright-logs/playwright-pwa.log"
+          PLAYWRIGHT_USE_LOCAL_WORKER=true npm run test:e2e:offline:ci \
+            > "$LOG" 2>&1
         shell: bash
 
-      - name: Collect final CI diagnostics
-        if: always()
-        timeout-minutes: 1
-        run: bash scripts/ci-diagnostics.sh --final
+      - name: Encrypt diagnostic bundle
+        id: encrypt
+        if: always() && !cancelled() && inputs.diagnostics && steps.disposable.outcome == 'success'
+        run: |
+          bash scripts/ci-diagnostics.sh --final >/dev/null 2>&1 || true
+          sudo apt-get update -qq && sudo apt-get install -y age
+          bash scripts/encrypt-diagnostics.sh
 
-      - name: Upload CI diagnostics
-        if: always()
+      - name: Upload only encrypted diagnostics
+        if: always() && inputs.diagnostics && steps.encrypt.outcome == 'success'
         uses: actions/upload-artifact@v7
         with:
-          name: ci-diagnostics-pwa-${{ github.run_attempt }}
-          path: ci-diagnostics/
-          retention-days: 7
-
-      - name: Upload Playwright log (PWA)
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-log-pwa
-          path: playwright-logs/
-          retention-days: 7
-
-      - name: Upload PWA blob report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: blob-report-pwa
-          path: blob-report/
+          name: diagnostics-pwa-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/diagnostics.tar.gz.age
+          if-no-files-found: error
           retention-days: 1
-
-      - name: Upload Test Artifacts (PWA)
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: test-results-pwa
-          path: test-results/
-          retention-days: 7
 
       - name: Stop Supabase
         if: always()
         run: cd rhizome && supabase stop --no-backup
 
   # --------------------------------------------------------------------------
-  # JOB 4: MERGE REPORTS
-  # --------------------------------------------------------------------------
-  merge-reports:
-    name: Merge Playwright Reports
-    if: always()
-    needs: [test, test-pwa-offline]
-    runs-on: ubuntu-latest
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: Checkout TuneTrees
-        uses: actions/checkout@v5
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v5
-        with:
-          node-version-file: .nvmrc
-          cache: "npm"
-          cache-dependency-path: |
-            package-lock.json
-            worker/package-lock.json
-
-      - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Download blob reports from all shards
-        uses: actions/download-artifact@v8
-        with:
-          pattern: blob-report-*
-          path: all-blob-reports
-          merge-multiple: true
-
-      - name: Detect blob reports
-        id: blob-reports
-        run: |
-          if [ -d all-blob-reports ] && find all-blob-reports -type f -name '*.zip' | grep -q .; then
-            echo "found=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "found=false" >> "$GITHUB_OUTPUT"
-            echo "No Playwright blob reports were downloaded; skipping HTML merge."
-          fi
-
-      - name: Download Playwright logs
-        uses: actions/download-artifact@v8
-        with:
-          pattern: playwright-log-*
-          path: all-playwright-logs
-          merge-multiple: true
-
-      - name: Assemble combined Playwright log
-        run: |
-          mkdir -p playwright-logs
-          cat all-playwright-logs/*.log > playwright-logs/playwright-combined.log 2>/dev/null || echo "(no log files)" > playwright-logs/playwright-combined.log
-
-      - name: Upload combined Playwright log
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-log-combined
-          path: playwright-logs/
-          retention-days: 7
-
-      - name: Merge into HTML Report
-        if: steps.blob-reports.outputs.found == 'true'
-        run: node_modules/.bin/playwright merge-reports --reporter html ./all-blob-reports
-
-      - name: Upload merged HTML report
-        if: steps.blob-reports.outputs.found == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: playwright-report
-          path: playwright-report/
-          retention-days: 30
-
-  # --------------------------------------------------------------------------
-  # JOB 5: STAGING DEPLOY + DATA REFRESH + SMOKE TESTS
+  # JOB 4: STAGING DEPLOY + DATA REFRESH + SMOKE TESTS
   # --------------------------------------------------------------------------
   validate-staging-refresh:
     name: Check the refresh vault, connections and invitations
     needs: [test-unit, test, test-pwa-offline]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -1045,9 +961,11 @@ jobs:
 
   deploy-staging:
     name: Deploy staging
+    outputs:
+      attempt: ${{ steps.deployed.outputs.attempt }}
     runs-on: ubuntu-latest
     needs: validate-staging-refresh
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     environment:
       name: staging
       deployment: false
@@ -1082,7 +1000,7 @@ jobs:
       # Shared-repo branch overlays belong only in integration-test jobs.
       - name: Log pinned shared dependencies
         run: |
-          node -e '
+          node <<'NODE'
             const fs = require("node:fs");
             const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
             for (const name of ["@rhizome/core", "oosync"]) {
@@ -1090,7 +1008,7 @@ jobs:
               const manifest = JSON.parse(fs.readFileSync(`node_modules/${name}/package.json`, "utf8"));
               console.log(`${name}: version=${manifest.version} resolved=${entry.resolved}`);
             }
-          '
+          NODE
 
       - name: Install 1Password CLI
         uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
@@ -1101,7 +1019,7 @@ jobs:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
       - name: Apply staging Supabase migrations
-        run: npm run db:staging:schema:push
+        run: npm run db:staging:schema:push -- --require-known-history
 
       - name: Validate generated schema contract against staging
         timeout-minutes: 5
@@ -1138,10 +1056,17 @@ jobs:
       - name: Verify staging Pages assets through the public hostname
         run: npm run verify:deployed-pages-assets -- https://staging.tunetrees.com
 
+      - name: Record successful deploy attempt
+        id: deployed
+        run: &record-attempt |
+          echo "attempt=$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   refresh-staging:
     name: Refresh staging from application data
+    outputs:
+      attempt: ${{ steps.refreshed.outputs.attempt }}
     needs: deploy-staging
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -1150,6 +1075,15 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Require this attempt's deployment before touching staging
+        env:
+          DEPLOYED: ${{ needs.deploy-staging.outputs.attempt }}
+        run: &check-attempt |
+          expected="$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$GITHUB_SHA"
+          if [[ "$DEPLOYED" != "$expected" || "${REFRESHED-$expected}" != "$expected" ]]; then
+            echo "::error::Staging may have changed. Re-run all jobs to deploy, refresh and verify together."
+            exit 1
+          fi
       - *main-checkout
       - *main-node
       - *main-dependencies
@@ -1171,10 +1105,14 @@ jobs:
           op run --env-file=.env.refresh.template -- \
             /usr/bin/env -u OP_SERVICE_ACCOUNT_TOKEN node scripts/refresh-staging-db.mjs
 
+      - name: Record successful refresh attempt
+        id: refreshed
+        run: *record-attempt
+
   verify-staging:
     name: Verify refreshed staging and record promotion proof
-    needs: refresh-staging
-    if: github.ref == 'refs/heads/main' && needs.refresh-staging.result == 'success'
+    needs: [deploy-staging, refresh-staging]
+    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && needs.refresh-staging.result == 'success'
     runs-on: ubuntu-latest
     environment:
       name: staging
@@ -1183,6 +1121,11 @@ jobs:
       contents: read
       deployments: write
     steps:
+      - name: Require this attempt's deployment and refresh before smoke and proof
+        env:
+          DEPLOYED: ${{ needs.deploy-staging.outputs.attempt }}
+          REFRESHED: ${{ needs.refresh-staging.outputs.attempt }}
+        run: *check-attempt
       - *main-checkout
       - *main-node
       - *main-dependencies
@@ -1197,7 +1140,7 @@ jobs:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
       - name: Run staging smoke tests
-        run: npm run test:e2e:staging
+        run: npm run test:e2e:staging >/dev/null 2>&1
 
       - name: Create successful staging Deployment record
         run: |

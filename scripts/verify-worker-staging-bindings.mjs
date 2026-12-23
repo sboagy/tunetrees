@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/** Check the staging Worker session policy, database and bucket bindings before deployment. */
 import { access, readFile } from "node:fs/promises";
 import process from "node:process";
 
@@ -57,29 +58,11 @@ function findAllSections(content, startPattern) {
   return blocks;
 }
 
-async function main() {
-  const stagingSupabaseUrl = requireEnv("SUPABASE_URL");
-  if (stagingSupabaseUrl === PRODUCTION_SUPABASE_URL) {
-    throw new Error("Staging SUPABASE_URL resolves to the production project.");
-  }
-
-  const configPath = await access(ROOT_CONFIG_PATH)
-    .then(() => ROOT_CONFIG_PATH)
-    .catch(() => WORKER_CONFIG_PATH);
-  const content = await readFile(configPath, "utf8");
-  const stagingSection = section(content, /^\[env\.staging\]/m);
+function verifyStagingBuckets(content) {
   const stagingR2Blocks = findAllSections(
     content,
     /^\[\[env\.staging\.r2_buckets\]\]/m
   );
-  const stagingHyperdrive = section(
-    content,
-    /^\[\[env\.staging\.hyperdrive\]\]/m
-  );
-
-  if (!stagingSection) {
-    throw new Error("worker/wrangler.toml is missing [env.staging].");
-  }
   if (stagingR2Blocks.length === 0) {
     throw new Error(
       "worker/wrangler.toml is missing [[env.staging.r2_buckets]]."
@@ -119,6 +102,32 @@ async function main() {
       );
     }
   }
+}
+
+async function main() {
+  const stagingSupabaseUrl = requireEnv("SUPABASE_URL");
+  if (stagingSupabaseUrl === PRODUCTION_SUPABASE_URL) {
+    throw new Error("Staging SUPABASE_URL resolves to the production project.");
+  }
+
+  const configPath = await access(ROOT_CONFIG_PATH)
+    .then(() => ROOT_CONFIG_PATH)
+    .catch(() => WORKER_CONFIG_PATH);
+  const content = await readFile(configPath, "utf8");
+  const stagingSection = section(content, /^\[env\.staging\]/m);
+  const stagingHyperdrive = section(
+    content,
+    /^\[\[env\.staging\.hyperdrive\]\]/m
+  );
+
+  if (!stagingSection) {
+    throw new Error("worker/wrangler.toml is missing [env.staging].");
+  }
+  const vars = section(content, /^\[env\.staging\.vars\]/m);
+  if (!/^REQUIRE_LIVE_SESSION\s*=\s*"true"\s*$/m.test(vars)) {
+    throw new Error("Staging must check live Supabase sessions.");
+  }
+  verifyStagingBuckets(content);
   if (!/id = "[^"]+"/.test(stagingHyperdrive)) {
     throw new Error("env.staging Hyperdrive binding is missing an ID.");
   }

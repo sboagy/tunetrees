@@ -1,9 +1,11 @@
+/** Route Google and media requests and check staging sessions before generated sync. */
 import {
   type GoogleOAuthWorkerEnv,
   handleGoogleOAuthRequest,
 } from "./google-oauth";
 import generatedWorker from "./index";
 import {
+  authenticateMediaRequest,
   getCorsHeaders,
   handleMediaRequest,
   type MediaWorkerEnv,
@@ -30,6 +32,17 @@ const worker: ExportedHandler<WorkerEnv> = {
       return mediaResponse;
     }
 
+    if (
+      env.REQUIRE_LIVE_SESSION === "true" &&
+      request.method === "POST" &&
+      new URL(request.url).pathname === "/api/sync" &&
+      !(await authenticateMediaRequest(request, env))
+    ) {
+      return new Response("Unauthorized", {
+        status: 401,
+        headers: getCorsHeaders(request),
+      });
+    }
     return generatedWorker.fetch(request, env);
   },
 };

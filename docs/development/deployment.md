@@ -24,14 +24,17 @@ For schema-changing releases, follow the [Supabase Schema Promotion Runbook](sch
 
 ## Pre-merge staging
 
-Run **Deploy Branch to Staging** from `main`. Set `deploy_ref` to the branch,
-tag or SHA to test. The workflow uses the existing staging database and can
+Run **Deploy Branch to Staging** from `main`. Set `deploy_ref` to the full
+40-character SHA of the reviewed commit from any branch. Dispatching approves
+that exact revision. A job without staging secrets verifies the checkout first.
+The workflow uses the existing staging database and can
 apply migrations. It never requests a production refresh or creates promotion
 proof. Only deploy reviewed code. The workflow loads the staging template
 from trusted main. The selected revision can access resolved staging settings,
 apply database migrations and use Worker runtime bindings. Review its migrations
 and any triggers that could persist across the next refresh. Redeploy from
-main before promotion.
+main before promotion. If refresh or smoke fails, select **Re-run all jobs**.
+The deploy, refresh and smoke steps must succeed in the same run attempt.
 
 See [Staging data and accounts](staging-refresh.md) for the separate main-only
 refresh, invitation process, and checks required before promotion.

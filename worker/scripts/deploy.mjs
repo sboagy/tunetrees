@@ -1,6 +1,7 @@
 /** Verify deployment targets and pipe one value at a time to Wrangler. */
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { failureCategory } from "../../scripts/lib/safe-diagnostics.mjs";
 import {
   cloudflare,
   supabaseOrigin,
@@ -12,12 +13,17 @@ function run(label, command, args, env, input) {
   const result = spawnSync(command, args, {
     env,
     input,
-    stdio: ["pipe", "ignore", "ignore"],
+    maxBuffer: 8 * 1024 * 1024,
+    stdio: ["pipe", "pipe", "pipe"],
+    encoding: "utf8",
   });
-  if (result.status !== 0)
+  if (result.status !== 0) {
+    const reason = failureCategory(`${result.stderr}\n${result.stdout}`);
+    if (reason) console.error(`[${label}] ${reason}`);
     throw new Error(
       `${label} failed (exit ${result.status ?? result.error?.code ?? result.signal})`
     );
+  }
   console.log(`${label} succeeded`);
 }
 

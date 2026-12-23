@@ -1,3 +1,4 @@
+# Worker entry point and separate production and staging bindings.
 name = "tunetrees-sync-worker"
 main = "src/handler.ts"
 # postgres 4 requires the Node.js compatibility v2 APIs.
@@ -34,6 +35,7 @@ binding = "TUNETREES_PRODUCTION_VAULT"
 bucket_name = "tunetrees-vault"
 
 [env.staging.vars]
+REQUIRE_LIVE_SESSION = "true"
 # The deploy script overrides this with the real staging URL from
 # .env.staging.template via `wrangler deploy --var SUPABASE_URL:$SUPABASE_URL`.
 # Keep this explicit non-production placeholder so env.staging never inherits

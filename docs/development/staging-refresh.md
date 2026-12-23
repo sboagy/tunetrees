@@ -27,7 +27,7 @@ from main and deploy only reviewed revisions.
    use the reader. The staging URL must allow the existing restore operations,
    including truncation and recreation of staging Auth records. Use distinct
    projects, matching Supabase API origins and TLS PostgreSQL URLs with
-   `sslmode=verify-full`. Prefer the session pooler on port 5432 for an IPv4
+   `sslmode=verify-full`. Use the session pooler on port 5432 for an IPv4
    runner. Use `tt_refresh_reader.<project-ref>` as the production pooler
    username. Keep the database password URL-encoded inside the vault.
 4. Keep Resend enabled in staging for signup and recovery tests. Set
@@ -42,6 +42,12 @@ from main and deploy only reviewed revisions.
    Keep production manual, main-only and subject to reviewer approval.
 
 ## Check the setup without replacing staging data
+
+CI also runs `node scripts/test-refresh-postgres.mjs` with synthetic data.
+It starts a disposable PostgreSQL 17 Docker container with no network,
+published ports or host mounts. It tests the reader, reconstructed accounts,
+identities, bans and rollback on a mismatched invitation. It never connects
+to your database. This fixture cannot verify the live project's privileges.
 
 In GitHub Actions, select **Validate staging refresh** → **Run workflow** and
 choose `main`. Use this after editing a vault field or an invitation. The
@@ -104,8 +110,14 @@ invitation. A profile field alone cannot establish who controls an address.
 The refresh checks that the pair matches a live application profile. A mismatch
 aborts the restore. Every other copied user gets a banned account with an
 invalid email and no password. Rebuilding accounts resets staging sessions.
-Removing an invitation takes effect on the next successful refresh. For
-immediate removal, revoke staging access and sessions separately.
+After a successful refresh the staging Worker checks each supplied session
+with Supabase Auth for sync, Google token exchange, uploads and media reads
+(including HEAD and production fallback). Old tokens lose Worker access even
+when the same UUID is re-created. Retained invitees sign in again. A removed
+invitee cannot use a new signup to recover the old UUID. Fresh signups get
+their own session. For immediate removal, revoke access and sessions separately.
+This does not erase downloaded data or invalidate cached responses. Direct
+Supabase endpoints that only check the JWT may accept it until expiry.
 
 ## Verify and recover
 

@@ -106,10 +106,19 @@ The staging deploy job must run `npm run db:staging:schema:push` before:
 
 The `staging` Deployment proof means this exact SHA passed against the migrated staging database.
 
+Automatic main deployments reject remote-only versions before applying migrations.
+The refresh checks again under a lock before clearing data. The checked-in
+`20260217000000` baseline is included. Run `npm run db:staging:schema:preflight`
+to inspect recorded versions. For an unexpected version, compare the branch SQL
+and the actual staging objects with main. Land the reviewed migration or have
+the database owner reconcile its effects and history before retrying all jobs.
+Never erase staging or blindly delete history to clear this check. Unrecorded
+changes to triggers and functions still require review.
+
 Validate the migrated staging database with the staging template. The scope passes its database URL to codegen as `OOSYNC_DATABASE_URL` and fails if the URL is missing.
 
 ```sh
-node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
+PGMAX_PIPELINE=1 node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
   node_modules/.bin/tsx node_modules/oosync/src/codegen-schema.ts --check
 npm run typecheck
 ```

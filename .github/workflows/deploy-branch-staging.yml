@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # yamllint disable rule:line-length
 #
-# Manually deploy an arbitrary TuneTrees ref to the shared staging environment.
+# Manually deploy one reviewed TuneTrees commit to the shared staging environment.
 #
 # This workflow intentionally does NOT create a GitHub Deployment record for the
 # `staging` environment. Production promotion proof remains reserved for the
@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       deploy_ref:
-        description: "TuneTrees branch, tag, or SHA to deploy to shared staging"
+        description: "Reviewed TuneTrees commit (full 40-character SHA from any branch)"
         required: true
         type: string
 
@@ -28,8 +28,35 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  verify-ref:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_REF: ${{ inputs.deploy_ref }}
+    steps:
+      - name: Require a full commit SHA
+        run: |
+          if [[ ! "$DEPLOY_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::Enter a reviewed 40-character commit SHA."
+            exit 1
+          fi
+      - &checkout-candidate
+        name: Checkout reviewed commit
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ inputs.deploy_ref }}
+          persist-credentials: false
+      - &verify-candidate
+        name: Verify exact checked out commit
+        id: tunetrees_ref
+        run: |
+          sha=$(git rev-parse HEAD)
+          [[ "$sha" == "${DEPLOY_REF,,}" ]] || exit 1
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   deploy-branch-staging:
     name: Deploy branch to staging
+    needs: verify-ref
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
@@ -69,15 +96,8 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
-      - name: Checkout TuneTrees
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          ref: ${{ inputs.deploy_ref }}
-          persist-credentials: false
-
-      - name: Record checked out TuneTrees SHA
-        id: tunetrees_ref
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - *checkout-candidate
+      - *verify-candidate
 
       - name: Setup Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -112,7 +132,7 @@ jobs:
       # Shared-repo branch overlays belong only in integration-test jobs.
       - name: Log pinned shared dependencies
         run: |
-          node -e '
+          node <<'NODE'
             const fs = require("node:fs");
             const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
             for (const name of ["@rhizome/core", "oosync"]) {
@@ -120,7 +140,7 @@ jobs:
               const manifest = JSON.parse(fs.readFileSync(`node_modules/${name}/package.json`, "utf8"));
               console.log(`${name}: version=${manifest.version} resolved=${entry.resolved}`);
             }
-          '
+          NODE
 
       - name: Apply staging Supabase migrations
         run: npm run db:staging:schema:push
@@ -161,7 +181,7 @@ jobs:
         run: node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run staging smoke tests
-        run: npm run test:e2e:staging
+        run: npm run test:e2e:staging >/dev/null 2>&1
 
       - name: Summarize branch staging deployment
         run: |

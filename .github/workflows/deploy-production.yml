@@ -200,7 +200,7 @@ jobs:
       # Shared-repo branch overlays belong only in integration-test jobs.
       - name: Log pinned shared dependencies
         run: |
-          node -e '
+          node <<'NODE'
             const fs = require("node:fs");
             const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
             for (const name of ["@rhizome/core", "oosync"]) {
@@ -208,7 +208,7 @@ jobs:
               const manifest = JSON.parse(fs.readFileSync(`node_modules/${name}/package.json`, "utf8"));
               console.log(`${name}: version=${manifest.version} resolved=${entry.resolved}`);
             }
-          '
+          NODE
 
       - name: Install 1Password CLI
         uses: 1password/install-cli-action@8d006a0d0a4fd505af7f7ce589e7f768385ff5e4
@@ -244,7 +244,7 @@ jobs:
         run: node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run production smoke tests
-        run: npm run test:e2e:production
+        run: npm run test:e2e:production >/dev/null 2>&1
 
       - name: Record production deployment summary
         if: always()

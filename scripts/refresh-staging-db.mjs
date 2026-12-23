@@ -20,6 +20,7 @@ import {
   stagingAccounts,
 } from "./lib/staging-accounts.mjs";
 import { orderStagingCopyBlocks } from "./lib/staging-restore-order.mjs";
+import { getLocalMigrations } from "./run-supabase-schema-push.mjs";
 
 const STAGING_EMAIL_DOMAIN = "staging.invalid";
 const EMAIL_REGEX = String.raw`[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}`;
@@ -38,7 +39,7 @@ function requireEnv(settings, name) {
 }
 
 export function projectRef(connection, apiUrl, production) {
-  const { PGHOST, PGUSER, PGSSLMODE, PGPASSWORD, PGOPTIONS } =
+  const { PGHOST, PGPORT, PGUSER, PGSSLMODE, PGPASSWORD, PGOPTIONS } =
     databaseEnv(connection);
   const ref = /^https:\/\/([a-z0-9-]+)\.supabase\.co\/?$/.exec(apiUrl)?.[1];
   const pooled = /^[a-z0-9-]+\.pooler\.supabase\.com$/.test(PGHOST);
@@ -47,12 +48,13 @@ export function projectRef(connection, apiUrl, production) {
     !ref ||
     !login ||
     !PGPASSWORD ||
+    (pooled && PGPORT !== "5432") ||
     PGOPTIONS ||
     !["require", "verify-ca", "verify-full"].includes(PGSSLMODE) ||
     (pooled ? PGUSER !== `${login}.${ref}` : PGHOST !== `db.${ref}.supabase.co`)
   ) {
     throw new Error(
-      "Expected a TLS PostgreSQL connection matching the Supabase project."
+      "Expected a TLS PostgreSQL connection matching the Supabase project. Use port 5432 for session pooling."
     );
   }
   if (production && login !== "tt_refresh_reader") {
@@ -388,9 +390,10 @@ function refreshProject(connection, origin, production) {
     return projectRef(connection, origin, production);
   } catch {
     throw new RefreshConfigError(
-      production
-        ? "Check PRODUCTION_DATABASE_URL and PRODUCTION_SUPABASE_URL. Use tt_refresh_reader with TLS on the same project."
-        : "Check STAGING_DATABASE_URL and SUPABASE_URL. Use TLS on the same staging project."
+      "For pooled connections use the session pooler on port 5432. " +
+        (production
+          ? "Check PRODUCTION_DATABASE_URL and PRODUCTION_SUPABASE_URL. Use tt_refresh_reader with TLS on the same project."
+          : "Check STAGING_DATABASE_URL and SUPABASE_URL. Use TLS on the same staging project.")
     );
   }
 }
@@ -453,6 +456,26 @@ export function checkRefreshReader(sourceDatabaseUrl) {
   );
 }
 
+// Use only numeric versions from file names. Caller owns the restore transaction.
+export async function restoreHistoryGuardSql() {
+  const files = await getLocalMigrations(
+    join(import.meta.dirname, "../supabase/migrations")
+  );
+  if (!files.length)
+    throw new RefreshConfigError("No migration versions found.");
+  const versions = files.map(({ version }) => `'${version}'`).join(", ");
+  return `
+LOCK TABLE supabase_migrations.schema_migrations IN SHARE MODE;
+DO $history$
+BEGIN
+  IF EXISTS (SELECT FROM supabase_migrations.schema_migrations
+             WHERE version NOT IN (${versions})) THEN
+    RAISE EXCEPTION 'Unexpected staging migration history';
+  END IF;
+END;
+$history$;`;
+}
+
 async function main() {
   const { sourceDatabaseUrl, targetDatabaseUrl, accounts } =
     await loadRefreshConfig(process.env);
@@ -488,11 +511,13 @@ async function main() {
       ...Array.from(tables, (table) => ({ schema: "public", table })),
     ];
     await writeFile(schemaPreflightPath, schemaPreflightSql(expectedTables));
+    // Recheck under a lock in the restore transaction, before any TRUNCATE.
+    const historyGuard = await restoreHistoryGuardSql();
     // This trusted transaction restores shared definitions; ordinary Worker
     // connections never set this migration-only authorization flag.
     await writeFile(
       combinedDump,
-      `SET LOCAL tunetrees.goal_seed_write = 'on';\n${preRestoreSql()}\n${authSql}\n${publicSql}\n${sanitizeAndValidateSql()}\n${verifyRestoredSyncSql()}`
+      `${historyGuard}\nSET LOCAL tunetrees.goal_seed_write = 'on';\n${preRestoreSql()}\n${authSql}\n${publicSql}\n${sanitizeAndValidateSql()}\n${verifyRestoredSyncSql()}`
     );
 
     await runPsql(

@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { databaseEnv } from "./lib/postgres-tools.mjs";
+import { seedSummary } from "./lib/safe-diagnostics.mjs";
 import { resolveExecutable } from "./resolve-executable.mjs";
 
 const DEFAULT_LOCAL_DB_URL =
@@ -39,7 +40,8 @@ function main(): void {
   const psql = resolveExecutable("psql", process.env.PSQL_EXECUTABLE);
   const result = spawnSync(psql, ["--no-password", "--no-psqlrc"], {
     env: databaseEnv(databaseUrl),
-    stdio: ["pipe", "ignore", "ignore"],
+    stdio: ["pipe", "pipe", "ignore"],
+    encoding: "utf8",
     input: sql,
   });
 
@@ -49,6 +51,10 @@ function main(): void {
 
   if (result.status !== 0) {
     throw new Error(`psql exited with code ${result.status}`);
+  }
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const message = seedSummary(line);
+    if (message) console.log(message);
   }
 
   console.log(

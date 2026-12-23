@@ -1,5 +1,9 @@
 /** Launch Wrangler with local bindings, propagate shutdown and bound CI retries. */
 import { spawn } from "node:child_process";
+import {
+  summarizeLines,
+  workerSummary,
+} from "../../scripts/lib/safe-diagnostics.mjs";
 import { devBindings } from "./dev-bindings.mjs";
 
 const options = process.argv.slice(2);
@@ -56,12 +60,8 @@ function startWorker() {
   });
 
   // Do not forward arbitrary CLI diagnostics (including request headers or bindings).
-  // Keep useful readiness signals without repeating the matching line.
   for (const stream of [child.stdout, child.stderr]) {
-    stream.on("data", (chunk) => {
-      if (/ready on|listening on/i.test(chunk.toString()))
-        console.log("[worker-launcher] ready");
-    });
+    summarizeLines(stream, workerSummary);
   }
   child.on("spawn", () => {
     console.error(

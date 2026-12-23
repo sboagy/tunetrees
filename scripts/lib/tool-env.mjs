@@ -148,8 +148,9 @@ const scopes = {
     "SUPABASE_SMTP_HOST",
     "STAGING_SMTP_SAFE_HOST_PATTERN",
   ],
-  stagingSmoke,
+  stagingSmoke: [...stagingSmoke, "GITHUB_STEP_SUMMARY"],
   productionSmoke: [
+    "GITHUB_STEP_SUMMARY",
     "PRODUCTION_BASE_URL",
     "VITE_WORKER_URL",
     "VITE_SUPABASE_URL",
