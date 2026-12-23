@@ -335,7 +335,7 @@ test.describe("SYNC-005: persisted practice date across timezones", () => {
       document.dispatchEvent(new Event("visibilitychange"))
     );
     await picker
-      .getByRole("button", { name: "Start Today’s Queue", exact: true })
+      .getByRole("button", { name: "Start New Queue", exact: true })
       .click();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
     await expect(ttPage.practiceGrid).toBeVisible({ timeout: 10_000 });

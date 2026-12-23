@@ -5,6 +5,7 @@
  * Based on the practice_list_staged view and legacy implementation.
  */
 
+import type { JSX } from "solid-js";
 import type { ITuneOverview } from "../../lib/db/view-types";
 import type { PracticeEvaluationModel } from "../../lib/goals/practice-session";
 
@@ -175,6 +176,8 @@ export interface IGoalOption {
  * Cell editor callback signatures
  */
 export interface ICellEditorCallbacks {
+  renderPin?: (tuneId: string, title: string) => JSX.Element;
+  renderInstruments?: (tuneId: string) => JSX.Element;
   getEvaluationModel?: (tuneId: string) => PracticeEvaluationModel;
   onPracticeAgain?: (tuneId: string) => void;
   onRetryEvaluation?: (tuneId: string) => void;

@@ -598,11 +598,11 @@ device-save retries idempotent. This is not a history replay or correction servi
 
 `queue-allocation.ts` owns shared goal-based date classification and allocation:
 due/recent/old backlog up to each maximum, then unscheduled/future top-ups only to
-the minimum. It does not impose a combined repertoire limit. `queue.ts` reads the
+the minimum. The combined grid applies its distinct tune limit after this step. `queue.ts` reads the
 same owner-scoped goal snapshot as practice previews, selects canonical latest
 due dates and applies queue mutations in one synchronous SQLite transaction.
 Frozen allocation goals account for retained completed/staged rows; evaluation
-continues to use the current goal. Refresh deactivates unselected rows and reuses
+continues to use the current goal. Single-queue Refresh deactivates unselected rows and reuses
 natural-key rows rather than deleting them. Explicit manual/add-more selections
 are budget exceptions and recorded as manual. Disk-save failures retain a result
 receipt for persistence-only retry without repeating selection. Runtime queue load,
@@ -661,6 +661,39 @@ by calendar label, then earliest row generation time descending, then start desc
 Reload restores the scoped exact selection. The same-date default receives additions
 and Refresh, while Submit operates on the displayed entry. Empty queues have device-local
 markers carrying the same metadata. Historical null-zone windows retain their original bounds.
+
+The combined Practice grid previews each selected repertoire's default window
+before writing. `goals/combined-queue.ts` chooses distinct tunes in rounds across
+repertoires, reserving pending ratings, completed tunes and pins ahead of due
+candidates and then top-ups. Pending ratings can exceed the requested count.
+A saved entry takes precedence over creating a duplicate. Current Repertoire
+breaks scheduling ties. The last tune limit, repertoire short names and up to 20
+recent combined lists are device preferences scoped to the user. `utils/combined-queue-storage.ts`
+stores the ordered plan, active instrument choices and window references.
+The picker can reopen these lists and Practice restores the active one on reload
+after checking window identities. A switch to a single queue clears the active
+marker. Reopening reads the existing queues without allocating entries. Combined
+Refresh changes the view without retiring unselected single-queue entries.
+
+`PracticeWorkspace` keeps the toolbar and queue picker mounted across queue
+changes. Combined practice supplies its preview and commands to the shared
+toolbar. The grid and flashcards use the same active instrument per tune.
+
+Each new tune initially has one queue entry. Switching to an unqueued member
+reads the repertoire view and its goal definition. Adding missing membership
+requires confirmation. A first rating on another instrument uses manual addition
+before staging. Submit checks the captured drafts and commits one repertoire at
+a time. A later failure leaves prior commits intact. Combined progress counts a
+tune once if any displayed repertoire has a completed entry. It never advances
+an unplayed instrument's schedule or marks its original queue entry complete.
+
+Removing selected entries retires the reviewed IDs in the displayed window. It
+preserves completion links and clears only reviewed evaluation drafts. Add More
+respects inactive skips. Manual addition can restore a completed entry without
+creating a second practice event. Practice pins are browser preferences scoped by
+user and repertoire. New allocation and Refresh reserve eligible pinned tunes
+before automatic allocation. Other devices receive queue entries through normal
+replication, while the pin preference stays on the originating device.
 
 Queue entries keep UUIDv7 IDs and sync on the logical user/repertoire/window/tune
 key. Independent creation on two devices can therefore produce a rejected draft

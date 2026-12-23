@@ -1,3 +1,4 @@
+/** Load rows for the selected queue and distinguish cached display data from a completed read. */
 import {
   type Accessor,
   createEffect,
@@ -22,6 +23,7 @@ export interface PracticeListDataProps {
 }
 
 export interface PracticeListDataState {
+  settled: Accessor<boolean>;
   practiceRows: Accessor<ITuneOverview[]>;
   filteredPracticeList: Accessor<ITuneOverview[]>;
   isQueueCompleted: Accessor<boolean>;
@@ -150,6 +152,7 @@ export function usePracticeListData(
   });
 
   return {
+    settled: () => practiceListData.state === "ready" && !!currentData(),
     practiceRows,
     filteredPracticeList,
     isQueueCompleted,

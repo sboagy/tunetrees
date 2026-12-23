@@ -29,6 +29,7 @@ import {
   schedulingWindows,
 } from "../utils/scheduling-windows";
 import { generateId } from "../utils/uuid";
+import { pinsForAllocation } from "./practice-pins";
 import {
   allocateGoalQueue,
   type ClassifiedGoalCandidate,
@@ -37,7 +38,12 @@ import {
   type QueueSelectionReason,
   queueBucketForReason,
 } from "./queue-allocation";
-import { type DeleteQueueAction, deleteReviewedQueue } from "./queue-deletion";
+import {
+  type DeleteQueueAction,
+  deleteReviewedQueue,
+  type RemoveQueueEntries,
+  removeReviewedEntries,
+} from "./queue-deletion";
 import { readGoalRepertoireSnapshot } from "./resolve";
 
 type QueueRow = typeof dailyPracticeQueue.$inferSelect;
@@ -51,7 +57,13 @@ export interface GoalQueueRequest {
   now?: Date;
 }
 export type GoalQueueAction =
+  | RemoveQueueEntries
   | DeleteQueueAction
+  | {
+      kind: "combined";
+      tuneIds: readonly string[];
+      operation: CombinedOperation;
+    }
   | { kind: "load" }
   | { kind: "refresh" }
   | { kind: "add-more"; count: number; windowStart?: string }
@@ -294,18 +306,24 @@ function deactivateRemovedRows(
 }
 
 function selectAdditions(
+  inputs: QueueInputs,
+  request: GoalQueueRequest,
   action: GoalQueueAction,
-  candidates: readonly ClassifiedGoalCandidate[],
   retained: readonly QueueRow[],
-  excluded: Set<string>,
-  siblings: Set<string>
+  pins: Set<string>
 ) {
+  if (action.kind === "combined")
+    return combinedSelection(inputs, request, action);
+  if (action.kind === "load" && inputs.reopening)
+    return { selected: [], shortfalls: [] };
+
+  const { candidates, excluded, siblings } = inputs;
   const allocations = retained.map((row) => {
     if (!row.allocationGoalId)
       throw new Error("Queue allocation identity is missing");
     return { tuneId: row.tuneRef, goalId: row.allocationGoalId };
   });
-  const automatic = allocateGoalQueue(candidates, allocations, excluded);
+
   if (action.kind === "manual") {
     const existing = new Set(retained.map((row) => row.tuneRef));
     const byTune = new Map(candidates.map((row) => [row.tuneId, row]));
@@ -335,7 +353,237 @@ function selectAdditions(
       .slice(0, action.count);
     return { selected, shortfalls: [] };
   }
-  return automatic;
+  // Reserve a slot per pin first, even if that exceeds the goal maximum.
+  const seen = new Set(allocations.map((row) => row.tuneId));
+  const pinned = candidates.filter(
+    (row) =>
+      pins.has(row.tuneId) && !seen.has(row.tuneId) && !excluded.has(row.tuneId)
+  );
+  const automatic = allocateGoalQueue(
+    candidates,
+    [...allocations, ...pinned],
+    excluded
+  );
+  return {
+    selected: [...pinned, ...automatic.selected],
+    shortfalls: automatic.shortfalls,
+  };
+}
+
+/** Preview and write share the exact same window, sibling and history rules. */
+function readQueueInputs(
+  db: SqliteDatabase,
+  request: GoalQueueRequest,
+  action: GoalQueueAction
+) {
+  const allRows = readRows(db, request);
+  const markers = readEmptyWindows(request.userId, request.repertoireId);
+  const summaries = summarizeWindows(allRows, markers);
+  const window = resolveDestination(request, action, summaries, markers);
+  const windows = schedulingWindows(window);
+  const { candidates, snapshot } = readCandidates(db, request, windows);
+  const start = normalizePracticeTimestamp(windows.startTs);
+  const windowRows = allRows.filter(
+    (row) => normalizePracticeTimestamp(row.windowStartUtc) === start
+  );
+  if (new Set(windowRows.map((row) => row.tuneRef)).size !== windowRows.length)
+    throw new Error(
+      "Duplicate queue items for the same practice window; resolve before changing the queue"
+    );
+  const active = windowRows.filter((row) => row.active === 1);
+  const stamp = (request.now ?? new Date()).toISOString();
+
+  const siblingStarts = new Set(
+    summaries
+      .filter(
+        (w) =>
+          w.queueDate === window.queueDate &&
+          normalizePracticeTimestamp(w.windowStartUtc) !== start
+      )
+      .map((w) => normalizePracticeTimestamp(w.windowStartUtc))
+  );
+  const siblingRows = allRows.filter((r) =>
+    siblingStarts.has(normalizePracticeTimestamp(r.windowStartUtc))
+  );
+  const transient = db
+    .select({
+      id: tableTransientData.queueEntryId,
+      evaluationId: tableTransientData.evaluationId,
+      recallEval: tableTransientData.recallEval,
+      practiced: tableTransientData.practiced,
+    })
+    .from(tableTransientData)
+    .where(
+      and(
+        inArray(
+          tableTransientData.queueEntryId,
+          [...windowRows, ...siblingRows].map((row) => row.id)
+        ),
+        eq(tableTransientData.userId, request.userId),
+        eq(tableTransientData.repertoireId, request.repertoireId)
+      )
+    )
+    .all();
+  const draftEntries = new Set(transient.map((row) => row.id));
+  // Notes stay attached to their entry, but only an unsubmitted performance
+  // justifies exceeding the musician's requested number of tunes.
+  const ratings = new Set(
+    transient
+      .filter((row) => row.evaluationId || row.recallEval || row.practiced)
+      .map((row) => row.id)
+  );
+  const drafts = new Set(
+    windowRows
+      .filter((row) => draftEntries.has(row.id))
+      .map((row) => row.tuneRef)
+  );
+  const excluded = practicedInWindow(db, request, windows);
+  for (const row of windowRows)
+    if (row.completedAt !== null) excluded.add(row.tuneRef);
+  for (const tuneId of drafts) excluded.add(tuneId);
+  if (
+    action.kind === "add-more" ||
+    (action.kind === "combined" && action.operation === "more")
+  )
+    for (const row of windowRows)
+      if (!row.active && row.outcome === "skip") excluded.add(row.tuneRef);
+  const existing = new Set(active.map((row) => row.tuneRef));
+  const siblings = new Set(
+    siblingRows
+      .filter(
+        (row) => row.active === 1 || row.completedAt || draftEntries.has(row.id)
+      )
+      .map((row) => row.tuneRef)
+      .filter((id) => !existing.has(id))
+  );
+  for (const tune of siblings) excluded.add(tune);
+  const reopening =
+    active.length > 0 ||
+    markers.some((w) => normalizePracticeTimestamp(w.windowStartUtc) === start);
+
+  return {
+    window,
+    start,
+    windowRows,
+    active,
+    candidates,
+    snapshot,
+    stamp,
+    drafts,
+    ratings,
+    excluded,
+    siblings,
+    reopening,
+  };
+}
+export type CombinedOperation = "start" | "more" | "refresh";
+type QueueInputs = ReturnType<typeof readQueueInputs>;
+
+function combinedOptions(
+  inputs: QueueInputs,
+  request: GoalQueueRequest,
+  operation: CombinedOperation
+) {
+  const { window, active, candidates, drafts, excluded, reopening } = inputs;
+  const pins = pinsForAllocation(request.userId, request.repertoireId);
+  const saved = new Map(active.map((r) => [r.tuneRef, r]));
+  const byId = new Map(candidates.map((c) => [c.tuneId, c]));
+  const available = new Set<string>();
+  for (const entry of active) {
+    if (
+      operation !== "refresh" ||
+      entry.completedAt ||
+      drafts.has(entry.tuneRef)
+    )
+      available.add(entry.tuneRef);
+  }
+  if (operation === "more") {
+    for (const c of candidates) {
+      if (
+        !excluded.has(c.tuneId) &&
+        (c.reason !== "unscheduled_topup" || c.daily.autoNew)
+      )
+        available.add(c.tuneId);
+    }
+  } else if (!reopening || operation === "refresh") {
+    const retained = active
+      .filter((r) => available.has(r.tuneRef))
+      .map((r) => ({
+        tuneId: r.tuneRef,
+        goalId:
+          r.allocationGoalId ??
+          byId.get(r.tuneRef)?.goalId ??
+          inputs.snapshot.resolveAssignment({ goalId: null, goal: null })
+            .goalId,
+      }));
+    for (const c of candidates) {
+      if (
+        pins.has(c.tuneId) &&
+        !excluded.has(c.tuneId) &&
+        !available.has(c.tuneId)
+      ) {
+        retained.push(c);
+        available.add(c.tuneId);
+      }
+    }
+    for (const c of allocateGoalQueue(candidates, retained, excluded).selected)
+      available.add(c.tuneId);
+  }
+  return {
+    window,
+    reopening,
+    saved,
+    options: orderGoalCandidates(
+      candidates.filter((c) => available.has(c.tuneId))
+    ).map((c) => {
+      const row = saved.get(c.tuneId);
+      return {
+        id: c.tuneId,
+        reason: c.reason,
+        due: c.due,
+        saved: !!row,
+        pinned: pins.has(c.tuneId),
+        completed: !!row?.completedAt,
+        draft: !!row && inputs.ratings.has(row.id),
+      };
+    }),
+  };
+}
+
+/** Project a repertoire's possible contributions without inserting a single entry. */
+export function previewInstrumentQueue(
+  db: SqliteDatabase,
+  request: GoalQueueRequest,
+  operation: CombinedOperation
+) {
+  const inputs = readQueueInputs(db, request, {
+    kind: "combined",
+    operation,
+    tuneIds: [],
+  });
+  return combinedOptions(inputs, request, operation);
+}
+
+function combinedSelection(
+  inputs: QueueInputs,
+  request: GoalQueueRequest,
+  action: Extract<GoalQueueAction, { kind: "combined" }>
+) {
+  const eligible = new Set(
+    combinedOptions(inputs, request, action.operation)
+      .options.filter((c) => !c.saved)
+      .map((c) => c.id)
+  );
+  const ids = new Set(action.tuneIds);
+  for (const id of ids)
+    if (!eligible.has(id))
+      throw new Error(
+        "Practice changed. Reopen the combined queue to review the available tunes."
+      );
+  return {
+    selected: inputs.candidates.filter((c) => ids.has(c.tuneId)),
+    shortfalls: [],
+  };
 }
 
 /** Complete goal-aware queue boundary. UI activation is coordinated with goal settings/Submit.
@@ -347,6 +595,27 @@ export async function updateGoalPracticeQueue(
   request: GoalQueueRequest,
   action: GoalQueueAction = DEFAULT_QUEUE_ACTION
 ) {
+  if (action.kind === "remove") {
+    const window = request.window;
+    if (!window) throw new Error("Select a saved queue before removing tunes.");
+    const rows = db.transaction(() =>
+      removeReviewedEntries(
+        db,
+        request.userId,
+        request.repertoireId,
+        window,
+        action,
+        (request.now ?? new Date()).toISOString()
+      )
+    );
+    return persistGoalQueueResult({
+      window,
+      rows,
+      addedTuneIds: [],
+      shortfalls: [],
+      notices: [],
+    });
+  }
   if (action.kind === "delete") {
     const window = request.window;
     if (!window) throw new Error("Select a saved practice queue to delete.");
@@ -372,88 +641,30 @@ export async function updateGoalPracticeQueue(
     return hasEntries ? persistGoalQueueResult(result) : result;
   }
   const result: GoalQueueResult = db.transaction(() => {
-    const allRows = readRows(db, request);
-    const markers = readEmptyWindows(request.userId, request.repertoireId);
-    const summaries = summarizeWindows(allRows, markers);
-    const window = resolveDestination(request, action, summaries, markers);
-    const windows = schedulingWindows(window);
-    const { candidates, snapshot } = readCandidates(db, request, windows);
-    const start = normalizePracticeTimestamp(windows.startTs);
-    const windowRows = allRows.filter(
-      (row) => normalizePracticeTimestamp(row.windowStartUtc) === start
-    );
-    if (
-      new Set(windowRows.map((row) => row.tuneRef)).size !== windowRows.length
-    )
-      throw new Error(
-        "Duplicate queue items for the same practice window; resolve before changing the queue"
-      );
-    const active = windowRows.filter((row) => row.active === 1);
-    const stamp = (request.now ?? new Date()).toISOString();
+    const inputs = readQueueInputs(db, request, action);
+    const {
+      window,
+      start,
+      windowRows,
+      active,
+      candidates,
+      snapshot,
+      stamp,
+      drafts,
+      reopening,
+    } = inputs;
     freezeLegacyAllocations(db, active, candidates, snapshot, stamp);
-    const siblingStarts = new Set(
-      summaries
-        .filter(
-          (w) =>
-            w.queueDate === window.queueDate &&
-            normalizePracticeTimestamp(w.windowStartUtc) !== start
-        )
-        .map((w) => normalizePracticeTimestamp(w.windowStartUtc))
-    );
-    const siblingRows = allRows.filter((r) =>
-      siblingStarts.has(normalizePracticeTimestamp(r.windowStartUtc))
-    );
-    const draftEntries = new Set(
-      db
-        .select({ id: tableTransientData.queueEntryId })
-        .from(tableTransientData)
-        .where(
-          and(
-            inArray(
-              tableTransientData.queueEntryId,
-              [...windowRows, ...siblingRows].map((row) => row.id)
-            ),
-            eq(tableTransientData.userId, request.userId),
-            eq(tableTransientData.repertoireId, request.repertoireId)
-          )
-        )
-        .all()
-        .map((row) => row.id)
-    );
-    const drafts = new Set(
-      windowRows
-        .filter((row) => draftEntries.has(row.id))
-        .map((row) => row.tuneRef)
-    );
     const retained =
       action.kind === "refresh"
         ? active.filter(
             (row) => row.completedAt !== null || drafts.has(row.tuneRef)
           )
         : active;
-    const excluded = practicedInWindow(db, request, windows);
-    for (const row of windowRows)
-      if (row.completedAt !== null) excluded.add(row.tuneRef);
-    for (const tuneId of drafts) excluded.add(tuneId);
-    const existing = new Set(active.map((row) => row.tuneRef));
-    const siblings = new Set(
-      siblingRows
-        .filter(
-          (row) =>
-            row.active === 1 || row.completedAt || draftEntries.has(row.id)
-        )
-        .map((row) => row.tuneRef)
-        .filter((id) => !existing.has(id))
-    );
-    for (const tune of siblings) excluded.add(tune);
-    const selection =
-      action.kind === "load" &&
-      (active.length > 0 ||
-        markers.some(
-          (w) => normalizePracticeTimestamp(w.windowStartUtc) === start
-        ))
-        ? { selected: [], shortfalls: [] }
-        : selectAdditions(action, candidates, retained, excluded, siblings);
+    const pins =
+      (action.kind === "load" && !reopening) || action.kind === "refresh"
+        ? pinsForAllocation(request.userId, request.repertoireId)
+        : new Set<string>();
+    const selection = selectAdditions(inputs, request, action, retained, pins);
     deactivateRemovedRows(db, active, retained, selection.selected, stamp);
     let order =
       retained.reduce((max, row) => Math.max(max, row.orderIndex), -1) + 1;
@@ -461,6 +672,25 @@ export async function updateGoalPracticeQueue(
     const byTune = new Map(windowRows.map((row) => [row.tuneRef, row]));
     for (const candidate of selection.selected) {
       const previous = byTune.get(candidate.tuneId);
+      if (
+        previous?.completedAt &&
+        action.kind === "manual" &&
+        previous.outcome === "skip"
+      ) {
+        // Restore the completed entry as submitted. Practice Again is still explicit.
+        db.update(dailyPracticeQueue)
+          .set({
+            active: 1,
+            outcome: null,
+            orderIndex: order++,
+            lastModifiedAt: stamp,
+            syncVersion: previous.syncVersion + 1,
+          })
+          .where(eq(dailyPracticeQueue.id, previous.id))
+          .run();
+        added.push(candidate.tuneId);
+        continue;
+      }
       if (previous?.completedAt)
         throw new Error("Use Practice again to repeat a completed queue item");
       const row = makeQueueRow(
@@ -469,13 +699,17 @@ export async function updateGoalPracticeQueue(
         candidate,
         order++,
         stamp,
-        action.kind === "manual" || action.kind === "add-more"
+        action.kind === "manual" ||
+          action.kind === "add-more" ||
+          (action.kind === "combined" && action.operation === "more") ||
+          pins.has(candidate.tuneId)
       );
       if (previous) {
         // Reuse the natural-key row instead of relying on unsynchronized deletes.
         db.update(dailyPracticeQueue)
           .set({
             active: 1,
+            outcome: previous.outcome === "skip" ? null : previous.outcome,
             orderIndex: row.orderIndex,
             bucket: row.bucket,
             allocationGoalId: row.allocationGoalId,

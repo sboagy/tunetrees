@@ -8,7 +8,7 @@ A **practice queue** is a saved list of tunes from your repertoire. Play a tune,
 <details>
 <summary>How do I pick up where I left off?</summary>
 
-Open the **Practice Queue** date. Tap a saved queue to see its tunes. Try another, or close the picker to practice the one marked **Current Queue**.
+Open the **Practice Queue** date. Tap any saved queue to select it and preview its tunes. You can switch between individual and combined queues while the picker stays open. Choose **X** to practice the one marked **Current Queue**.
 
 Still working on Monday’s list on Thursday? Keep going. Practice counts when you rate the tune. Unsubmitted ratings stay with that queue when you switch.
 
@@ -17,9 +17,52 @@ Still working on Monday’s list on Thursday? Keep going. Practice counts when y
 <details>
 <summary>How do I start a fresh list?</summary>
 
-Choose **Start Today’s Queue**. TuneTrees picks from your repertoire using due dates and goals. **Open Today’s Queue** means you already have a list for today.
+Choose **Start New Queue**. TuneTrees picks from your repertoire using due dates and goals. **Open Today’s Queue** means you already have a list for today.
 
 **Refresh Queue** rebuilds the default list for the selected date. Unplayed tunes may change. Completed tunes and pending ratings stay.
+
+</details>
+
+<details>
+<summary>How do I practice on several instruments?</summary>
+
+Open **Practice Queue**, check the repertoires you want under **Repertoires for Today**, set **Tunes to practice** and choose **Start New Queue**. The count starts at 10 and remembers your last choice on this device. **Current Repertoire** stays the same.
+
+Each tune gets one place on the list. TuneTrees draws from today’s saved queues and uses your goals and due dates for new ones. Repertoires take turns, so a small repertoire gets a chance to contribute. Pending ratings stay visible even if that takes you over your limit.
+
+The **Instrument** column shows the active instrument for each tune. Open the dropdown to see full repertoire names and their ratings. Choose a different instrument to see its goal, schedule and evaluation. You can change the goal before rating the tune. In **Flashcard Mode**, use the same dropdown above the card.
+
+To shorten a name, expand **Instruments** above the grid and enter a **Short Name** for that repertoire. This device remembers your choice. Clear the field to use the full name again. If a name ends in an ellipsis, open the dropdown to read it in full.
+
+For example, suppose Bells of Tipperary comes up on banjo and you want to play it on harmonica.
+
+- Choose **Harmonica**. You can switch back and forth without adding queue entries.
+- If the menu says **Add to repertoire**, confirm with **Add and Practice** to add the tune to that repertoire first.
+- Choose a rating in the grid. This adds the tune to the harmonica queue if needed. A **●** means the rating is waiting for Submit. A **✓** means you submitted it.
+
+**Submit** saves all pending ratings across the selected queues. Submitting a rating on any one instrument completes the tune in the combined grid. Rate it on two instruments and the footer counts one tune and two evaluations. The banjo schedule stays unchanged if you play only on harmonica.
+
+**Add More** extends the combined list. **Refresh Queue** in the picker reconsiders unplayed tunes and keeps your completed tunes and pending ratings. The individual queues can contain more tunes than the combined list.
+
+To switch back to a single instrument, open **Practice Queue** and select a queue under **Recent Queues**. If you have no saved queues for that repertoire, choose **Return to Current Repertoire**. Switching leaves your pending ratings in place.
+
+The picker keeps up to 20 recent **Combined Queues** on this device. Reopen one to resume its tune list and instrument choices. If you reload during combined practice, TuneTrees reopens that list when its queues are still available.
+
+</details>
+
+<details>
+<summary>How do I keep a tune in new queues?</summary>
+
+Tap its pin in **Practice** or **Repertoire**. Pins apply to that repertoire on this device. Pins take priority over automatic picks and can exceed a goal’s daily limit. The combined tune count still applies. Pinning or unpinning leaves your open queue unchanged.
+
+</details>
+
+<details>
+<summary>How do I remove a few tunes from a queue?</summary>
+
+Check the tunes and choose **Remove from Practice Queue**. In a combined grid, check **Remove From** first. It starts with each row’s active instrument. You can also choose one repertoire or all selected queues.
+
+Confirm any unsubmitted ratings you want to discard. Your repertoire, pins, notes, practice history and schedules stay intact. **Add More** skips removed tunes. **Refresh Queue** can bring them back, or use **Add to Review** in **Repertoire** to choose them yourself.
 
 </details>
 

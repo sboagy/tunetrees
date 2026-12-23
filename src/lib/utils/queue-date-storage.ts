@@ -5,7 +5,7 @@ import { normalizePracticeTimestamp as utc } from "./practice-history";
 // A preference failure must never replay a queue mutation that already reached SQLite.
 const pendingPreferences = new Map<string, string>();
 
-function writePreference(key: string, value: string) {
+export function writePreference(key: string, value: string) {
   try {
     globalThis.localStorage.setItem(key, value);
     pendingPreferences.delete(key);
@@ -29,7 +29,7 @@ function readPreference(key: string) {
     return null;
   }
 }
-function readJson(key: string): unknown {
+export function readJson(key: string): unknown {
   try {
     return JSON.parse(readPreference(key) ?? "null");
   } catch {
@@ -64,7 +64,7 @@ export function saveSelection(
     JSON.stringify({ start: utc(window.windowStartUtc), manual })
   );
 }
-function validWindow(value: unknown): value is QueueWindow {
+export function validWindow(value: unknown): value is QueueWindow {
   if (
     !value ||
     typeof value !== "object" ||

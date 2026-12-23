@@ -1,4 +1,4 @@
-/** PRACTICE-005 (high priority) checks rollover, deliberate Start, draft retention and queue removal. */
+/** PRACTICE-005 (high priority) checks queue navigation, rollover, drafts, removal, pins and combined practice. */
 import { randomUUID } from "node:crypto";
 import type { Page } from "@playwright/test";
 import { expect } from "@playwright/test";
@@ -743,7 +743,7 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
       (await getQueueSnapshot(page, testUser.repertoireId)).windowStartUtc
     ).toBe(initialQueue.windowStartUtc);
     await ttPage.practiceStartQueue.click();
-    await leave.getByRole("button", { name: "Start Today’s Queue" }).click();
+    await leave.getByRole("button", { name: "Start New Queue" }).click();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
     await expect(page.getByTestId("practice-today-open")).toBeVisible({
       timeout: 10000,
@@ -971,8 +971,159 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
     );
   });
 
-  // This test is skipped because it has side effects on the database, such as creating and deleting repertoires,
-  // so it needs work to isolate its effects.
+  test("keeps the rating on Cancel and discards it only after confirming removal", async ({
+    page,
+  }) => {
+    const ready = { timeout: 15000 };
+    const [tune, other] = primaryTuneIds;
+    const row = ttPage.getRowInPracticeGridByTuneId(tune);
+    await ttPage.setRowEvaluation(row, "good");
+    await page.waitForLoadState("networkidle", ready);
+    await expect(ttPage.submitEvaluationsButton).toBeEnabled(ready);
+    await ttPage.setGridRowChecked(tune, ttPage.practiceGrid);
+    const remove = page.getByTestId("practice-remove");
+    await remove.click();
+    const prompt = page.getByRole("alertdialog");
+    await expect(prompt).toContainText("Discard unsubmitted ratings", ready);
+    const cancel = prompt.getByRole("button", { name: "Cancel" });
+    await expect(cancel).toBeFocused(ready);
+    await cancel.click();
+    await expect(row.getByTestId(`recall-eval-${tune}`)).toHaveText(
+      /Good/i,
+      ready
+    );
+    await expect(ttPage.submitEvaluationsButton).toBeEnabled(ready);
+
+    await remove.click();
+    await prompt
+      .getByRole("button", { name: "Remove from Practice Queue" })
+      .click();
+    await page.waitForLoadState("networkidle", ready);
+    await expect(row).toBeHidden(ready);
+    await expect(ttPage.getRowInPracticeGridByTuneId(other)).toBeVisible(ready);
+    await expect(ttPage.submitEvaluationsButton).toBeDisabled(ready);
+  });
+
+  test("removes only the selected queue entry and keeps its repertoire pin", async ({
+    page,
+    testUser,
+  }) => {
+    const ready = { timeout: 15000 };
+    const [removed, kept] = primaryTuneIds;
+    const pinId = `practice-pin-${removed}`;
+    const pin = ttPage.practiceGrid.getByTestId(pinId);
+    await expect(pin).toHaveAttribute("aria-pressed", "false", ready);
+    await pin.click();
+    await page.waitForLoadState("networkidle", ready);
+    await expect(pin).toHaveAttribute("aria-pressed", "true", ready);
+
+    await ttPage.setGridRowChecked(removed, ttPage.practiceGrid);
+    await page.getByTestId("practice-remove").click();
+    await page.waitForLoadState("networkidle", ready);
+    await expect(ttPage.getRowInPracticeGridByTuneId(removed)).toBeHidden(
+      ready
+    );
+    await expect(ttPage.getRowInPracticeGridByTuneId(kept)).toBeVisible(ready);
+    expect(
+      (await getQueueSnapshot(page, testUser.repertoireId)).tuneOrder
+    ).toEqual([kept]);
+
+    await ttPage.navigateToTab("repertoire");
+    const repertoirePin = ttPage.repertoireGrid.getByTestId(pinId);
+    await expect(repertoirePin).toHaveAttribute("aria-pressed", "true", ready);
+    await repertoirePin.click();
+    await page.waitForLoadState("networkidle", ready);
+    await expect(repertoirePin).toHaveAttribute("aria-pressed", "false", ready);
+  });
+
+  test("keeps the picker open and counts one tune across two instruments", async ({
+    page,
+    testUser,
+    testUserKey,
+  }) => {
+    const ready = { timeout: 15000 };
+    const secondary = await ensureRepertoireWithTunes(
+      testUserKey,
+      testUser.userId,
+      REPERTOIRE_B_NAME,
+      primaryTuneIds,
+      currentDate
+    );
+    try {
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await resetLocalDbAndReopenPractice(page, testUser.userId);
+      await ttPage.openPracticeQueuePicker();
+      const picker = page.getByRole("dialog", {
+        name: "Select Practice Queue",
+      });
+      await picker.getByRole("checkbox", { name: REPERTOIRE_B_NAME }).check();
+      await picker.getByLabel("Tunes to practice").fill("1");
+      await ttPage.practiceStartQueue.click();
+      await page
+        .getByRole("alertdialog")
+        .getByRole("button", { name: "Start New Queue" })
+        .click();
+      await page.waitForLoadState("networkidle", ready);
+
+      const combined = picker
+        .getByRole("region", { name: "Combined queues" })
+        .getByRole("button");
+      const preview = picker
+        .getByRole("list", { name: "Tunes in this queue" })
+        .getByRole("listitem");
+      await expect(combined).toHaveAttribute("aria-current", "true", ready);
+      await expect(preview).toHaveCount(1, ready);
+      const single = picker.getByTestId("queue-latest-option");
+      await single.click();
+      await page.waitForLoadState("networkidle", ready);
+      await expect(single).toHaveAttribute("aria-current", "true", ready);
+      await expect(preview).toHaveCount(2, ready);
+      await combined.click();
+      await page.waitForLoadState("networkidle", ready);
+      await expect(preview).toHaveCount(1, ready);
+      await picker.getByRole("button", { name: "Close dialog" }).click();
+      await expect(picker).toBeHidden(ready);
+
+      // Both repertoires contain the tune, but only the original queue owns an entry.
+      const rows = ttPage.getRows("scheduled");
+      await expect(rows).toHaveCount(1, ready);
+      const menu = rows.getByTestId("practice-instrument-menu");
+      await menu.click();
+      await page.getByTestId(`instrument-${secondary}`).click();
+      await page.waitForLoadState("networkidle", ready);
+      await expect(menu).toHaveAccessibleName(
+        /Irish Fiddle.*Not scheduled/,
+        ready
+      );
+      expect(await getQueueRows(page, secondary)).toHaveLength(0);
+      await ttPage.setRowEvaluation(rows, "good");
+      await page.waitForLoadState("networkidle", ready);
+      await expect(menu).toHaveAccessibleName(/Good.*Pending/, ready);
+      expect(await getQueueRows(page, secondary)).toHaveLength(1);
+
+      // Switch back on a phone. The other instrument's draft remains submittable.
+      await page.setViewportSize({ width: 390, height: 844 });
+      const select = rows.getByTestId("practice-instrument-select");
+      await expect(select).toHaveValue(secondary, ready);
+      await select.selectOption(testUser.repertoireId);
+      await page.waitForLoadState("networkidle", ready);
+      await expect(select).toHaveValue(testUser.repertoireId, ready);
+      await expect(rows.getByTestId(/^recall-eval-/)).toHaveText(
+        /Not Set/i,
+        ready
+      );
+      await ttPage.submitEvaluationsButton.click();
+      await page.waitForLoadState("networkidle", ready);
+      await expect(
+        page.getByText(/1 of 1 tunes practiced · 1 evaluation submitted/)
+      ).toBeVisible(ready);
+      await triggerManualSync(page);
+      await waitForSync(page);
+    } finally {
+      await cleanupRepertoire(testUserKey, secondary);
+    }
+  });
+
   test("should preserve queues when switching repertoires", async ({
     page,
     testUser,

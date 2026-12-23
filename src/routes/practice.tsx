@@ -18,6 +18,7 @@ import {
   onMount,
   Show,
   Switch,
+  untrack,
 } from "solid-js";
 import { toast } from "solid-sonner";
 import { AIChatDrawer } from "../components/ai/AIChatDrawer";
@@ -25,7 +26,7 @@ import { SyncRecoveryDialog } from "../components/auth/SyncRecoveryDialog";
 import { TunesGridScheduled } from "../components/grids";
 import { GRID_CONTENT_CONTAINER } from "../components/grids/shared-toolbar-styles";
 import type { ITuneOverview } from "../components/grids/types";
-import { FlashcardView, PracticeControlBanner } from "../components/practice";
+import { FlashcardView } from "../components/practice";
 import { PracticeSubmitRecovery } from "../components/practice/PracticeSubmitRecovery";
 import { RepertoireEditorDialog } from "../components/repertoires/RepertoireEditorDialog";
 import { Button } from "../components/ui/button";
@@ -37,6 +38,13 @@ import { getUserRepertoires } from "../lib/db/queries/repertoires";
 import { getTuneIdsForTuneSet } from "../lib/db/queries/tune-sets";
 import { updateRepertoireTuneFields } from "../lib/db/queries/tune-user-data";
 import type { RepertoireWithSummary } from "../lib/db/types";
+import {
+  defaultCombinedLimit,
+  type Instrument,
+  openInstrumentQueues,
+  practiceInstruments,
+  resolveCombinedWindow,
+} from "../lib/goals/combined-queue";
 import {
   hasPendingGoalQueueSave,
   retryGoalQueueSave,
@@ -52,6 +60,13 @@ import {
   readUnfinishedPractice,
   sameQueueDestination,
 } from "../lib/services/practice-queue";
+import {
+  type CombinedSession,
+  combinedHistory,
+  combinedKey,
+  leaveCombinedSession,
+  saveCombinedSession,
+} from "../lib/utils/combined-queue-storage";
 import { getPracticeDate } from "../lib/utils/practice-date";
 import {
   createQueueWindow,
@@ -59,6 +74,7 @@ import {
   deviceTimeZone,
 } from "../lib/utils/practice-day";
 import { normalizePracticeTimestamp } from "../lib/utils/practice-history";
+import { PracticeWorkspace } from "./practice/CombinedPractice";
 import { useFlashcardPersistence } from "./practice/useFlashcardPersistence";
 import { usePracticeClock } from "./practice/usePracticeClock";
 import { usePracticeEvaluations } from "./practice/usePracticeEvaluations";
@@ -242,8 +258,10 @@ const PracticePage: Component = () => {
         : undefined,
   });
 
+  const [removing, setRemoving] = createSignal(false);
   const [submissionPending, setSubmissionPending] = createSignal(false);
   const {
+    forgetRemoved,
     getEvaluationModel,
     practiceAgain,
     retryEvaluation,
@@ -262,7 +280,7 @@ const PracticePage: Component = () => {
     filteredPracticeList,
     userId,
     windowStart: () => windowStart() ?? "",
-    isSubmitting: () => submissionPending() || waitingForSync(),
+    isSubmitting: () => removing() || submissionPending() || waitingForSync(),
     settingsVersion: () =>
       `${repertoireListChanged()}:${remoteSyncDownCompletionVersion()}`,
     incrementPracticeListStagedChanged,
@@ -286,7 +304,7 @@ const PracticePage: Component = () => {
     destination,
     captureQueueSelection,
     evaluationsCount,
-    isStaging: () => isStaging() || waitingForSync(),
+    isStaging: () => removing() || isStaging() || waitingForSync(),
     hasEvaluationErrors,
     onSubmittingChange: setSubmissionPending,
     prepareClearEvaluations,
@@ -365,7 +383,7 @@ const PracticePage: Component = () => {
     return undefined;
   };
   const startUnavailableReason = () => {
-    if (submissionPending() || isStaging())
+    if (removing() || submissionPending() || isStaging())
       return "Finishing your practice changes…";
     if (hasEvaluationErrors())
       return "Retry the failed rating before changing queues.";
@@ -391,12 +409,16 @@ const PracticePage: Component = () => {
     };
   }
 
-  function refreshAfterStartError() {
-    checkClock();
-    // Keep the original Start error visible while refreshing the picker.
+  function refreshSavedQueues() {
     Promise.resolve(refetchQueueWindows()).catch((error: unknown) => {
       console.error("[PracticePage] Failed to refresh saved queues", error);
     });
+  }
+
+  function refreshAfterStartError() {
+    checkClock();
+    // Keep the original Start error visible while refreshing the picker.
+    refreshSavedQueues();
   }
 
   function prepareDelete(window: ActiveQueueWindowSummary) {
@@ -407,6 +429,16 @@ const PracticePage: Component = () => {
     const current = () => owns() && !startUnavailableReason();
     if (!db || !owner || !repertoire || !current())
       throw new Error("Practice data is not ready.");
+    if (
+      session()?.session.queues.some(
+        (q) =>
+          q.repertoireId === repertoire &&
+          sameQueueDestination(q.window, window)
+      )
+    )
+      throw new Error(
+        "This queue is part of the open combined list. Select a single queue before deleting it."
+      );
     const { action, ratings, hasText, ids } = reviewQueueDeletion(
       db,
       owner,
@@ -440,7 +472,122 @@ const PracticePage: Component = () => {
     };
   }
 
-  function prepareStart() {
+  const instruments = createMemo(() =>
+    practiceInstruments(repertoires.error ? [] : (repertoires() ?? []))
+  );
+  const [combined, setCombined] = createSignal<{
+    owner: string;
+    db: ReturnType<typeof localDb>;
+    session: CombinedSession;
+  }>();
+  const session = () => {
+    const value = combined();
+    return value?.owner === userId() && value.db === localDb()
+      ? value
+      : undefined;
+  };
+  const [historyVersion, bumpHistory] = createSignal(0);
+  const history = createMemo(() => {
+    historyVersion();
+    const owner = userId();
+    return owner
+      ? combinedHistory(owner, instruments())
+      : { active: undefined, entries: [] };
+  });
+  function remember(owner: string, opened: CombinedSession) {
+    saveCombinedSession(owner, opened);
+    bumpHistory((n) => n + 1);
+  }
+  function reopen(key: string) {
+    const owner = userId(),
+      db = localDb();
+    const saved = history().entries.find((entry) => entry.key === key)?.session;
+    if (
+      !db ||
+      !owner ||
+      !saved ||
+      queueReady.state !== "ready" ||
+      isStaging() ||
+      submissionPending() ||
+      removing() ||
+      hasEvaluationErrors()
+    )
+      throw new Error(
+        "Wait for practice changes to finish before switching queues."
+      );
+    const opened = {
+      ...saved,
+      queues: saved.queues.map((queue) =>
+        resolveCombinedWindow(
+          queue,
+          readQueueWindows(db, owner, queue.repertoireId)
+        )
+      ),
+    };
+    prepareClearEvaluations()();
+    setCombined({ owner, db, session: opened });
+    remember(owner, opened);
+  }
+  // Restore at most once per signed-in database. A change to Current Repertoire
+  // must not replace the active combined view or reopen a view the user left.
+  let restored: { owner: string; db: ReturnType<typeof localDb> } | undefined;
+  createEffect(() => {
+    const owner = userId(),
+      db = localDb();
+    if (!owner || !db) {
+      restored = undefined;
+      setCombined(undefined);
+      return;
+    }
+    if (restored?.owner === owner && restored.db === db) return;
+    if (
+      queueReady.state !== "ready" ||
+      repertoires.state !== "ready" ||
+      waitingForSync()
+    )
+      return;
+    restored = { owner, db };
+    untrack(() => {
+      const key = history().active;
+      if (!key || session()) return;
+      try {
+        reopen(key);
+      } catch (error) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Could not reopen the saved combined queue."
+        );
+      }
+    });
+  });
+  function historyOptions() {
+    const view = session();
+    return {
+      entries: history().entries,
+      current: view ? combinedKey(view.session) : undefined,
+      onSelect: reopen,
+    };
+  }
+  function closeCombined() {
+    const view = session();
+    if (!view) return;
+    leaveCombinedSession(view.owner);
+    bumpHistory((n) => n + 1);
+    setCombined(undefined);
+    incrementPracticeListStagedChanged();
+    refreshSavedQueues();
+  }
+  function savedLimit() {
+    try {
+      const n = Number(localStorage.getItem(`TT_COMBINED_LIMIT:${userId()}`));
+      if (Number.isSafeInteger(n) && n > 0) return n;
+    } catch {
+      /* An unavailable preference must not prevent practice. */
+    }
+    return defaultCombinedLimit;
+  }
+  function prepareStart(picked?: Instrument[], limit = defaultCombinedLimit) {
     const owns = captureQueueSelection();
     const db = localDb(),
       owner = userId(),
@@ -492,6 +639,43 @@ const PracticePage: Component = () => {
       ...work,
       proceed: async () => {
         if (!matchesReview()) throw changed();
+        if (picked) {
+          const valid = () =>
+            owns() &&
+            sameDay() &&
+            !waitingForSync() &&
+            !isStaging() &&
+            !submissionPending();
+          try {
+            const opened = await openInstrumentQueues(db, {
+              userId: owner,
+              instruments: picked,
+              date,
+              zone,
+              current: valid,
+              limit,
+              preferred: repertoire,
+            });
+            if (!valid()) throw changed();
+            // The original single-queue controller remains mounted. Its optimistic
+            // overrides must not mask new ratings when returning from combined practice.
+            prepareClearEvaluations()();
+            try {
+              localStorage.setItem(`TT_COMBINED_LIMIT:${owner}`, String(limit));
+            } catch {
+              /* The current session still uses the chosen limit. */
+            }
+            setCombined({ db, owner, session: opened });
+            remember(owner, opened);
+            refreshSavedQueues();
+          } catch (error) {
+            refreshAfterStartError();
+            throw new Error(
+              `Some queues may already be saved. Retry to reopen them. ${error instanceof Error ? error.message : ""}`
+            );
+          }
+          return;
+        }
         if (target && sameQueueDestination(source ?? undefined, target)) return;
         try {
           const result = await runGoalQueueCommand(
@@ -535,7 +719,29 @@ const PracticePage: Component = () => {
 
   return (
     <div class="h-full flex flex-col">
-      <PracticeControlBanner
+      <PracticeWorkspace
+        session={session()?.session}
+        userId={userId() ?? ""}
+        queueReady={queueReady}
+        paused={waitingForSync()}
+        onSave={(snapshot) => {
+          const view = session();
+          if (view) remember(view.owner, snapshot);
+        }}
+        onTuneSelect={handleTuneSelect}
+        onTableReady={setTableInstance}
+        selectedTuneIds={
+          selectedTuneSetId()
+            ? (selectedTuneSetTuneIds.latest ?? selectedTuneSetTuneIds() ?? [])
+            : undefined
+        }
+        combinedHistory={{
+          ...historyOptions(),
+          onSingle: session() ? closeCombined : undefined,
+        }}
+        instruments={instruments()}
+        combinedLimit={savedLimit()}
+        currentRepertoire={currentRepertoireId() ?? undefined}
         preview={{
           rows: practiceRows(),
           loading: practiceListLoading(),
@@ -543,7 +749,7 @@ const PracticePage: Component = () => {
           missing: selection().kind === "preview",
         }}
         evaluationsCount={evaluationsCount()}
-        isStaging={isStaging() || submissionPending()}
+        isStaging={removing() || isStaging() || submissionPending()}
         onSubmitEvaluations={handleSubmitEvaluations}
         onAddTunes={handleAddTunes}
         captureQueueSelection={captureQueueSelection}
@@ -555,8 +761,16 @@ const PracticePage: Component = () => {
         destination={destination()}
         deviceZone={deviceZone()}
         hasMoreRecentQueues={hasMoreRecentQueueDates()}
-        onQueueDateChange={handleQueueDateChange}
-        onSelectLatestQueue={openLatestQueue}
+        onQueueDateChange={async (date, exact) => {
+          const view = session();
+          await handleQueueDateChange(date, exact);
+          if (view && session() === view) closeCombined();
+        }}
+        onSelectLatestQueue={async (start) => {
+          const view = session();
+          await openLatestQueue(start);
+          if (view && session() === view) closeCombined();
+        }}
         onLoadMoreRecentQueues={loadMoreRecentQueueDates}
         onQueueReset={handleQueueReset}
         showSubmitted={showSubmitted()}
@@ -572,144 +786,190 @@ const PracticePage: Component = () => {
         getSaveRecovery={getSaveRecovery}
         retryLoad={getQueueLoadRetry()}
         prepareDelete={prepareDelete}
-        prepareStart={prepareStart}
+        prepareStart={(picked, limit) => {
+          const view = session();
+          const review = prepareStart(picked, limit);
+          if (!view || picked) return review;
+          return {
+            ...review,
+            proceed: async () => {
+              const notice = await review.proceed();
+              if (session() === view) closeCombined();
+              return notice;
+            },
+          };
+        }}
       />
-
-      <Show when={interrupted()}>
-        <div class="flex flex-wrap items-center gap-x-3 px-4 py-2 text-sm">
-          <output data-testid="practice-sync-interrupted">
-            <strong>Practice sync interrupted.</strong> You can browse saved
-            queues. Practice changes are paused on this device.
-          </output>
-          <Button
-            variant="outline"
-            data-testid="practice-sync-help"
-            onClick={() => setShowSyncHelp(true)}
-          >
-            How to fix this
-          </Button>
-        </div>
-      </Show>
-      <Show when={showSyncHelp()}>
-        <SyncRecoveryDialog
-          initial="help"
-          onClose={() => setShowSyncHelp(false)}
-        />
-      </Show>
-      <Show
-        when={
-          !interrupted() &&
-          waitingForSync() &&
-          (selectedWindow() || syncFailed()) &&
-          !queueReady.error
-        }
-      >
-        <output class="px-4 py-2 text-sm">
-          {queueLoadMessage()}{" "}
-          {syncFailed() && "Open Select Practice Queue to retry."}
-        </output>
-      </Show>
-      <Show when={againNotice()}>
-        <output class="border-b border-border px-4 py-2 text-sm">
-          {againNotice()}{" "}
-          {showSubmitted()
-            ? "To repeat a tune you rated Again, choose Practice Again on its row."
-            : "To repeat a tune you rated Again, turn on Show Submitted and choose Practice Again on its row."}
-        </output>
-      </Show>
-      <Show when={submitError()}>
-        <div
-          role="alert"
-          class="border-b border-border p-3 text-sm text-destructive"
-          data-testid="practice-submit-error"
-        >
-          {submitError()}{" "}
-          <Show when={recovery()} keyed>
-            {(problem) => (
-              <PracticeSubmitRecovery
-                recovery={problem}
-                pending={submissionPending() || isStaging() || waitingForSync()}
-                onClearNotes={clearReviewedNotes}
-              />
-            )}
-          </Show>
-          <Button
-            variant="outline"
-            disabled={submissionPending() || isStaging() || waitingForSync()}
-            onClick={handleSubmitEvaluations}
-          >
-            Retry Submit
-          </Button>
-        </div>
-      </Show>
-      <div class={GRID_CONTENT_CONTAINER}>
-        <Show when={isPracticeGateOpen()} fallback={renderPracticeFallback()}>
-          <Switch>
-            <Match when={practiceListError()}>
-              <div class="space-y-3 p-4">
-                <p role="alert">Could not load the selected practice queue.</p>
-                <Button
-                  variant="outline"
-                  disabled={openingLatest()}
-                  onClick={() => void openLatestQueue()}
-                  data-testid="practice-recover-latest-queue"
-                >
-                  Most Recent Queue
-                </Button>
-              </div>
-            </Match>
-            <Match when={!selectedWindow() && queueLoadMessage()}>
-              <Show when={!syncFailed() && !interrupted()}>
-                <output class="block p-4 text-sm">{queueLoadMessage()}</output>
-              </Show>
-            </Match>
-            <Match when={queueReady.state === "ready" && !selectedWindow()}>
-              <p class="p-4 text-sm" data-testid="practice-no-queue">
-                {selection().kind === "preview"
-                  ? "No practice queue for this date."
-                  : "No practice queues yet."}{" "}
-                Choose Select Practice Queue to open or start a queue.
-              </p>
-            </Match>
-            <Match when={flashcardMode()}>
-              <FlashcardView
-                fullQueue={practiceRows}
-                tunes={filteredPracticeList}
-                fieldVisibility={flashcardFieldVisibility()}
-                evaluations={evaluations()}
-                onRecallEvalChange={handleRecallEvalChange}
-                getEvaluationModel={getEvaluationModel}
-                onPracticeAgain={practiceAgain}
-                onRetryEvaluation={retryEvaluation}
-                localDb={localDb}
-                userId={userId()!}
-                repertoireId={currentRepertoireId()!}
-              />
-            </Match>
-            <Match when={!flashcardMode()}>
-              <TunesGridScheduled
-                userId={userId()!}
-                repertoireId={currentRepertoireId()!}
-                tablePurpose="scheduled"
-                onRecallEvalChange={handleRecallEvalChange}
-                getEvaluationModel={getEvaluationModel}
-                onPracticeAgain={practiceAgain}
-                onRetryEvaluation={retryEvaluation}
-                onGoalChange={waitingForSync() ? undefined : handleGoalChange}
-                onScheduledChange={
-                  waitingForSync() ? undefined : handleScheduledChange
-                }
-                onTuneSelect={handleTuneSelect}
-                evaluations={evaluations()}
-                onTableInstanceChange={setTableInstance}
-                practiceListData={filteredPracticeList()}
-                isLoading={practiceListLoading()}
-              />
-            </Match>
-          </Switch>
+      <Show when={!session()}>
+        <Show when={interrupted()}>
+          <div class="flex flex-wrap items-center gap-x-3 px-4 py-2 text-sm">
+            <output data-testid="practice-sync-interrupted">
+              <strong>Practice sync interrupted.</strong> You can browse saved
+              queues. Practice changes are paused on this device.
+            </output>
+            <Button
+              variant="outline"
+              data-testid="practice-sync-help"
+              onClick={() => setShowSyncHelp(true)}
+            >
+              How to fix this
+            </Button>
+          </div>
         </Show>
-      </div>
-
+        <Show when={showSyncHelp()}>
+          <SyncRecoveryDialog
+            initial="help"
+            onClose={() => setShowSyncHelp(false)}
+          />
+        </Show>
+        <Show
+          when={
+            !interrupted() &&
+            waitingForSync() &&
+            (selectedWindow() || syncFailed()) &&
+            !queueReady.error
+          }
+        >
+          <output class="px-4 py-2 text-sm">
+            {queueLoadMessage()}{" "}
+            {syncFailed() && "Open Select Practice Queue to retry."}
+          </output>
+        </Show>
+        <Show when={againNotice()}>
+          <output class="border-b border-border px-4 py-2 text-sm">
+            {againNotice()}{" "}
+            {showSubmitted()
+              ? "To repeat a tune you rated Again, choose Practice Again on its row."
+              : "To repeat a tune you rated Again, turn on Show Submitted and choose Practice Again on its row."}
+          </output>
+        </Show>
+        <Show when={submitError()}>
+          <div
+            role="alert"
+            class="border-b border-border p-3 text-sm text-destructive"
+            data-testid="practice-submit-error"
+          >
+            {submitError()}{" "}
+            <Show when={recovery()} keyed>
+              {(problem) => (
+                <PracticeSubmitRecovery
+                  recovery={problem}
+                  pending={
+                    submissionPending() || isStaging() || waitingForSync()
+                  }
+                  onClearNotes={clearReviewedNotes}
+                />
+              )}
+            </Show>
+            <Button
+              variant="outline"
+              disabled={submissionPending() || isStaging() || waitingForSync()}
+              onClick={handleSubmitEvaluations}
+            >
+              Retry Submit
+            </Button>
+          </div>
+        </Show>
+        <div class={GRID_CONTENT_CONTAINER}>
+          <Show when={isPracticeGateOpen()} fallback={renderPracticeFallback()}>
+            <Switch>
+              <Match when={practiceListError()}>
+                <div class="space-y-3 p-4">
+                  <p role="alert">
+                    Could not load the selected practice queue.
+                  </p>
+                  <Button
+                    variant="outline"
+                    disabled={openingLatest()}
+                    onClick={() => void openLatestQueue()}
+                    data-testid="practice-recover-latest-queue"
+                  >
+                    Most Recent Queue
+                  </Button>
+                </div>
+              </Match>
+              <Match when={!selectedWindow() && queueLoadMessage()}>
+                <Show when={!syncFailed() && !interrupted()}>
+                  <output class="block p-4 text-sm">
+                    {queueLoadMessage()}
+                  </output>
+                </Show>
+              </Match>
+              <Match when={queueReady.state === "ready" && !selectedWindow()}>
+                <p class="p-4 text-sm" data-testid="practice-no-queue">
+                  {selection().kind === "preview"
+                    ? "No practice queue for this date."
+                    : "No practice queues yet."}{" "}
+                  Choose Select Practice Queue to open or start a queue.
+                </p>
+              </Match>
+              <Match when={flashcardMode()}>
+                <FlashcardView
+                  fullQueue={practiceRows}
+                  tunes={filteredPracticeList}
+                  fieldVisibility={flashcardFieldVisibility()}
+                  evaluations={evaluations()}
+                  onRecallEvalChange={handleRecallEvalChange}
+                  getEvaluationModel={getEvaluationModel}
+                  onPracticeAgain={practiceAgain}
+                  onRetryEvaluation={retryEvaluation}
+                  localDb={localDb}
+                  userId={userId()!}
+                  repertoireId={currentRepertoireId()!}
+                />
+              </Match>
+              <Match when={!flashcardMode()}>
+                <TunesGridScheduled
+                  userId={userId()!}
+                  repertoireId={currentRepertoireId()!}
+                  tablePurpose="scheduled"
+                  selectionScope={JSON.stringify([
+                    userId(),
+                    currentRepertoireId(),
+                    windowStart(),
+                    selectedTuneSetId(),
+                    showSubmitted(),
+                  ])}
+                  removal={{
+                    queues: [
+                      {
+                        repertoireId: currentRepertoireId()!,
+                        label:
+                          repertoires()?.find(
+                            (r) => r.repertoireId === currentRepertoireId()
+                          )?.name || "Current repertoire",
+                        window: selectedWindow()!,
+                        rows: practiceRows(),
+                        removed: forgetRemoved,
+                      },
+                    ],
+                    capture: captureQueueSelection,
+                    pending: setRemoving,
+                    blocked: startUnavailableReason(),
+                    refresh: () => {
+                      incrementPracticeListStagedChanged();
+                      refreshSavedQueues();
+                    },
+                  }}
+                  onRecallEvalChange={handleRecallEvalChange}
+                  getEvaluationModel={getEvaluationModel}
+                  onPracticeAgain={practiceAgain}
+                  onRetryEvaluation={retryEvaluation}
+                  onGoalChange={waitingForSync() ? undefined : handleGoalChange}
+                  onScheduledChange={
+                    waitingForSync() ? undefined : handleScheduledChange
+                  }
+                  onTuneSelect={handleTuneSelect}
+                  evaluations={evaluations()}
+                  onTableInstanceChange={setTableInstance}
+                  practiceListData={filteredPracticeList()}
+                  isLoading={practiceListLoading()}
+                />
+              </Match>
+            </Switch>
+          </Show>
+        </div>
+      </Show>
       <Show when={showRepertoireDialog()}>
         <RepertoireEditorDialog
           isOpen={showRepertoireDialog()}

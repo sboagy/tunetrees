@@ -3,7 +3,7 @@
  *
  * Modal for selecting practice queue date with options:
  * - Most recent queue
- * - Recent queue history
+ * - Recent single-repertoire queues and device-local combined lists
  * - Custom Date picker
  * - Start or open today's queue
  * - Preview and delete an exact saved queue
@@ -31,7 +31,12 @@ import {
   lazy,
   onCleanup,
   Show,
+  untrack,
 } from "solid-js";
+import {
+  defaultCombinedLimit,
+  type Instrument,
+} from "../../lib/goals/combined-queue";
 import {
   type ActiveQueueWindowSummary,
   defaultQueueForDate,
@@ -60,11 +65,14 @@ interface StartReview {
   proceed: QueueAction;
 }
 
+function formatQueueDate(label: string) {
+  return new Date(`${label}T12:00:00`).toLocaleDateString(undefined, {
+    dateStyle: "medium",
+  });
+}
+
 function queueDescription(window: ActiveQueueWindowSummary) {
-  const date = new Date(`${window.queueDate}T12:00:00`).toLocaleDateString(
-    undefined,
-    { dateStyle: "medium" }
-  );
+  const date = formatQueueDate(window.queueDate);
   return `${date} · ${window.queueTimeZone ?? "creation timezone unknown"} · created ${creationTime(window)}`;
 }
 
@@ -87,13 +95,23 @@ export interface QueueDateSelectorProps {
   };
   retryLoad?: QueueAction;
   queuesLoading?: boolean;
-  prepareStart?: () => StartReview;
+  instruments?: Instrument[];
+  currentRepertoire?: string;
+  combinedLimit?: number;
+  combinedHistory?: {
+    current?: string;
+    entries: { key: string; date: string; label: string; count: number }[];
+    onSelect: (key: string) => void;
+    onSingle?: () => void;
+  };
+  prepareStart?: (instruments?: Instrument[], limit?: number) => StartReview;
   startUnavailableReason?: string;
   hasMoreRecentQueues: boolean;
   onSelectDate: (date: Date, exact?: string) => void | Promise<void>;
   onSelectLatestQueue?: (start: string) => void | Promise<void>;
   onLoadMoreRecentQueues?: () => void | Promise<void>;
   onReset: QueueAction;
+  onRefreshCombined?: QueueAction;
   onClose: () => void;
 }
 
@@ -200,16 +218,58 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   const [busy, setBusy] = createSignal(false);
   const [result, setResult] = createSignal("");
   const [error, setError] = createSignal("");
+  const [tuneCount, setTuneCount] = createSignal(
+    String(props.combinedLimit ?? defaultCombinedLimit)
+  );
+  const validLimit = () =>
+    Number.isSafeInteger(Number(tuneCount())) && Number(tuneCount()) > 0;
+  const [chosen, setChosen] = createSignal<string[]>();
+  const picked = createMemo(
+    () =>
+      props.instruments?.filter(
+        (item) =>
+          chosen()?.includes(item.repertoireId) ??
+          item.repertoireId === props.currentRepertoire
+      ) ?? []
+  );
+  const combined = () =>
+    picked().length > 1 ||
+    (picked().length === 1 &&
+      picked()[0].repertoireId !== props.currentRepertoire);
   const todayOpen = () =>
+    !combined() &&
     !!props.todayWindow &&
     sameQueueDestination(props.todayWindow, props.selectedWindow ?? undefined);
+  // Saving a selection updates the history. Keep each button and its position
+  // stable while the picker is open, including after a keyboard selection.
+  const combinedEntries = createMemo(
+    () =>
+      new Map(
+        (props.combinedHistory?.entries ?? []).map((entry) => [
+          entry.key,
+          entry,
+        ])
+      )
+  );
+  const combinedKeys = createMemo(() =>
+    [...combinedEntries().values()]
+      .sort(
+        (a, b) => b.date.localeCompare(a.date) || a.key.localeCompare(b.key)
+      )
+      .map((entry) => entry.key)
+  );
+  const currentList = () =>
+    combinedEntries().get(props.combinedHistory?.current ?? "");
   function unselectedQueueMessage() {
+    const list = currentList();
+    if (list)
+      return `Current queue: ${formatQueueDate(list.date)} · ${list.label}.`;
     if (props.queuesLoading) return null;
     if (props.preview?.missing) return "No practice queue for this date.";
     return "Choose a saved queue or start one for today.";
   }
   const startLabel = () =>
-    props.todayWindow ? "Open Today’s Queue" : "Start Today’s Queue";
+    !combined() && props.todayWindow ? "Open Today’s Queue" : "Start New Queue";
   let actionOpener: HTMLElement | undefined;
   const [helpOpen, setHelpOpen] = createSignal(false);
   let helpButton: HTMLButtonElement | undefined;
@@ -232,7 +292,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
     setError("");
     try {
       const notice = await action();
-      if (notice) setResult(notice);
+      if (typeof notice === "string" && notice) setResult(notice);
       setConfirmation(undefined);
     } catch (err) {
       setConfirmation(undefined);
@@ -247,6 +307,27 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
         restoreActionFocus(trigger);
     }
   }
+  function startQuestion() {
+    if (combined()) {
+      const names = picked()
+        .map((item) => item.label)
+        .join(", ");
+      return `Plan up to ${tuneCount()} tunes today for ${names}?`;
+    }
+    if (props.todayWindow)
+      return `Open the saved queue for ${describeQueue(props.todayWindow)}?`;
+    const date = today().toLocaleDateString(undefined, { dateStyle: "medium" });
+    return `Start a queue for ${date} in ${props.deviceZone}?`;
+  }
+
+  function startDescription() {
+    if (combined())
+      return "Each tune counts once. Play it on any selected instrument. Pending ratings stay visible even if they exceed the limit.";
+    if (props.todayWindow)
+      return `Open the saved queue for ${describeQueue(props.todayWindow)} with its existing tunes.`;
+    return "A new queue selects tunes using their schedules and your practice goals.";
+  }
+
   function start(opener: HTMLElement) {
     if (
       !props.prepareStart ||
@@ -257,9 +338,15 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
       return;
     setError("");
     try {
-      const review = props.prepareStart();
+      if (combined() && !validLimit()) return;
+      const args: [Instrument[], number?] = [picked()];
+      if (Number(tuneCount()) !== defaultCombinedLimit)
+        args.push(Number(tuneCount()));
+      const review = combined()
+        ? props.prepareStart(...args)
+        : props.prepareStart();
       const source = props.selectedWindow;
-      if (!source || !(review.ratings || review.unrated)) {
+      if ((!source && !currentList()) || !(review.ratings || review.unrated)) {
         return execute(review.proceed);
       }
       const counts = [
@@ -270,14 +357,12 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
       ]
         .filter(Boolean)
         .join(" ");
-      const destination = props.todayWindow
-        ? `Open the saved queue for ${describeQueue(props.todayWindow)}?`
-        : `Start a queue for ${today().toLocaleDateString(undefined, { dateStyle: "medium" })} in ${props.deviceZone}?`;
+      const destination = startQuestion();
       actionOpener = opener;
       setConfirmation({
         title: "Leave This Practice Queue?",
         label: startLabel(),
-        message: `${describeQueue(source)}. ${counts} You can return to this queue to continue. ${destination}`,
+        message: `${source ? describeQueue(source) : currentList()?.label}. ${counts} You can return to this queue to continue. ${destination}`,
         proceed: review.proceed,
       });
     } catch (err) {
@@ -332,8 +417,29 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
     }
   }
   function requestRefresh(opener: HTMLElement) {
+    if (busy()) return;
+    const list = currentList();
+    if (list) {
+      const refresh = props.onRefreshCombined;
+      if (!refresh) return;
+      actionOpener = opener;
+      setConfirmation({
+        title: "Refresh Queue?",
+        label: "Refresh Queue",
+        message: `Rebuild the combined list for ${list.date} · ${list.label}? Unplayed tunes may change. Completed practice and unsubmitted ratings are kept.`,
+        proceed: () => {
+          if (
+            currentList()?.key !== list.key ||
+            refresh !== props.onRefreshCombined
+          )
+            throw new Error("The queue changed. Review it before refreshing.");
+          return refresh();
+        },
+      });
+      return;
+    }
     const destination = props.destination;
-    if (!destination || busy()) return;
+    if (!destination) return;
     actionOpener = opener;
     const owns = props.captureQueueSelection?.();
     setConfirmation({
@@ -506,6 +612,10 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
 
   createEffect(() => {
     if (props.isOpen) {
+      setChosen(undefined);
+      setTuneCount(
+        String(untrack(() => props.combinedLimit) ?? defaultCombinedLimit)
+      );
       setError("");
       setResult("");
       setConfirmation(undefined);
@@ -539,12 +649,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
   });
 
   return (
-    <Dialog
-      open={props.isOpen}
-      onOpenChange={(open) =>
-        !open && !busy() && !helpOpen() && !confirmation() && props.onClose()
-      }
-    >
+    <Dialog open={props.isOpen}>
       <Dialog.Portal>
         <div class="fixed inset-0 flex items-center justify-center z-40 pointer-events-none">
           <Dialog.Overlay
@@ -553,6 +658,8 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
           />
           <Dialog.Content
             ref={dialogRef}
+            onPointerDownOutside={(event) => event.preventDefault()}
+            onEscapeKeyDown={(event) => event.preventDefault()}
             onOpenAutoFocus={() => {
               // This dialog is opened externally, without a Dialog.Trigger.
               opener =
@@ -592,10 +699,19 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 type="button"
                 class="ml-auto flex min-h-11 min-w-11 items-center justify-center rounded-md text-muted-foreground hover:text-foreground disabled:opacity-50"
                 onClick={(event) => requestRefresh(event.currentTarget)}
-                disabled={!props.destination || busy()}
+                disabled={
+                  busy() ||
+                  (currentList()
+                    ? !props.onRefreshCombined
+                    : !props.destination)
+                }
                 data-testid="queue-refresh-today"
                 aria-label="Refresh Queue"
-                title="Rebuild this date’s default practice queue using your current goals"
+                title={
+                  currentList()
+                    ? "Refresh the selected combined queue"
+                    : "Rebuild this date’s default practice queue using your current goals"
+                }
               >
                 <RefreshCw size={18} aria-hidden="true" />
               </button>
@@ -631,8 +747,8 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
               class="min-w-0 min-h-0 flex-1 space-y-3 overflow-y-auto p-4 pb-12 sm:pb-6"
             >
               <Dialog.Description class="sr-only">
-                Select a queue to see its tunes. Close to practice the current
-                queue.
+                Select a queue to see its tunes. Use Close to practice the
+                selected queue.
               </Dialog.Description>
               <Show when={result()}>
                 <output class="block text-sm">{result()}</output>
@@ -643,17 +759,95 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 </p>
               </Show>
               <div class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,18rem),1fr))] gap-3">
-                <div class="min-w-0">
+                <div class="min-w-0 space-y-3">
+                  <Show when={props.combinedHistory?.entries.length}>
+                    <section
+                      class="space-y-2 text-sm"
+                      aria-label="Combined queues"
+                    >
+                      <h3 class="font-medium">Combined Queues · This device</h3>
+                      <div class="max-h-36 space-y-1 overflow-y-auto pr-1">
+                        <For each={combinedKeys()}>
+                          {(key) => {
+                            const entry = () => combinedEntries().get(key)!;
+                            const selected = () =>
+                              key === props.combinedHistory?.current;
+                            return (
+                              <button
+                                type="button"
+                                aria-current={selected() ? "true" : undefined}
+                                class="flex min-h-11 w-full flex-wrap items-center justify-between gap-x-2 rounded-md border px-3 py-3 text-left hover:bg-accent"
+                                classList={{
+                                  "border-primary bg-primary/10": selected(),
+                                  "border-border": !selected(),
+                                }}
+                                onClick={() =>
+                                  execute(() =>
+                                    props.combinedHistory?.onSelect(key)
+                                  )
+                                }
+                              >
+                                <span class="font-medium">
+                                  {formatQueueHeading(
+                                    new Date(`${entry().date}T12:00:00`)
+                                  )}{" "}
+                                  · {entry().count}{" "}
+                                  {entry().count === 1 ? "tune" : "tunes"}
+                                </span>
+                                <Show when={selected()}>
+                                  <span class="text-xs font-semibold uppercase tracking-wide">
+                                    Current Queue
+                                  </span>
+                                </Show>
+                                <span class="w-full wrap-anywhere text-muted-foreground">
+                                  {entry().label}
+                                </span>
+                              </button>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </section>
+                  </Show>
+                  <Show
+                    when={
+                      !props.recentWindows.length &&
+                      props.combinedHistory?.onSingle
+                    }
+                  >
+                    {(single) => (
+                      <Button
+                        class="min-h-11"
+                        variant="outline"
+                        onClick={() => execute(single())}
+                      >
+                        Return to Current Repertoire
+                      </Button>
+                    )}
+                  </Show>
                   <Show
                     when={props.recentWindows.length > 0}
                     fallback={
                       <Show when={!props.retryLoad && !props.queuesLoading}>
-                        <p class="text-sm">No saved queues on this device.</p>
+                        <p class="text-sm">
+                          {props.combinedHistory?.entries.length
+                            ? "No saved queues for the current repertoire."
+                            : "No saved queues on this device."}
+                        </p>
                       </Show>
                     }
                   >
                     <div class="space-y-2">
-                      <h3 class="text-sm font-medium">Recent Queues</h3>
+                      <h3 class="text-sm font-medium">
+                        Recent Queues
+                        <Show when={props.combinedHistory?.entries.length}>
+                          {" "}
+                          ·{" "}
+                          {props.instruments?.find(
+                            (i) => i.repertoireId === props.currentRepertoire
+                          )?.label ?? "Current Repertoire"}
+                        </Show>
+                      </h3>
                       <div class="max-h-40 sm:max-h-72 space-y-2 overflow-y-auto pr-1">
                         <For each={props.recentWindows}>
                           {(window, index) => {
@@ -828,7 +1022,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                   </Show>
                 </div>
                 <section
-                  class="min-w-0 space-y-2 text-sm"
+                  class="min-w-0 space-y-2 text-sm sm:min-h-80"
                   aria-label="Current queue"
                 >
                   <output class="block font-medium">
@@ -841,7 +1035,11 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                       )}
                     </Show>
                   </output>
-                  <Show when={props.selectedWindow && props.preview}>
+                  <Show
+                    when={
+                      (props.selectedWindow || currentList()) && props.preview
+                    }
+                  >
                     {(preview) => <QueuePreview data={preview()} />}
                   </Show>
                 </section>
@@ -852,6 +1050,60 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                   {today().toLocaleDateString(undefined, { dateStyle: "full" })}{" "}
                   ({props.deviceZone}).
                 </p>
+                <Show when={(props.instruments?.length ?? 0) > 1}>
+                  <fieldset
+                    disabled={busy()}
+                    class="flex flex-wrap gap-x-3 text-sm"
+                  >
+                    <legend class="font-semibold">Repertoires for Today</legend>
+                    <For each={props.instruments}>
+                      {(item) => (
+                        <label class="flex min-h-11 items-center gap-2">
+                          <input
+                            type="checkbox"
+                            class="size-4"
+                            checked={picked().includes(item)}
+                            onChange={(e) => {
+                              const next = new Set(
+                                picked().map((i) => i.repertoireId)
+                              );
+                              if (e.currentTarget.checked)
+                                next.add(item.repertoireId);
+                              else next.delete(item.repertoireId);
+                              setChosen([...next]);
+                            }}
+                          />
+                          {item.label}
+                        </label>
+                      )}
+                    </For>
+                  </fieldset>
+                  <Show when={combined()}>
+                    <label class="flex items-center gap-3 text-sm font-medium">
+                      <span>Tunes to practice</span>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        inputmode="numeric"
+                        required
+                        class="h-11 w-24 rounded-md border border-input bg-background px-3"
+                        value={tuneCount()}
+                        disabled={busy()}
+                        aria-invalid={!validLimit()}
+                        onInput={(e) => setTuneCount(e.currentTarget.value)}
+                      />
+                    </label>
+                    <Show when={!validLimit()}>
+                      <p role="alert">
+                        Enter a positive whole number of tunes.
+                      </p>
+                    </Show>
+                  </Show>
+                  <Show when={!picked().length}>
+                    <p class="text-sm">Select at least one repertoire.</p>
+                  </Show>
+                </Show>
                 <Show
                   when={!todayOpen()}
                   fallback={
@@ -864,9 +1116,7 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                   }
                 >
                   <p class="text-sm text-muted-foreground">
-                    {props.todayWindow
-                      ? `Open the saved queue for ${describeQueue(props.todayWindow)} with its existing tunes.`
-                      : "A new queue selects tunes using their schedules and your practice goals."}
+                    {startDescription()}
                   </p>
                   <Button
                     variant="outline"
@@ -874,6 +1124,9 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                     data-testid="practice-start-queue"
                     disabled={
                       busy() ||
+                      ((props.instruments?.length ?? 0) > 1 &&
+                        !picked().length) ||
+                      (combined() && !validLimit()) ||
                       !props.prepareStart ||
                       !!props.startUnavailableReason
                     }

@@ -1,7 +1,7 @@
 /**
  * Practice Control Banner Component
  *
- * Complete toolbar for the Practice tab with all action buttons.
+ * Persistent toolbar and picker. Combined practice supplies the active list and actions while the single-repertoire controller stays mounted.
  * Layout: Submit | Display Submitted | Add Tunes | Queue | Flashcard Mode | Columns
  *
  * Features:
@@ -60,20 +60,38 @@ import {
   QueueDateSelector,
   type QueueDateSelectorProps,
 } from "./QueueDateSelector";
-import { queueLabel } from "./queue-label";
+import { practiceQueueLabel, queueLabel } from "./queue-label";
 
 const PracticeHelpDialog = lazy(() => import("./PracticeHelpDialog"));
+
+export interface CombinedPracticeControls {
+  date: string;
+  preview: NonNullable<QueueDateSelectorProps["preview"]>;
+  ratings: number;
+  unrated: number;
+  blocked: boolean;
+  navigationLocked: boolean;
+  retrySubmit: boolean;
+  submit: () => Promise<void>;
+  add: () => void;
+  refresh: () => Promise<void>;
+}
 
 export interface PracticeControlBannerProps
   extends Pick<
     QueueDateSelectorProps,
     | "getSaveRecovery"
+    | "instruments"
+    | "combinedHistory"
+    | "combinedLimit"
+    | "currentRepertoire"
     | "prepareStart"
     | "prepareDelete"
     | "preview"
     | "retryLoad"
     | "queuesLoading"
   > {
+  combined?: CombinedPracticeControls;
   /** Number of evaluations staged for submit */
   evaluationsCount?: number;
   /** True when evaluations are still staging */
@@ -157,11 +175,22 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
     });
   });
 
-  const submitBlocked = () => props.isStaging || props.queuesLoading;
+  const evaluationCount = () =>
+    props.combined?.ratings ?? props.evaluationsCount ?? 0;
+  const submitBlocked = () =>
+    props.combined
+      ? props.combined.blocked
+      : props.isStaging || props.queuesLoading;
+  const canSubmit = () =>
+    !isSubmitting() &&
+    !submitBlocked() &&
+    (evaluationCount() > 0 || !!props.combined?.retrySubmit);
+  const canAdd = () =>
+    props.combined ? !props.combined.blocked : !!props.destination;
   const submitTitle = () => {
     if (props.queuesLoading) return props.startUnavailableReason;
     if (props.isStaging) return "Staging evaluations...";
-    return `Submit ${props.evaluationsCount || 0} practice evaluations`;
+    return `Submit ${evaluationCount() || 0} practice evaluations`;
   };
   const handleSubmit = async () => {
     // Protect against rapid clicks by disabling immediately
@@ -169,7 +198,8 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
     setIsSubmitting(true);
 
     try {
-      if (props.onSubmitEvaluations) {
+      if (props.combined) await props.combined.submit();
+      else if (props.onSubmitEvaluations) {
         props.onSubmitEvaluations();
       } else {
         console.log("Submit practice evaluations");
@@ -188,6 +218,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
   };
 
   const handleAddTunes = () => {
+    if (props.combined) return props.combined.add();
     if (props.destination)
       setAddTarget({
         window: props.destination,
@@ -255,32 +286,21 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
             type="button"
             data-testid="submit-evaluations-button"
             onClick={handleSubmit}
-            disabled={
-              !props.evaluationsCount ||
-              props.evaluationsCount === 0 ||
-              isSubmitting() ||
-              submitBlocked()
-            }
+            disabled={!canSubmit()}
             title={submitTitle()}
             class="flex h-10 min-w-0 items-center gap-2 rounded-md border px-3 text-sm font-medium transition-colors"
             classList={{
               "border-blue-600 bg-blue-600 text-white hover:bg-blue-500":
-                !!props.evaluationsCount &&
-                props.evaluationsCount > 0 &&
-                !isSubmitting() &&
-                !submitBlocked(),
+                canSubmit(),
               "cursor-not-allowed border-gray-300 bg-gray-100 text-gray-400 dark:border-gray-700 dark:bg-gray-800/70 dark:text-gray-500":
-                !props.evaluationsCount ||
-                props.evaluationsCount === 0 ||
-                isSubmitting() ||
-                submitBlocked(),
+                !canSubmit(),
             }}
           >
             <Send size={15} />
             <span>Submit</span>
-            <Show when={props.evaluationsCount && props.evaluationsCount > 0}>
+            <Show when={evaluationCount() > 0}>
               <span class="rounded-full bg-white/20 px-1.5 py-0 text-[10px] font-semibold text-current">
-                {props.evaluationsCount}
+                {evaluationCount()}
               </span>
             </Show>
           </button>
@@ -306,7 +326,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
               <button
                 type="button"
                 class={mobileMenuItemClasses}
-                disabled={!props.destination}
+                disabled={!canAdd()}
                 onClick={() => {
                   setShowOverflowMenu(false);
                   handleAddTunes();
@@ -405,19 +425,22 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
   });
 
   const currentQueueLabel = () =>
-    queueLabel(props.selectedWindow, props.recentWindows ?? []);
+    props.combined
+      ? practiceQueueLabel(props.combined.date)
+      : queueLabel(props.selectedWindow, props.recentWindows ?? []);
   const queueButton = () => (
     <button
       type="button"
       data-testid="practice-queue-picker"
       title="Select practice queue date"
       aria-label={
-        props.selectedWindow
+        props.selectedWindow || props.combined
           ? `Select ${currentQueueLabel()}`
           : "Select Practice Queue"
       }
       aria-haspopup="dialog"
       aria-expanded={showQueueSelector()}
+      disabled={props.combined?.navigationLocked}
       onClick={() => setShowQueueSelector(true)}
       class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL} min-h-11 sm:pointer-fine:min-h-9 max-w-full`}
     >
@@ -440,33 +463,19 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
                 type="button"
                 data-testid="submit-evaluations-button"
                 onClick={handleSubmit}
-                disabled={
-                  !props.evaluationsCount ||
-                  props.evaluationsCount === 0 ||
-                  isSubmitting() ||
-                  submitBlocked()
-                }
+                disabled={!canSubmit()}
                 title={submitTitle()}
                 class={`${TOOLBAR_BUTTON_BASE}`}
                 classList={{
-                  [`${TOOLBAR_BUTTON_PRIMARY}`]:
-                    !!props.evaluationsCount &&
-                    props.evaluationsCount > 0 &&
-                    !isSubmitting() &&
-                    !submitBlocked(),
+                  [`${TOOLBAR_BUTTON_PRIMARY}`]: canSubmit(),
                   "text-gray-400 dark:text-gray-500 bg-gray-100 dark:bg-gray-800/70 border-gray-300/50 dark:border-gray-600/50 opacity-60 cursor-not-allowed":
-                    !props.evaluationsCount ||
-                    props.evaluationsCount === 0 ||
-                    isSubmitting() ||
-                    submitBlocked(),
+                    !canSubmit(),
                 }}
               >
                 <Send size={14} />
                 <span>Submit</span>
-                <Show
-                  when={props.evaluationsCount && props.evaluationsCount > 0}
-                >
-                  <span class={TOOLBAR_BADGE}>{props.evaluationsCount}</span>
+                <Show when={evaluationCount() > 0}>
+                  <span class={TOOLBAR_BADGE}>{evaluationCount()}</span>
                 </Show>
               </button>
 
@@ -492,7 +501,7 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
               {/* Add More button */}
               <button
                 type="button"
-                disabled={!props.destination}
+                disabled={!canAdd()}
                 onClick={handleAddTunes}
                 title="Add more tunes from repertoire to practice queue"
                 class={`${TOOLBAR_BUTTON_BASE} ${TOOLBAR_BUTTON_NEUTRAL}`}
@@ -626,8 +635,11 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
       <QueueDateSelector
         isOpen={showQueueSelector()}
         recentWindows={props.recentWindows ?? []}
-        selectedWindow={props.selectedWindow}
-        destination={props.destination}
+        selectedWindow={props.combined ? undefined : props.selectedWindow}
+        destination={props.combined ? undefined : props.destination}
+        onRefreshCombined={
+          props.combined?.blocked ? undefined : props.combined?.refresh
+        }
         deviceZone={props.deviceZone}
         today={props.today}
         captureQueueSelection={props.captureQueueSelection}
@@ -636,8 +648,21 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
         retryLoad={props.retryLoad}
         queuesLoading={props.queuesLoading}
         prepareDelete={props.prepareDelete}
-        preview={props.preview}
-        prepareStart={props.prepareStart}
+        preview={props.combined?.preview ?? props.preview}
+        instruments={props.instruments}
+        currentRepertoire={props.currentRepertoire}
+        combinedHistory={props.combinedHistory}
+        combinedLimit={props.combinedLimit}
+        prepareStart={
+          props.prepareStart &&
+          ((picked, limit) => {
+            const review = props.prepareStart!(picked, limit);
+            const active = props.combined;
+            return active
+              ? { ...review, ratings: active.ratings, unrated: active.unrated }
+              : review;
+          })
+        }
         startUnavailableReason={props.startUnavailableReason}
         hasMoreRecentQueues={props.hasMoreRecentQueues ?? false}
         onSelectDate={(date, exact) => props.onQueueDateChange?.(date, exact)}
@@ -657,12 +682,14 @@ export const PracticeControlBanner: Component<PracticeControlBannerProps> = (
         />
       </Show>
 
-      <TuneSetFilterDialog
-        isOpen={showTuneSetFilterDialog()}
-        selectedTuneSetId={props.selectedTuneSetId ?? null}
-        onSelect={(tuneSetId) => props.onSelectedTuneSetChange?.(tuneSetId)}
-        onClose={() => setShowTuneSetFilterDialog(false)}
-      />
+      <Show when={showTuneSetFilterDialog()}>
+        <TuneSetFilterDialog
+          isOpen={showTuneSetFilterDialog()}
+          selectedTuneSetId={props.selectedTuneSetId ?? null}
+          onSelect={(tuneSetId) => props.onSelectedTuneSetChange?.(tuneSetId)}
+          onClose={() => setShowTuneSetFilterDialog(false)}
+        />
+      </Show>
     </>
   );
 };
