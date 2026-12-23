@@ -788,12 +788,41 @@ Do not treat generated files as the place where business logic lives. In TuneTre
 
 ## CI Secret Loading
 
-`scripts/bootstrap-ci-env.mjs` is the only CI secret-loading boundary. Each local
-E2E job reads the shared test password once and exports both password aliases;
-Supabase startup supplies the local database credentials. Unit tests require no
-1Password access. Each deployment job resolves its environment template once.
-Resolved values live in the job environment, with secret values registered for
-GitHub log masking; they are not cached or uploaded as artifacts.
+`scripts/bootstrap-ci-env.mjs` loads test and deployment settings. Browser
+jobs use `.env.ci.template`. Main and owner-triggered, owner-authored PRs in
+this repository read the local Worker URL and test password from the CI vault.
+Other PRs use a disposable password with the same local Worker. Both paths
+export both password aliases and mark the local stack ready for npm scripts
+without resolving the laptop template. Supabase startup supplies the local API
+keys. Unit tests require no 1Password access. Each deployment job resolves its
+environment template once. The separate staging verification job installs
+Chromium first, then resolves only the six settings in the staging smoke
+scope. It skips database connections and deployment credentials. The bootstrap
+registers secret values for GitHub log masking before exporting them to the
+job environment. Jobs keep these values out of caches and artifacts.
+Browser jobs publish only an allowlisted summary by default. Manual
+[diagnostics](docs/development/ci-diagnostics.md) use disposable logins,
+skip deployment, and encrypt each shard before upload for one day.
+
+Before staging deployment, CI on main runs the same read-only script as
+the manual **Validate staging refresh** workflow. It reads seven fields from the refresh vault, verifies
+both TLS connections, checks reader privileges and matches invitations
+against active production profiles. A manual run ends after validation.
+Both the validation and restore jobs use the main-only `staging-refresh`
+environment. The restore uses `op run` directly for a
+single command. Neither the restricted production database login nor the
+invitation list is written to the job environment. For both projects the
+refresh passes the bundled public Supabase CA and `verify-full` directly
+to each PostgreSQL client so it checks the server certificate and hostname.
+The refresh exports
+application data only. It reconstructs staging users from profile and rhythm
+pattern owner UUIDs, cleans up profile data, synthesizes email identities and
+validates the result in the restore transaction. A separate staging job must
+pass smoke tests for the same revision and run attempt as deployment and
+refresh before it can issue promotion proof. Main rejects remote-only
+migration versions before migration and checks again before restoring data.
+The staging Worker requires live Supabase sessions for sync, Google token
+exchange and media, so a rebuilt user ID cannot revive an earlier login.
 
 Npm commands use `scripts/run-with-env.mjs`. It reuses an inherited environment
 identified by the absolute template path, including nested commands in `worker/`.
@@ -804,15 +833,29 @@ bootstrap also puts a failing `op` stub on PATH for subsequent steps. The
 service account token is available only during bootstrap, not during tests,
 server recovery, builds, or deployment commands.
 
+Scoped commands re-enter the dispatcher after template loading. The dispatcher
+selects environment variables for each tool from `scripts/lib/tool-env.mjs`.
+The bootstrap job and unscoped orchestrators still have broader access. Nested
+database and deployment clients get a separate environment for each operation.
+Staging codegen receives `OOSYNC_DATABASE_URL`. Migration preflight reads history
+using the same in-process client that applies migrations. Worker development
+declares supplied bindings by name and deployment sends secret values to
+Wrangler on stdin. The launcher filters raw output before it reaches CI logs.
+
 ## Deployment Dependency Parity
 
 Both staging deployment workflows and production install root and Worker
 packages with `npm ci --ignore-scripts` from the checked-out TuneTrees commit.
 They use the lockfile-pinned Rhizome and oosync packages without checking out or
-overlaying shared-repo branches. Shared-repo overlays in local integration-test
-jobs are not the dependency graph certified by staging deployment smoke tests.
+overlaying shared-repo branches.
 Deploy jobs log the locked shared dependency references and use the installed
 Playwright CLI for their browser setup.
+
+Browser CI needs full sibling checkouts for the Supabase configuration and
+scripts. The quality job selects both commits once for all shards and the offline
+PWA job. Pushes, manual runs and fork PRs use the root lockfile commits. Only
+same-repository PRs can test matching branches, as described in the
+[oosync workflow](docs/development/oosync-workflow.md#ci-behavior).
 
 To promote a shared-library change, publish/push it upstream, update TuneTrees'
 lockfile, and deploy that TuneTrees SHA to staging before promoting the same SHA

@@ -217,9 +217,7 @@ async function listObjects(context, bucket, prefix = "") {
     });
     const body = await responseText(response);
     if (!response.ok) {
-      throw new Error(
-        `ListObjectsV2 failed for ${bucket}: ${response.status} ${response.statusText}\n${body}`
-      );
+      throw new Error(`ListObjectsV2 failed for ${bucket}: ${response.status}`);
     }
     for (const match of body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
       const content = match[1];
@@ -250,7 +248,7 @@ async function headObject(context, bucket, key) {
   if (response.status === 404) return null;
   if (!response.ok) {
     throw new Error(
-      `HeadObject failed for ${bucket}/${key}: ${response.status} ${response.statusText}`
+      `HeadObject failed for ${bucket}/${key}: ${response.status}`
     );
   }
   return {
@@ -272,10 +270,11 @@ async function copyObject(context, sourceBucket, targetBucket, key) {
       "x-amz-metadata-directive": "COPY",
     },
   });
+  // A copy can still fail after HTTP 200. Require the complete success response.
   const body = await responseText(response);
-  if (!response.ok) {
+  if (!response.ok || !body.trimEnd().endsWith("</CopyObjectResult>")) {
     throw new Error(
-      `CopyObject failed for ${sourceBucket}/${key} -> ${targetBucket}/${key}: ${response.status} ${response.statusText}\n${body}`
+      `CopyObject failed for ${sourceBucket}/${key} -> ${targetBucket}/${key}: ${response.status}`
     );
   }
 }

@@ -171,10 +171,10 @@ delete from public.practice_record where id = '...';
 commit;
 ```
 
-Shell example via `psql`:
+For a database selected by an injected `DATABASE_URL`, the wrapper forwards SQL on stdin and reports only the client exit status. Verify the target first.
 
 ```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+node scripts/lib/postgres-tools.mjs remote <<'SQL'
 begin;
 set local app.allow_practice_record_delete = 'on';
 delete from public.practice_record where id = '...';

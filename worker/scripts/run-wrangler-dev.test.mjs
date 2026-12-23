@@ -1,3 +1,4 @@
+/** Exercise launcher restart and shutdown behavior with an isolated npx fixture. */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -17,6 +18,7 @@ async function launchFixture(
   { failures = 0, ci = "true", local = true, hold = false } = {}
 ) {
   const directory = await mkdtemp(join(tmpdir(), "worker-launcher-"));
+  await writeFile(join(directory, "wrangler.toml"), 'name = "fixture"');
   const counter = join(directory, "attempts");
   await writeFile(counter, "0");
   // Use real subprocesses to exercise exit codes and signal forwarding without
@@ -25,14 +27,14 @@ async function launchFixture(
     join(directory, "npx"),
     `#!/usr/bin/env node
 const fs = require('node:fs');
-const count = Number(fs.readFileSync(process.env.LAUNCHER_TEST_COUNTER, 'utf8')) + 1;
-fs.writeFileSync(process.env.LAUNCHER_TEST_COUNTER, String(count));
-if (process.env.LAUNCHER_TEST_HOLD === 'true') {
+const count = Number(fs.readFileSync(${JSON.stringify(counter)}, 'utf8')) + 1;
+fs.writeFileSync(${JSON.stringify(counter)}, String(count));
+if (${hold}) {
   process.on('SIGTERM', () => process.exit(0));
-  console.log('fixture-ready');
+  console.log('listening on fixture');
   setInterval(() => {}, 1000);
 } else {
-  process.exit(count <= Number(process.env.LAUNCHER_TEST_FAILURES) ? 1 : 0);
+  process.exit(count <= Number(${failures}) ? 1 : 0);
 }
 `,
     { mode: 0o755 }
@@ -41,17 +43,14 @@ if (process.env.LAUNCHER_TEST_HOLD === 'true') {
     process.execPath,
     [launcher, ...(local ? ["--local"] : [])],
     {
+      cwd: directory,
       env: {
-        ...process.env,
         PATH: `${directory}:${process.env.PATH}`,
         CI: ci,
         SUPABASE_URL: "http://127.0.0.1:54321",
         SUPABASE_JWT_SECRET: "",
         SUPABASE_SERVICE_ROLE_KEY: "",
         OOSYNC_CURSOR_SECRET: "",
-        LAUNCHER_TEST_COUNTER: counter,
-        LAUNCHER_TEST_FAILURES: String(failures),
-        LAUNCHER_TEST_HOLD: String(hold),
       },
       stdio: ["ignore", "pipe", "pipe"],
     }

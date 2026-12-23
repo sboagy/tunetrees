@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/** Check the staging Worker session policy, database and bucket bindings before deployment. */
 import { access, readFile } from "node:fs/promises";
 import process from "node:process";
 
@@ -30,7 +31,7 @@ function section(content, startPattern) {
     return content.slice(start);
   }
 
-  const next = content.slice(afterHeader + 1).search(/^\[/m);
+  const next = content.slice(afterHeader + 1).search(/^[ \t]*\[/m);
   return next < 0
     ? content.slice(start)
     : content.slice(start, afterHeader + 1 + next);
@@ -57,29 +58,11 @@ function findAllSections(content, startPattern) {
   return blocks;
 }
 
-async function main() {
-  const stagingSupabaseUrl = requireEnv("SUPABASE_URL");
-  if (stagingSupabaseUrl === PRODUCTION_SUPABASE_URL) {
-    throw new Error("Staging SUPABASE_URL resolves to the production project.");
-  }
-
-  const configPath = await access(ROOT_CONFIG_PATH)
-    .then(() => ROOT_CONFIG_PATH)
-    .catch(() => WORKER_CONFIG_PATH);
-  const content = await readFile(configPath, "utf8");
-  const stagingSection = section(content, /^\[env\.staging\]/m);
+function verifyStagingBuckets(content) {
   const stagingR2Blocks = findAllSections(
     content,
     /^\[\[env\.staging\.r2_buckets\]\]/m
   );
-  const stagingHyperdrive = section(
-    content,
-    /^\[\[env\.staging\.hyperdrive\]\]/m
-  );
-
-  if (!stagingSection) {
-    throw new Error("worker/wrangler.toml is missing [env.staging].");
-  }
   if (stagingR2Blocks.length === 0) {
     throw new Error(
       "worker/wrangler.toml is missing [[env.staging.r2_buckets]]."
@@ -119,6 +102,35 @@ async function main() {
       );
     }
   }
+}
+
+async function main() {
+  const stagingSupabaseUrl = requireEnv("SUPABASE_URL");
+  if (stagingSupabaseUrl === PRODUCTION_SUPABASE_URL) {
+    throw new Error("Staging SUPABASE_URL resolves to the production project.");
+  }
+
+  const configPath = await access(ROOT_CONFIG_PATH)
+    .then(() => ROOT_CONFIG_PATH)
+    .catch(() => WORKER_CONFIG_PATH);
+  const content = await readFile(configPath, "utf8");
+  const stagingSection = section(content, /^\[env\.staging\]/m);
+  const stagingHyperdrive = section(
+    content,
+    /^\[\[env\.staging\.hyperdrive\]\]/m
+  );
+
+  if (!stagingSection) {
+    throw new Error("worker/wrangler.toml is missing [env.staging].");
+  }
+  const vars = section(content, /^[ \t]*\[env\.staging\.vars\]/m);
+  // Wrangler expects the string "true", not a TOML boolean.
+  const liveSession =
+    /^[ \t]*REQUIRE_LIVE_SESSION[ \t]*=[ \t]*(?:"true"|'true')[ \t]*(?:#.*)?$/m;
+  if (!liveSession.test(vars)) {
+    throw new Error("Staging must check live Supabase sessions.");
+  }
+  verifyStagingBuckets(content);
   if (!/id = "[^"]+"/.test(stagingHyperdrive)) {
     throw new Error("env.staging Hyperdrive binding is missing an ID.");
   }

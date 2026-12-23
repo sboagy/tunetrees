@@ -7,6 +7,7 @@ Get TuneTrees running locally for development.
 - **Node.js 26** (LTS)
 - **npm** or **pnpm**
 - **Git**
+- **1Password CLI** with access to the appropriate development vault
 
 ## Quick Start
 
@@ -18,9 +19,10 @@ cd tunetrees
 # Install dependencies
 npm install
 
-# Set up environment variables
-cp .env.example .env.local
-# Edit .env.local with your Supabase credentials (see below)
+# Install the Worker dependencies for local sync and credential tests
+npm ci --prefix worker --ignore-scripts
+
+# Configure 1Password access to the references in .env.local.template
 
 # Start development server
 npm run dev
@@ -30,15 +32,27 @@ Open http://localhost:5173 in your browser.
 
 ## Environment Variables
 
-Create `.env.local` with:
+### Handling credentials
+
+Run the npm commands from the repository root. They select the local, staging or production 1Password template. Keep secret values in the vault. Avoid shell tracing, command-line passwords, expanded connection strings and copied CLI errors. A command can reveal a password even when the vault delivered it safely.
+
+- Use `scripts/run-with-env.mjs` with a named `--scope` when adding a credentialed command. Define the minimum keys in `scripts/lib/tool-env.mjs`. The unscoped form retains the parent environment for orchestration.
+- Worker development accepts `--local` and uses the configured Supabase origin. Optional secrets are bound by name when present. Existing `worker/.dev.vars` can supply missing supported values. The launcher writes a temporary configuration with binding names and removes it on exit. It filters Wrangler output to readiness, process and exit information. Deployments send one secret at a time over standard input.
+- Database clients receive only their selected connection. Include required TLS settings such as `sslmode=verify-full` and `sslrootcert` in the URI. The wrappers ignore shell `PG*` settings and supply native settings including `PGPASSWORD` to the individual client. A user with access to that process environment may still see it. Never export it globally. For schema checks supply `OOSYNC_DATABASE_URL` through the environment. See [schema promotion](schema-promotion.md#required-commands).
+- Shared auth resets and backups require updated Rhizome scripts. Set `RHIZOME_REPO_PATH` to the trusted checkout when using multiple worktrees. Auth resets otherwise use the installed package. Use psql 15 or later for auth seeding. Staging refresh deletes its temporary dumps on completion or failure. Keep intentional backups private.
+- Run `npm run test:credentials` for isolated checks using synthetic credentials and substitute commands. These tests need no vault, database, running Worker or deployment.
+
+### Browser settings
+
+Treat every `VITE_` value as public. Keep service role keys, database URLs and OAuth client secrets out of these settings. Example public settings for local development are shown below.
 
 ```env
 # Supabase Configuration (required)
-VITE_SUPABASE_URL=https://your-project.supabase.co
+VITE_SUPABASE_URL=http://127.0.0.1:54321
 VITE_SUPABASE_ANON_KEY=your-anon-key
 
-# Optional: Worker URL for sync (production only)
-VITE_WORKER_URL=https://tunetrees-sync-worker.workers.dev
+# Local Worker for sync
+VITE_WORKER_URL=http://localhost:8787
 
 # Optional: Sync debugging / diagnostics
 # VITE_SYNC_DEBUG=true
@@ -85,7 +99,11 @@ Run `npm run sonar:scan` for the current branch or `npm run sonar:scan:pr` for i
 open pull request. These commands still load `SONAR_TOKEN` through
 `.env.sonar.template` and use `sonar-project.properties` for the project and Cloud
 endpoint. The existing `sonar:scan-and-fetch` commands also work with the CLI.
-CI uses the SonarSource scan action and does not require a local CLI installation.
+Both local variables, `SONAR_TOKEN` and `SONARQUBE_TOKEN`, reference
+`op://TuneTrees-Dev/sonar/terminal-cli`. CI uses the SonarSource scan action
+and reads the GitHub Actions secret `SONAR_TOKEN`. Its designated 1Password
+source is `op://TuneTrees-Dev/sonar/github_actions_token`. Keep that reference
+out of the local template.
 
 The npm `@sonar/scan` wrapper was removed to eliminate its vulnerable `node-forge`
 dependency. Use the standalone CLI rather than reinstalling the npm wrapper.

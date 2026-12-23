@@ -1,5 +1,9 @@
+/** Apply or preview genre and rhythm seed SQL without exposing the database URL. */
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { databaseEnv } from "./lib/postgres-tools.mjs";
+import { seedSummary } from "./lib/safe-diagnostics.mjs";
+import { resolveExecutable } from "./resolve-executable.mjs";
 
 const DEFAULT_LOCAL_DB_URL =
   "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
@@ -17,33 +21,40 @@ function main(): void {
   const txEnd = shouldRollback ? "ROLLBACK;" : "COMMIT;";
 
   const sql = [
-    "\\set ON_ERROR_STOP on",
+    String.raw`\set ON_ERROR_STOP on`,
     "BEGIN;",
     "",
-    `\\i '${UPDATE_PATH.replaceAll("'", "''")}'`,
+    String.raw`\i '${UPDATE_PATH.replaceAll("'", "''")}'`,
     "",
     txEnd,
     "",
   ].join("\n");
 
   console.log(
-    `[seed] ${shouldRollback ? "Previewing" : "Applying"} genre/rhythm updates to local Supabase using ${databaseUrl}`
+    `[seed] ${shouldRollback ? "Previewing" : "Applying"} genre/rhythm updates to Supabase`
   );
   console.log(
     `[seed] ${shouldRollback ? "Transaction will be rolled back after execution." : "Updates will be committed."}`
   );
 
-  const result = spawnSync("psql", [databaseUrl], {
-    stdio: ["pipe", "inherit", "inherit"],
+  const psql = resolveExecutable("psql", process.env.PSQL_EXECUTABLE);
+  const result = spawnSync(psql, ["--no-password", "--no-psqlrc"], {
+    env: databaseEnv(databaseUrl),
+    stdio: ["pipe", "pipe", "ignore"],
+    encoding: "utf8",
     input: sql,
   });
 
   if (result.error) {
-    throw result.error;
+    throw new Error("Could not start psql");
   }
 
   if (result.status !== 0) {
     throw new Error(`psql exited with code ${result.status}`);
+  }
+  for (const line of result.stdout.split(/\r?\n/)) {
+    const message = seedSummary(line);
+    if (message) console.log(message);
   }
 
   console.log(

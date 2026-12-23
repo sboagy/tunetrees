@@ -8,6 +8,10 @@ Global execution guardrails (loop prevention, patch hygiene, type-safety default
 
 `ARCHITECTURE.md` is the top-level cross-cutting architecture guide for agents. Read it before making changes that affect sync/codegen boundaries, runtime data flow, generated artifacts, or repository responsibilities. If those areas change, update `ARCHITECTURE.md` in the same change unless it remains accurate as written.
 
+## Developer credentials
+
+Keep resolved secrets out of arguments, shell expansions, logs, error payloads, reports and generated configuration. This includes database URLs and test passwords. Never print entire environments or raw CLI output from a command handling credentials. Use the existing 1Password templates, scoped commands in `scripts/run-with-env.mjs`, named bindings, stdin or an in-process client. Allowlist each child environment, including nested tools. Keep local, staging and production access separate. Use synthetic values for success and failure tests and run `npm run test:credentials`. See [developer setup](docs/development/setup.md#handling-credentials).
+
 ## File descriptions across the Rhizome ecosystem
 
 When creating or changing a file, check that a reviewer can tell its purpose from the top. Add a concise description if missing and correct stale descriptions. For larger files, name the main parts and explain how they work together. Include tests, scripts and generated code.

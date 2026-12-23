@@ -1,13 +1,14 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # yamllint disable rule:line-length
 #
-# Manually deploy an arbitrary TuneTrees ref to the shared staging environment.
+# Manually deploy one reviewed TuneTrees commit to the shared staging environment.
 #
 # This workflow intentionally does NOT create a GitHub Deployment record for the
 # `staging` environment. Production promotion proof remains reserved for the
 # normal main-branch staging deploy in ci.yml.
 #
-# Secrets required in the `tunetrees_ci_env` environment:
+# Use existing staging data. This workflow must never have production database access.
+# Secrets required in the `staging` environment:
 #   OP_SERVICE_ACCOUNT_TOKEN  — 1Password Service Account token (for op run)
 
 name: Deploy Branch to Staging
@@ -16,14 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       deploy_ref:
-        description: "TuneTrees branch, tag, or SHA to deploy to shared staging"
+        description: "Reviewed TuneTrees commit (full 40-character SHA from any branch)"
         required: true
         type: string
-      skip_staging_data_refresh:
-        description: "Skip production-to-staging database refresh before staging smoke tests"
-        required: true
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -32,10 +28,40 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  verify-ref:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_REF: ${{ inputs.deploy_ref }}
+    steps:
+      - name: Require a full commit SHA
+        run: |
+          if [[ ! "$DEPLOY_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "::error::Enter a reviewed 40-character commit SHA."
+            exit 1
+          fi
+      - &checkout-candidate
+        name: Checkout reviewed commit
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          ref: ${{ inputs.deploy_ref }}
+          persist-credentials: false
+      - &verify-candidate
+        name: Verify exact checked out commit
+        id: tunetrees_ref
+        run: |
+          sha=$(git rev-parse HEAD)
+          [[ "$sha" == "${DEPLOY_REF,,}" ]] || exit 1
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
   deploy-branch-staging:
     name: Deploy branch to staging
+    needs: verify-ref
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: tunetrees_ci_env
+    environment:
+      name: staging
+      deployment: false
     concurrency:
       group: staging-deploy
       cancel-in-progress: false
@@ -45,15 +71,33 @@ jobs:
       DEPLOY_REF: ${{ inputs.deploy_ref }}
 
     steps:
-      - name: Checkout TuneTrees
+      # Never give the selected revision the vault token or let it choose
+      # secret references. Only reviewed revisions may handle staging values.
+      - name: Checkout trusted main for staging bootstrap
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
-          ref: ${{ inputs.deploy_ref }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Record checked out TuneTrees SHA
-        id: tunetrees_ref
-        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Setup bootstrap Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install bootstrap dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install 1Password CLI
+        uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
+
+      - name: Resolve staging secrets using main
+        run: node scripts/bootstrap-ci-env.mjs .env.staging.template
+        env:
+          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+
+      - *checkout-candidate
+      - *verify-candidate
 
       - name: Setup Node.js
         uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
@@ -75,6 +119,9 @@ jobs:
             exit 1
           fi
 
+      - name: Require scoped deployment support in the selected ref
+        run: node scripts/run-with-env.mjs --check-scopes stagingCodegen pages
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
@@ -85,7 +132,7 @@ jobs:
       # Shared-repo branch overlays belong only in integration-test jobs.
       - name: Log pinned shared dependencies
         run: |
-          node -e '
+          node <<'NODE'
             const fs = require("node:fs");
             const lock = JSON.parse(fs.readFileSync("package-lock.json", "utf8"));
             for (const name of ["@rhizome/core", "oosync"]) {
@@ -93,15 +140,7 @@ jobs:
               const manifest = JSON.parse(fs.readFileSync(`node_modules/${name}/package.json`, "utf8"));
               console.log(`${name}: version=${manifest.version} resolved=${entry.resolved}`);
             }
-          '
-
-      - name: Install 1Password CLI
-        uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71
-
-      - name: Resolve staging secrets once
-        run: node scripts/bootstrap-ci-env.mjs .env.staging.template
-        env:
-          OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+          NODE
 
       - name: Apply staging Supabase migrations
         run: npm run db:staging:schema:push
@@ -112,11 +151,8 @@ jobs:
         env:
           PGMAX_PIPELINE: "1"
         run: |
-          node scripts/run-with-env.mjs ".env.staging.template" -- sh -c '
-            npx tsx node_modules/oosync/src/codegen-schema.ts \
-              --check \
-              --databaseUrl="$DATABASE_URL"
-          '
+          node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
+            node_modules/.bin/tsx node_modules/oosync/src/codegen-schema.ts --check
           npm run typecheck
 
       - name: Verify staging Worker dry run
@@ -136,33 +172,23 @@ jobs:
 
       - name: Deploy staging Pages
         run: |
-          node scripts/run-with-env.mjs ".env.staging.template" -- \
+          node scripts/run-with-env.mjs ".env.staging.template" --scope=pages -- \
             npx wrangler pages deploy dist \
               --project-name=tunetrees-pwa \
               --branch=staging
-
-      - name: Install PostgreSQL 17 client
-        if: ${{ !inputs.skip_staging_data_refresh }}
-        run: |
-          sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-            https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
-            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends postgresql-client-17
-          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
-
-      - name: Refresh staging data from production
-        if: ${{ !inputs.skip_staging_data_refresh }}
-        run: npm run db:staging:refresh
 
       - name: Install Playwright browser for staging smoke
         run: node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run staging smoke tests
-        run: npm run test:e2e:staging
+        run: |
+          npm run test:e2e:staging >/dev/null 2>&1 || {
+            status=$?
+            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+              echo "### Staging smoke check failed before a Playwright summary was available (exit $status)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$status"
+          }
 
       - name: Summarize branch staging deployment
         run: |
@@ -172,6 +198,7 @@ jobs:
             echo "- Requested ref: \`${DEPLOY_REF}\`"
             echo "- Checked out SHA: \`${{ steps.tunetrees_ref.outputs.sha }}\`"
             echo "- Production promotion proof: not created"
+            echo "- Staging data: existing data, no production refresh"
             echo
             echo "After branch testing, run the normal main staging deploy before production promotion."
           } >> "$GITHUB_STEP_SUMMARY"

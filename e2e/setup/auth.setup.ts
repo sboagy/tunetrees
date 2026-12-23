@@ -137,8 +137,14 @@ function getLocalSupabaseServiceRoleKey(): string {
       {
         cwd: REPO_ROOT,
         encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        env: process.env,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          DOCKER_HOST: process.env.DOCKER_HOST,
+          DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
+          DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+        },
       }
     );
     const status = JSON.parse(statusJson) as { SERVICE_ROLE_KEY?: string };
@@ -151,10 +157,10 @@ function getLocalSupabaseServiceRoleKey(): string {
     }
 
     return serviceRoleKey;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+  } catch {
+    // Both CLI failures and JSON parse errors can include credential values.
     throw new Error(
-      `[auth.setup] Failed to get local Supabase service role key from \`supabase status\`: ${message}`
+      "[auth.setup] Could not read the local service role key from supabase status."
     );
   }
 }
@@ -232,26 +238,38 @@ function resolveTemplateEnv(
     })
     .join("\n");
 
-  let injectedEnvFile: string;
   try {
-    injectedEnvFile = execFileSync(
+    const injectedEnvFile = execFileSync(
       resolveExecutable("op", process.env.OP_EXECUTABLE),
       ["inject"],
       {
         cwd: REPO_ROOT,
         encoding: "utf8",
         input: injectTemplate,
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "ignore"],
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          OP_ACCOUNT: process.env.OP_ACCOUNT,
+          OP_CONFIG_DIR: process.env.OP_CONFIG_DIR,
+          OP_SERVICE_ACCOUNT_TOKEN: process.env.OP_SERVICE_ACCOUNT_TOKEN,
+          OP_CONNECT_HOST: process.env.OP_CONNECT_HOST,
+          OP_CONNECT_TOKEN: process.env.OP_CONNECT_TOKEN,
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) =>
+              key.startsWith("OP_SESSION_")
+            )
+          ),
+        },
       }
     );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    return parse(injectedEnvFile);
+  } catch {
     throw new Error(
-      `[auth.setup] Failed to resolve env template via 1Password CLI: ${message}`
+      "[auth.setup] Could not resolve the environment template with 1Password."
     );
   }
-
-  return parse(injectedEnvFile);
 }
 
 /**

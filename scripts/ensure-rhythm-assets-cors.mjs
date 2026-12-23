@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+/** Apply R2 CORS rules with scoped Cloudflare credentials and verify public responses. */
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
+import { cloudflare, toolEnv } from "./lib/tool-env.mjs";
 
 const DEFAULT_BUCKET = "tunetrees-rhythm-assets";
 const DEFAULT_SAMPLE_PATH =
@@ -73,8 +75,8 @@ function buildCorsConfig(origins) {
 async function run(command, args) {
   await new Promise((resolve, reject) => {
     const child = spawn(command, args, {
-      stdio: "inherit",
-      env: process.env,
+      stdio: "ignore",
+      env: toolEnv(cloudflare),
     });
     child.on("error", reject);
     child.on("exit", (code) => {
@@ -82,9 +84,7 @@ async function run(command, args) {
         resolve();
         return;
       }
-      reject(
-        new Error(`${command} ${args.join(" ")} failed with exit code ${code}`)
-      );
+      reject(new Error(`Wrangler CORS update failed with exit code ${code}`));
     });
   });
 }

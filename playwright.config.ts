@@ -1,3 +1,6 @@
+// Local and CI Playwright projects, including sandboxed runs against existing servers.
+
+import { setGlobalProxyFromEnv } from "node:http";
 import path, { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
@@ -6,20 +9,26 @@ import { defineConfig, devices } from "@playwright/test";
  * https://github.com/motdotla/dotenv
  */
 import dotenv from "dotenv";
+import { playwrightOutput } from "./scripts/playwright-output";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-dotenv.config({ path: resolve(__dirname, ".env.local"), quiet: true });
+const sandboxRun = Boolean(process.env.CODEX_SANDBOX && !process.env.CI);
+// The sandboxed wrapper loads the development template through 1Password.
+if (!sandboxRun) {
+  dotenv.config({ path: resolve(__dirname, ".env.local"), quiet: true });
+}
 
 const DEV_PORT = 5173; // Your standard development port
 const PREVIEW_PORT = 4173; // The port for the production build
 const WORKER_PORT = 8787;
+const output = playwrightOutput(process.env.TT_CI_DIAGNOSTICS === "true");
 
 /**
  * See https://playwright.dev/docs/test-configuration.
  */
-export default defineConfig({
+const config = defineConfig({
   testDir: "./e2e", // More specific path
   testMatch: /.*\.spec\.ts/,
 
@@ -38,9 +47,7 @@ export default defineConfig({
   // flaky under parallel workers even with isolated users. Run that suite on a
   // single worker when invoked directly; keep broader suites parallel.
   workers: process.env.CI ? 2 : 8,
-  /* Reporter to use. See https://playwright.dev/docs/test-reporters */
-  // reporter: process.env.CI ? [["blob"], ["list"]] : [["html"], ["list"]],
-  reporter: process.env.CI ? [["blob"], ["list"]] : [["list"]],
+  reporter: output.reporter,
   // Global expect configuration (assertion polling timeout). Adjust as needed.
   // Increasing for debug sessions helps when stepping through code.
   expect: {
@@ -51,15 +58,7 @@ export default defineConfig({
     /* Base URL to use in actions like `await page.goto('')`. */
     baseURL: `http://localhost:${DEV_PORT}/`,
 
-    /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
-    // trace: "on-first-retry",
-    trace: "retain-on-failure",
-
-    /* Record video only on failure to save disk space in CI */
-    video: "retain-on-failure",
-
-    /* Take screenshots only on failure */
-    screenshot: "only-on-failure",
+    ...output.capture,
 
     // headless: true,
   },
@@ -286,3 +285,62 @@ export default defineConfig({
     // },
   ],
 });
+
+if (sandboxRun) {
+  // The developer owns the running services. Never launch replacements.
+  config.webServer = undefined;
+
+  // The runner already proxies its HTTP requests. Only the worker processes
+  // need Node's fetch dispatcher to use the proxy for local Supabase.
+  if (process.env.TEST_WORKER_INDEX !== undefined) {
+    setGlobalProxyFromEnv();
+  }
+
+  // macOS blocks Chromium's multiprocess startup under Seatbelt. Keep reduced
+  // browser isolation opt-in and keep the service token out of the browser.
+  if (
+    process.env.TT_E2E_SINGLE_PROCESS === "1" &&
+    process.platform === "darwin"
+  ) {
+    const { HTTP_PROXY, TMPDIR } = process.env;
+    if (
+      !TMPDIR ||
+      !HTTP_PROXY ||
+      !/^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+\/?$/.test(HTTP_PROXY)
+    ) {
+      throw new Error(
+        "Single-process Chromium requires the local sandbox proxy and TMPDIR."
+      );
+    }
+    const chromiumProjects = new Set([
+      "setup",
+      "chromium",
+      "chromium-auth",
+      "Mobile Chrome",
+      "chromium-pwa-offline",
+    ]);
+    for (const project of config.projects ?? []) {
+      if (!chromiumProjects.has(project.name ?? "")) continue;
+      project.use = {
+        ...project.use,
+        launchOptions: {
+          chromiumSandbox: true,
+          proxy: { server: HTTP_PROXY },
+          args: [
+            "--single-process",
+            "--proxy-bypass-list=<-loopback>",
+            "--disable-background-networking",
+          ],
+          env: {
+            HOME: TMPDIR,
+            TMPDIR,
+            PATH: "/usr/bin:/bin",
+            LANG: "en_US.UTF-8",
+          },
+        },
+      };
+    }
+  }
+}
+
+export default config;

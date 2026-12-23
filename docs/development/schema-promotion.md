@@ -59,30 +59,39 @@ Shared-branch integration tests do not replace this pinned staging validation.
 Staging proofs made before deployment dependency parity was enforced should be
 regenerated with the corrected workflow before promotion.
 
-Existing staging proofs created before the staging migration gate was added are valid only for app-only releases with no Supabase migrations.
+All releases require the `verify-staging-refresh` deployment task linked to a
+successful main CI run for the same SHA. Manual pre-merge deployments reuse
+existing staging data and cannot create this proof.
 
 ## Required Commands
 
 TuneTrees owns the app-level commands.
 
-Production schema push:
+For a read-only check, use the command for the selected environment.
 
-```json
-"db:production:schema:push": "FORCE_COLOR=1 op run --env-file=\".env.prod.template\" -- node scripts/run-supabase-schema-push.mjs --env production"
+```sh
+npm run db:staging:schema:preflight
+npm run db:production:schema:preflight
 ```
 
-Staging schema push:
+For manual staging, trusted main resolves the staging template before checking
+out the requested revision. The selected revision receives staging settings
+and must support scoped deployment commands before migrations run. Production
+checks the selected main revision's dispatcher before loading deployment secrets.
 
-```json
-"db:staging:schema:push": "FORCE_COLOR=1 op run --env-file=\".env.staging.template\" -- node scripts/run-supabase-schema-push.mjs --env staging"
-```
+The deploy jobs apply migrations with `npm run db:staging:schema:push` or `npm run db:production:schema:push`. Use the separate `:preflight` commands above when inspecting the database.
 
 `DATABASE_URL` must come from:
 
-- production: `op://rhizome/shared-production/Supabase/DATABASE_URL`
-- staging: `op://rhizome/shared-staging/Supabase/DATABASE_URL`
+- production: `op://TuneTrees-Production/shared-production/Supabase/DATABASE_URL`
+- staging: `op://TuneTrees-Staging/shared-staging/Supabase/DATABASE_URL`
 
-Remote schema pushes must use `scripts/run-supabase-schema-push.mjs`, which masks `DATABASE_URL`, checks the target environment, runs Supabase CLI migration-list preflight, applies pending migrations with `postgres` using prepared statements disabled for Supabase pooler URLs, and records migration status in the GitHub job summary. The wrapper intentionally does not use `supabase db push` for remote apply because Supabase CLI can fail through the pooler with `prepared statement "lrupsc_*" already exists`.
+The staging template supplies only the staging connection. The isolated
+[refresh job](staging-refresh.md) reads its own template with separate source
+and target connections. Keep production access out of the staging service
+account. Review grants for each new public table or sequence before promotion.
+
+`scripts/run-supabase-schema-push.mjs` verifies the project and compares local migration versions to the remote history in process. It reports pending and remote-only versions and returns before creating any objects in read-only mode. Apply uses the same connection with prepared statements disabled for the Supabase pooler. CI registers the database URL for masking during bootstrap. Keep it out of command arguments and job summaries.
 
 ## Workflow Requirements
 
@@ -97,14 +106,22 @@ The staging deploy job must run `npm run db:staging:schema:push` before:
 
 The `staging` Deployment proof means this exact SHA passed against the migrated staging database.
 
-Minimum contract validation after staging migration:
+Automatic main deployments reject remote-only versions before applying migrations.
+The refresh checks again under a lock before clearing data. The checked-in
+`20260217000000` baseline is included. Run `npm run db:staging:schema:preflight`
+to inspect recorded versions. For an unexpected version, compare the branch SQL
+and the actual staging objects with main. Land the reviewed migration or have
+the database owner reconcile its effects and history before retrying all jobs.
+Never erase staging or blindly delete history to clear this check. Unrecorded
+changes to triggers and functions still require review.
+
+Validate the migrated staging database with the staging template. The scope passes its database URL to codegen as `OOSYNC_DATABASE_URL` and fails if the URL is missing.
 
 ```sh
-npm run codegen:schema:check
+PGMAX_PIPELINE=1 node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
+  node_modules/.bin/tsx node_modules/oosync/src/codegen-schema.ts --check
 npm run typecheck
 ```
-
-If `codegen:schema:check` cannot target staging directly, add an equivalent check that runs codegen against the migrated staging `DATABASE_URL` and fails on generated diff.
 
 ### Production
 
@@ -115,7 +132,7 @@ Production migration steps must:
 - mask `DATABASE_URL` before any command can log it;
 - assert the target environment by parsing the resolved host/dbname;
 - write only redacted or hashed target details to the job summary;
-- run `supabase migration list --db-url "$DATABASE_URL"` before apply;
+- check remote migration history in process before applying pending migrations;
 - apply migrations with `db:production:schema:push`;
 - record whether migrations were applied, skipped, or failed;
 - use `timeout-minutes: 30`;
@@ -132,7 +149,7 @@ Use:
 - GitHub Environment `production`
 - secret `OP_SERVICE_ACCOUNT_TOKEN`
 - `.env.prod.template`
-- 1Password paths under `op://rhizome/shared-production/...`
+- 1Password paths under `op://TuneTrees-Production/shared-production/...`
 
 The 1Password service account token exposed to GitHub should be scoped to the minimum vault/items needed for production deployment.
 
@@ -310,11 +327,7 @@ If production migration fails or times out:
 2. Inspect applied state:
 
 ```sh
-case "$DATABASE_URL" in
-  *\?*) DB_URL="${DATABASE_URL}&default_query_exec_mode=describe_exec" ;;
-  *) DB_URL="${DATABASE_URL}?default_query_exec_mode=describe_exec" ;;
-esac
-npx supabase@2.98.2 migration list --db-url "$DB_URL"
+npm run db:production:schema:preflight
 ```
 
 3. Inspect affected database objects directly if needed.

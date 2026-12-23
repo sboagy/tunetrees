@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Coordinate optional local resets, fixture setup and Playwright reports.
 set -euo pipefail
 
 SHOW_REPORT=false
@@ -7,6 +8,8 @@ RESET_ONLY=false
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$SCRIPT_DIR"
+PLAYWRIGHT="${REPO_ROOT}/node_modules/.bin/playwright"
+SUPABASE_CLI="${REPO_ROOT}/node_modules/.bin/supabase"
 ENV_FILE="${REPO_ROOT}/.env.local.template"
 AUTH_DIR="${REPO_ROOT}/e2e/.auth"
 DB_PORT="${DB_PORT:-54322}"
@@ -30,13 +33,17 @@ Options:
 EOF
 }
 
-repo_has_package_json() {
+has_rhizome_db_tools() {
     local dir_path="$1"
-    [[ -f "${dir_path}/package.json" ]]
+    [[ -f "${dir_path}/package.json" && -f "${dir_path}/scripts/postgres-tools.mjs" ]]
 }
 
 find_rhizome_repo() {
-    if [[ -n "${RHIZOME_REPO_PATH:-}" ]] && repo_has_package_json "${RHIZOME_REPO_PATH}"; then
+    if [[ -n "${RHIZOME_REPO_PATH:-}" ]]; then
+        if ! has_rhizome_db_tools "${RHIZOME_REPO_PATH}"; then
+            echo "Update RHIZOME_REPO_PATH to a checkout with credential-safe database tools." >&2
+            return 1
+        fi
         printf '%s\n' "${RHIZOME_REPO_PATH}"
         return 0
     fi
@@ -49,7 +56,7 @@ find_rhizome_repo() {
     if [[ -d "${worktrees_dir}" ]]; then
         shopt -s nullglob
         for worktree_candidate in "${worktrees_dir}"/*; do
-            if repo_has_package_json "${worktree_candidate}"; then
+            if has_rhizome_db_tools "${worktree_candidate}"; then
                 printf '%s\n' "${worktree_candidate}"
                 shopt -u nullglob
                 return 0
@@ -59,18 +66,18 @@ find_rhizome_repo() {
     fi
 
     for candidate in "${parent}/rhizome" "${grandparent}/rhizome"; do
-        if repo_has_package_json "${candidate}"; then
+        if has_rhizome_db_tools "${candidate}"; then
             printf '%s\n' "${candidate}"
             return 0
         fi
     done
 
-    echo "Unable to locate the rhizome repository. Set RHIZOME_REPO_PATH to the rhizome repo root." >&2
+    echo "Unable to locate Rhizome with credential-safe database tools. Set RHIZOME_REPO_PATH to the rhizome repo root." >&2
     exit 1
 }
 
 pg() {
-    psql -d "${DB_URL}" --no-psqlrc -v ON_ERROR_STOP=1 "$@"
+    DB_URL="${DB_URL}" node "${SCRIPT_DIR}/scripts/lib/postgres-tools.mjs" local "$@"
 }
 
 drop_public_schema_objects() {
@@ -115,7 +122,7 @@ refresh_auth_state() {
     echo "==> Refreshing Playwright auth state"
     rm -rf "${AUTH_DIR}"
     FORCE_COLOR=1 op run --env-file="${ENV_FILE}" -- \
-    npx playwright test --reporter=list e2e/setup/auth.setup.ts --project=setup
+        "$PLAYWRIGHT" test --reporter=list e2e/setup/auth.setup.ts --project=setup
 }
 
 reapply_tunetrees_schema_and_seed() {
@@ -137,7 +144,7 @@ run_full_supabase_reset() {
 
     (
         cd "${rhizome_repo}"
-        npm exec -- supabase db reset --local
+        "$SUPABASE_CLI" db reset --local
         bash ./scripts/seed-shared-auth-users-local.sh
     )
 
@@ -177,14 +184,14 @@ while getopts "rfpRh" opt; do
         r) SHOW_REPORT=true ;;
         R) RESET_ONLY=true ;;
         f)
-            if [ "$RESET_MODE" != "none" ]; then
+            if [[ "$RESET_MODE" != "none" ]]; then
                 echo "Choose only one reset mode: -f or -p" >&2
                 exit 1
             fi
             RESET_MODE="full"
             ;;
         p)
-            if [ "$RESET_MODE" != "none" ]; then
+            if [[ "$RESET_MODE" != "none" ]]; then
                 echo "Choose only one reset mode: -f or -p" >&2
                 exit 1
             fi
@@ -194,10 +201,20 @@ while getopts "rfpRh" opt; do
             usage
             exit 0
             ;;
-        *) ;;
+        *) usage >&2; exit 1 ;;
     esac
 done
 shift $((OPTIND - 1))
+
+# Check prerequisites before any reset can delete local data or saved sessions.
+if [[ ! -x "$PLAYWRIGHT" ]]; then
+    echo "Missing local Playwright CLI. Install TuneTrees dependencies first." >&2
+    exit 1
+fi
+if [[ "$RESET_MODE" == "full" && ! -x "$SUPABASE_CLI" ]]; then
+    echo "Missing local Supabase CLI. Install TuneTrees dependencies first." >&2
+    exit 1
+fi
 
 mkdir -p logs
 
@@ -211,15 +228,36 @@ case "$RESET_MODE" in
     public)
         run_public_and_auth_reseed
         ;;
+    none)
+        if [[ "$RESET_ONLY" == true ]]; then
+            echo "-R requires either -f or -p." >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "Invalid reset mode." >&2
+        exit 1
+        ;;
 esac
 
-if [ "$RESET_ONLY" = true ]; then
-    if [ "$RESET_MODE" = "none" ]; then
-        echo "-R requires either -f or -p." >&2
-        exit 1
-    fi
+if [[ "$RESET_ONLY" == true ]]; then
     echo "Reset completed. Skipping E2E tests."
     exit 0
+fi
+
+if [[ -n "${CODEX_SANDBOX:-}" && -z "${CI:-}" ]]; then
+    # Playwright handles the proxy for its own HTTP requests. Enable Node's
+    # proxy only in test workers via playwright.config.ts.
+    unset NODE_USE_ENV_PROXY
+    # Avoid conflicting lowercase settings inherited from a parent npm script.
+    unset npm_config_offline npm_config_update_notifier
+    export NPM_CONFIG_OFFLINE=true NPM_CONFIG_UPDATE_NOTIFIER=false
+    # Playwright deletes its output directory before running. Keep existing
+    # results intact and use a private parent for each sandboxed run.
+    run_dir="$(mktemp -d "${TMPDIR:?Missing sandbox temporary directory}/tunetrees-e2e.XXXXXXXX")"
+    export PLAYWRIGHT_HTML_OUTPUT_DIR="$run_dir/report" PLAYWRIGHT_HTML_OPEN=never
+    set -- "$@" --output="$run_dir/results"
+    echo "Playwright artifacts: $run_dir"
 fi
 
 SECONDS=0
@@ -230,12 +268,10 @@ echo "Test completed in ${MINUTES}m" | tee -a "$LOG_FILE"
 
 echo "logs are in $LOG_FILE"
 
-if command -v code >/dev/null 2>&1; then
-    if [ -n "${VSCODE_IPC_HOOK_CLI:-}" ] || [ "${TERM_PROGRAM:-}" = "vscode" ]; then
-        code --reuse-window "$LOG_FILE" >/dev/null 2>&1 || true
-    fi
+if [[ -n "${VSCODE_IPC_HOOK_CLI:-}" || "${TERM_PROGRAM:-}" == "vscode" ]] && command -v code >/dev/null 2>&1; then
+    code --reuse-window "$LOG_FILE" >/dev/null 2>&1 || true
 fi
 
-if [ "$SHOW_REPORT" = true ]; then
-    npm exec -- playwright show-report
+if [[ "$SHOW_REPORT" == true ]]; then
+    "$PLAYWRIGHT" show-report
 fi

@@ -22,6 +22,34 @@ User → Cloudflare Pages (Static SolidJS PWA)
 
 For schema-changing releases, follow the [Supabase Schema Promotion Runbook](schema-promotion.md). Production promotion must apply migrations only after the exact SHA has passed the staging deployment proof gate, and before production Worker/Pages deploy.
 
+## Pre-merge staging
+
+Run **Deploy Branch to Staging** from `main`. Set `deploy_ref` to the full
+40-character SHA of the reviewed commit from any branch. Dispatching approves
+that exact revision. A job without staging secrets verifies the checkout first.
+The workflow uses the existing staging database and can
+apply migrations. It never requests a production refresh or creates promotion
+proof. Only deploy reviewed code. The workflow loads the staging template
+from trusted main. The selected revision can access resolved staging settings,
+apply database migrations and use Worker runtime bindings. Review its migrations
+and any triggers that could persist across the next refresh.
+
+For a branch deployment, check that the schema and type checks, Worker deploy,
+rhythm asset sync and CORS checks, Pages deploy, and staging smoke tests all
+pass. If a step fails, fix the cause and rerun the branch workflow with the
+reviewed SHA. If the fix changed the code, supply the new SHA.
+
+## Staging from main
+
+After branch testing, deploy from `main` through **CI - Tests** before
+promoting to production. The staging deployment, database refresh and smoke
+tests must succeed for the same commit in the same run attempt. If refresh
+or smoke fails, fix the cause and select **Re-run all jobs**. Retrying only
+the failed jobs cannot produce promotion proof.
+
+See [Staging data and accounts](staging-refresh.md) for the separate main-only
+refresh, invitation process, and checks required before promotion.
+
 ## Manual Production Promotion
 
 Use this runbook to promote an already-verified staging build to production. Do not use it to introduce new code: the production deploy must use the exact `main` commit SHA that already passed the staging deploy job.
@@ -47,16 +75,18 @@ DEPLOY_SHA=<40-character-sha>
 gh api repos/sboagy/tunetrees/deployments \
   --method GET \
   -F environment=staging \
-  -F ref="$DEPLOY_SHA" \
+  -f sha="$DEPLOY_SHA" \
+  -f task=verify-staging-refresh \
   --jq '.[] | {id, sha, ref, environment}'
 ```
 
-Then check at least one returned deployment has a successful status:
+Check that the latest status on a matching deployment is successful and links
+to the successful main CI run for this SHA.
 
 ```sh
 DEPLOYMENT_ID=<deployment-id>
 gh api repos/sboagy/tunetrees/deployments/"$DEPLOYMENT_ID"/statuses \
-  --jq 'map({state, created_at, description})'
+  --jq '.[0] | {state, created_at, description, log_url}'
 ```
 
 ### Trigger Production
@@ -65,18 +95,17 @@ gh api repos/sboagy/tunetrees/deployments/"$DEPLOYMENT_ID"/statuses \
 2. Select `Run workflow`.
 3. Use branch `main`.
 4. Set `deploy_sha` to the exact 40-character SHA that passed staging.
-5. Leave `override_staging_check` unchecked.
-6. Leave `override_reason` blank.
-7. Start the workflow.
+5. Start the workflow and review the production environment approval request.
 
-Use `override_staging_check` only for an emergency. If it is enabled, `override_reason` is required and the workflow writes an audit entry to the job summary and issue comment.
+Refresh is mandatory. If proof is missing or stale, rerun the full main staging
+workflow. Older records without the `verify-staging-refresh` task cannot qualify.
 
 ### What The Workflow Does
 
 In order, the workflow:
 
-1. Validates that `deploy_sha` is exactly 40 hex characters.
-2. Verifies a successful GitHub Deployment record for environment `staging` on that exact SHA.
+1. Validates the 40-character SHA and checks that it belongs to main's history.
+2. Checks the staging verification record and the linked successful main CI run for that exact SHA.
 3. Checks out TuneTrees at that exact SHA.
 4. Installs app and Worker dependencies.
 5. Resolves production secrets from `.env.prod.template` through 1Password.

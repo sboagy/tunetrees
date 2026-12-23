@@ -12,12 +12,8 @@ const connectionString =
   process.env.DATABASE_URL ||
   "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
 
-console.log(`Connecting to: ${connectionString.replace(/:[^:]*@/, ":****@")}`);
-
-const client = postgres(connectionString);
-// const db = drizzle(client, { schema });
-
 async function createSchema() {
+  const client = postgres(connectionString, { onnotice: () => {} });
   console.log("\nCreating UUID-based schema in Supabase...\n");
 
   try {
@@ -382,12 +378,12 @@ async function createSchema() {
 
     console.log("✓ Created all tables with UUID primary keys");
     console.log("\nSchema creation complete!");
-  } catch (error) {
-    console.error("❌ Error creating schema:", error);
-    throw error;
   } finally {
     await client.end();
   }
 }
 
-createSchema();
+createSchema().catch(() => {
+  console.error("Could not create the UUID schema.");
+  process.exitCode = 1;
+});
