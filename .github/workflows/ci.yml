@@ -41,6 +41,9 @@ jobs:
   # --------------------------------------------------------------------------
   quality:
     name: Run Quality Checks
+    outputs:
+      rhizome_sha: ${{ steps.shared_refs.outputs.rhizome_sha }}
+      oosync_sha: ${{ steps.shared_refs.outputs.oosync_sha }}
     runs-on: ubuntu-latest
     concurrency:
       group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-quality-${{ github.ref }}
@@ -58,6 +61,13 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             worker/package-lock.json
+
+      # Resolve once so all shards and the offline job test the same commits.
+      - name: Select shared commits for browser tests
+        id: shared_refs
+        env:
+          SAME_REPO_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: node scripts/ci-shared-refs.mjs
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -156,80 +166,35 @@ jobs:
       - name: Checkout TuneTrees
         uses: actions/checkout@v5
 
-      - name: Resolve shared repo refs
-        id: shared_refs
+      # Empty job outputs would make checkout silently use the default branch.
+      - &validate-shared-commits
+        name: Require exact shared commit IDs
         env:
-          CANDIDATE_REF: ${{ github.head_ref || github.ref_name }}
+          RHIZOME_SHA: ${{ needs.quality.outputs.rhizome_sha }}
+          OOSYNC_SHA: ${{ needs.quality.outputs.oosync_sha }}
         run: |
-          has_remote_branch() {
-            local repo="$1"
-            local branch="$2"
-            git ls-remote --exit-code --heads "https://github.com/${repo}.git" "$branch" >/dev/null 2>&1
+          [[ "$RHIZOME_SHA" =~ ^[0-9a-f]{40}$ && "$OOSYNC_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::Missing or invalid shared commit ID"
+            exit 1
           }
 
-          repo_prefix() {
-            case "$1" in
-              sboagy/tunetrees) printf 'tt' ;;
-              sboagy/cubefsrs) printf 'cf' ;;
-              sboagy/oosync) printf 'os' ;;
-              sboagy/rhizome) printf 'rz' ;;
-              *) return 1 ;;
-            esac
-          }
-
-          resolve_ref() {
-            local repo="$1"
-            local candidate="$2"
-            local target_prefix
-            local shared_suffix
-            local prefixed_candidate
-
-            if has_remote_branch "$repo" "$candidate"; then
-              printf '%s\n' "$candidate"
-              return
-            fi
-
-            target_prefix="$(repo_prefix "$repo")" || {
-              printf 'main\n'
-              return
-            }
-
-            case "$candidate" in
-              tt-*|cf-*|os-*|rz-*)
-                shared_suffix="${candidate#*-}"
-                ;;
-              *)
-                shared_suffix="$candidate"
-                ;;
-            esac
-
-            prefixed_candidate="${target_prefix}-${shared_suffix}"
-            if has_remote_branch "$repo" "$prefixed_candidate"; then
-              printf '%s\n' "$prefixed_candidate"
-              return
-            fi
-
-            printf 'main\n'
-          }
-
-          echo "rhizome_ref=$(resolve_ref sboagy/rhizome "$CANDIDATE_REF")" >> "$GITHUB_OUTPUT"
-          echo "oosync_ref=$(resolve_ref sboagy/oosync "$CANDIDATE_REF")" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout Rhizome (shared Supabase config + DB scripts)
-        uses: actions/checkout@v5
+      - &checkout-rhizome
+        name: Checkout Rhizome (shared Supabase config + DB scripts)
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           repository: sboagy/rhizome
-          ref: ${{ steps.shared_refs.outputs.rhizome_ref }}
+          ref: ${{ needs.quality.outputs.rhizome_sha }}
+          persist-credentials: false
           path: rhizome
-          # For private repos, add: token: ${{ secrets.GH_PAT }}
 
-      - name: Checkout oosync (sync library for worker)
-        uses: actions/checkout@v5
+      - &checkout-oosync
+        name: Checkout oosync (sync library for worker)
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           repository: sboagy/oosync
-          ref: ${{ steps.shared_refs.outputs.oosync_ref }}
+          ref: ${{ needs.quality.outputs.oosync_sha }}
+          persist-credentials: false
           path: oosync
-          # For private repos, add: token: ${{ secrets.GH_PAT }}
 
       - name: AGGRESSIVE DISK CLEANUP
         if: runner.os == 'Linux'
@@ -570,78 +535,9 @@ jobs:
       - name: Checkout TuneTrees
         uses: actions/checkout@v5
 
-      - name: Resolve shared repo refs
-        id: shared_refs
-        env:
-          CANDIDATE_REF: ${{ github.head_ref || github.ref_name }}
-        run: |
-          has_remote_branch() {
-            local repo="$1"
-            local branch="$2"
-            git ls-remote --exit-code --heads "https://github.com/${repo}.git" "$branch" >/dev/null 2>&1
-          }
-
-          repo_prefix() {
-            case "$1" in
-              sboagy/tunetrees) printf 'tt' ;;
-              sboagy/cubefsrs) printf 'cf' ;;
-              sboagy/oosync) printf 'os' ;;
-              sboagy/rhizome) printf 'rz' ;;
-              *) return 1 ;;
-            esac
-          }
-
-          resolve_ref() {
-            local repo="$1"
-            local candidate="$2"
-            local target_prefix
-            local shared_suffix
-            local prefixed_candidate
-
-            if has_remote_branch "$repo" "$candidate"; then
-              printf '%s\n' "$candidate"
-              return
-            fi
-
-            target_prefix="$(repo_prefix "$repo")" || {
-              printf 'main\n'
-              return
-            }
-
-            case "$candidate" in
-              tt-*|cf-*|os-*|rz-*)
-                shared_suffix="${candidate#*-}"
-                ;;
-              *)
-                shared_suffix="$candidate"
-                ;;
-            esac
-
-            prefixed_candidate="${target_prefix}-${shared_suffix}"
-            if has_remote_branch "$repo" "$prefixed_candidate"; then
-              printf '%s\n' "$prefixed_candidate"
-              return
-            fi
-
-            printf 'main\n'
-          }
-
-          echo "rhizome_ref=$(resolve_ref sboagy/rhizome "$CANDIDATE_REF")" >> "$GITHUB_OUTPUT"
-          echo "oosync_ref=$(resolve_ref sboagy/oosync "$CANDIDATE_REF")" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout Rhizome (shared Supabase config + DB scripts)
-        uses: actions/checkout@v5
-        with:
-          repository: sboagy/rhizome
-          ref: ${{ steps.shared_refs.outputs.rhizome_ref }}
-          path: rhizome
-
-      - name: Checkout oosync (sync library for worker)
-        uses: actions/checkout@v5
-        with:
-          repository: sboagy/oosync
-          ref: ${{ steps.shared_refs.outputs.oosync_ref }}
-          path: oosync
+      - *validate-shared-commits
+      - *checkout-rhizome
+      - *checkout-oosync
 
       - name: AGGRESSIVE DISK CLEANUP
         if: runner.os == 'Linux'

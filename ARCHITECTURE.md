@@ -847,10 +847,15 @@ Wrangler on stdin. The launcher filters raw output before it reaches CI logs.
 Both staging deployment workflows and production install root and Worker
 packages with `npm ci --ignore-scripts` from the checked-out TuneTrees commit.
 They use the lockfile-pinned Rhizome and oosync packages without checking out or
-overlaying shared-repo branches. Shared-repo overlays in local integration-test
-jobs are not the dependency graph certified by staging deployment smoke tests.
+overlaying shared-repo branches.
 Deploy jobs log the locked shared dependency references and use the installed
 Playwright CLI for their browser setup.
+
+Browser CI needs full sibling checkouts for the Supabase configuration and
+scripts. The quality job selects both commits once for all shards and the offline
+PWA job. Pushes, manual runs and fork PRs use the root lockfile commits. Only
+same-repository PRs can test matching branches, as described in the
+[oosync workflow](docs/development/oosync-workflow.md#ci-behavior).
 
 To promote a shared-library change, publish/push it upstream, update TuneTrees'
 lockfile, and deploy that TuneTrees SHA to staging before promoting the same SHA

@@ -73,7 +73,7 @@
     "db:remote:apply-genre-rhythm": "FORCE_COLOR=1 node scripts/run-with-env.mjs \".env.prod.template\" --scope=db -- node scripts/lib/postgres-tools.mjs remote -q -f sql_scripts/update_genre_tune_tempo_and_rhythms.sql",
     "test": "vitest run --coverage",
     "test:withcoverage": "vitest run --coverage",
-    "test:credentials": "node --test worker/scripts/run-wrangler-dev.test.mjs scripts/credentials.test.mjs scripts/ci-test-env.test.mjs scripts/postgres-tools.test.mjs scripts/staging-accounts.test.mjs scripts/validate-staging-refresh.test.mjs scripts/security-regressions.node.mjs",
+    "test:credentials": "node --test worker/scripts/run-wrangler-dev.test.mjs scripts/credentials.test.mjs scripts/ci-test-env.test.mjs scripts/ci-shared-refs.node.mjs scripts/postgres-tools.test.mjs scripts/staging-accounts.test.mjs scripts/validate-staging-refresh.test.mjs scripts/security-regressions.node.mjs",
     "test:unit": "vitest run tests/ src/",
     "test:e2e": "FORCE_COLOR=1 node scripts/run-with-env.mjs \".env.local.template\" -- playwright test --reporter=list",
     "test:e2e:staging": "FORCE_COLOR=1 node scripts/run-with-env.mjs \".env.staging.template\" --scope=stagingSmoke -- playwright test --config=playwright.staging.config.ts",
