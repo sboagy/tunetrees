@@ -15,10 +15,25 @@ if [[ ${1:-} == --check ]]; then
 fi
 
 [[ ${TT_CI_DIAGNOSTICS:-} == true ]] || exit 1
+# Setup can fail before Playwright creates its output directories.
+roots=()
+for dir in blob-report test-results playwright-logs ci-diagnostics; do
+  if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then
+    echo "Invalid diagnostic directory. No upload." >&2
+    exit 1
+  fi
+  if [[ -d $dir ]]; then
+    roots+=("$dir")
+  fi
+done
+if (( ${#roots[@]} == 0 )); then
+  echo "No diagnostic directories available. No upload." >&2
+  exit 1
+fi
 out="${RUNNER_TEMP:?}/diagnostics.tar.gz.age"
 partial=$(mktemp "${out}.XXXXXXXX")
 trap 'rm -f "$partial"' EXIT
-if ! tar -czf - blob-report test-results playwright-logs ci-diagnostics 2>/dev/null |
+if ! tar -czf - "${roots[@]}" 2>/dev/null |
   age -r "$recipient" > "$partial" 2>/dev/null; then
   echo "Diagnostic archive or encryption failed. No upload." >&2
   exit 1

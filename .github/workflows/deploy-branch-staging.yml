@@ -181,7 +181,14 @@ jobs:
         run: node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run staging smoke tests
-        run: npm run test:e2e:staging >/dev/null 2>&1
+        run: |
+          npm run test:e2e:staging >/dev/null 2>&1 || {
+            status=$?
+            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+              echo "### Staging smoke check failed before a Playwright summary was available (exit $status)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$status"
+          }
 
       - name: Summarize branch staging deployment
         run: |

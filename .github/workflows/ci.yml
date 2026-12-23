@@ -515,7 +515,13 @@ jobs:
           # already used by the offline suite.
           PLAYWRIGHT_USE_LOCAL_WORKER=true npm run test:e2e:both:ci -- \
             --shard=${{ matrix.shard }}/4 \
-            > "$LOG" 2>&1
+            > "$LOG" 2>&1 || {
+            status=$?
+            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+              echo "### Browser test shard ${{ matrix.shard }}/4 failed before a Playwright summary was available (exit $status)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$status"
+          }
 
       - name: Encrypt diagnostic bundle
         id: encrypt
@@ -883,7 +889,7 @@ jobs:
           until curl -fsS "http://localhost:4173/" > /dev/null; do
             ATTEMPTS=$((ATTEMPTS+1))
             if [ "$ATTEMPTS" -ge 60 ]; then
-              echo "❌ Preview server did not become ready in time"
+              echo "### PWA preview did not become ready before the tests started." | tee -a "$GITHUB_STEP_SUMMARY"
               exit 1
             fi
             sleep 1
@@ -891,7 +897,13 @@ jobs:
 
           echo "🎭 Running PWA Offline Tests..."
           PLAYWRIGHT_USE_LOCAL_WORKER=true npm run test:e2e:offline:ci \
-            > "$LOG" 2>&1
+            > "$LOG" 2>&1 || {
+            status=$?
+            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+              echo "### PWA offline tests failed before a Playwright summary was available (exit $status)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$status"
+          }
         shell: bash
 
       - name: Encrypt diagnostic bundle
@@ -1140,7 +1152,14 @@ jobs:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
       - name: Run staging smoke tests
-        run: npm run test:e2e:staging >/dev/null 2>&1
+        run: |
+          npm run test:e2e:staging >/dev/null 2>&1 || {
+            status=$?
+            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+              echo "### Staging smoke check failed before a Playwright summary was available (exit $status)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$status"
+          }
 
       - name: Create successful staging Deployment record
         run: |

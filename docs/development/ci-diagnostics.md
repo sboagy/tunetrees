@@ -1,7 +1,9 @@
 # Inspect a failed browser run
 
-Ordinary CI reports test file locations, attempts and timings in the job summary.
-It discards console text and disables automatic recordings. Local runs are unchanged.
+Ordinary CI reports test file locations, attempts, skips and timings in the job summary.
+If the test command fails before the reporter writes a summary, the workflow
+reports the failed step and exit code. It discards raw console text and disables
+automatic recordings. Local runs are unchanged.
 Staging and production smoke tests never use diagnostic mode.
 
 ## One-time setup by the maintainer
@@ -24,6 +26,7 @@ Staging and production smoke tests never use diagnostic mode.
 Run **CI - Tests** manually on `main` with **Diagnostics only** checked.
 This reruns the browser suites with disposable credentials against local CI
 services. It skips staging and promotion. Only encrypted bundles are uploaded.
+If setup fails early, the bundle can contain only the logs available at that point.
 Download within one day and unzip the GitHub wrappers into separate folders.
 
 From a trusted TuneTrees checkout in a personal terminal without a service

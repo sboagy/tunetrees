@@ -244,7 +244,14 @@ jobs:
         run: node_modules/.bin/playwright install --with-deps chromium
 
       - name: Run production smoke tests
-        run: npm run test:e2e:production >/dev/null 2>&1
+        run: |
+          npm run test:e2e:production >/dev/null 2>&1 || {
+            status=$?
+            if [[ ! -s "$GITHUB_STEP_SUMMARY" ]]; then
+              echo "### Production smoke check failed before a Playwright summary was available (exit $status)." >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit "$status"
+          }
 
       - name: Record production deployment summary
         if: always()

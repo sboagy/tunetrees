@@ -31,7 +31,7 @@ function section(content, startPattern) {
     return content.slice(start);
   }
 
-  const next = content.slice(afterHeader + 1).search(/^\[/m);
+  const next = content.slice(afterHeader + 1).search(/^[ \t]*\[/m);
   return next < 0
     ? content.slice(start)
     : content.slice(start, afterHeader + 1 + next);
@@ -123,8 +123,11 @@ async function main() {
   if (!stagingSection) {
     throw new Error("worker/wrangler.toml is missing [env.staging].");
   }
-  const vars = section(content, /^\[env\.staging\.vars\]/m);
-  if (!/^REQUIRE_LIVE_SESSION\s*=\s*"true"\s*$/m.test(vars)) {
+  const vars = section(content, /^[ \t]*\[env\.staging\.vars\]/m);
+  // Wrangler expects the string "true", not a TOML boolean.
+  const liveSession =
+    /^[ \t]*REQUIRE_LIVE_SESSION[ \t]*=[ \t]*(?:"true"|'true')[ \t]*(?:#.*)?$/m;
+  if (!liveSession.test(vars)) {
     throw new Error("Staging must check live Supabase sessions.");
   }
   verifyStagingBuckets(content);

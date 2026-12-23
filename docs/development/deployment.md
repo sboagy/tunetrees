@@ -32,9 +32,20 @@ apply migrations. It never requests a production refresh or creates promotion
 proof. Only deploy reviewed code. The workflow loads the staging template
 from trusted main. The selected revision can access resolved staging settings,
 apply database migrations and use Worker runtime bindings. Review its migrations
-and any triggers that could persist across the next refresh. Redeploy from
-main before promotion. If refresh or smoke fails, select **Re-run all jobs**.
-The deploy, refresh and smoke steps must succeed in the same run attempt.
+and any triggers that could persist across the next refresh.
+
+For a branch deployment, check that the schema and type checks, Worker deploy,
+rhythm asset sync and CORS checks, Pages deploy, and staging smoke tests all
+pass. If a step fails, fix the cause and rerun the branch workflow with the
+reviewed SHA. If the fix changed the code, supply the new SHA.
+
+## Staging from main
+
+After branch testing, deploy from `main` through **CI - Tests** before
+promoting to production. The staging deployment, database refresh and smoke
+tests must succeed for the same commit in the same run attempt. If refresh
+or smoke fails, fix the cause and select **Re-run all jobs**. Retrying only
+the failed jobs cannot produce promotion proof.
 
 See [Staging data and accounts](staging-refresh.md) for the separate main-only
 refresh, invitation process, and checks required before promotion.
