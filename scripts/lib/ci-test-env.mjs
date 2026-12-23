@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 
 const workerOrigin = "http://localhost:8787";
 const ciFields = {
-  VITE_WORKER_URL: "op://TuneTrees-CI/shared-local/Vite/VITE_WORKER_URL",
+  VITE_WORKER_URL:
+    "op://TuneTrees-CI/shared-local/Vite/VITE_WORKER_URL_TUNETREES",
   ALICE_TEST_PASSWORD:
     "op://TuneTrees-CI/shared-local/Test/ALICE_TEST_PASSWORD",
 };

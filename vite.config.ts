@@ -1,3 +1,4 @@
+/** Configure TuneTrees development middleware, production builds and Vitest discovery. */
 import { execFileSync } from "node:child_process";
 import type { IncomingMessage } from "node:http";
 import path from "node:path";
@@ -263,7 +264,12 @@ export default defineConfig(() => {
         "**/.yalc/**",
         "**/dist/**",
         "**/e2e/**", // Exclude Playwright E2E tests
-        // Worker launcher subprocess tests run with node --test in CI quality checks.
+        // These Node suites run separately via npm run test:credentials.
+        "scripts/ci-test-env.test.mjs",
+        "scripts/credentials.test.mjs",
+        "scripts/postgres-tools.test.mjs",
+        "scripts/staging-accounts.test.mjs",
+        "scripts/validate-staging-refresh.test.mjs",
         "worker/scripts/**/*.test.mjs",
         "**/legacy/**", // Exclude legacy code
         "**/*.spec.ts", // Exclude Playwright test files (use .test.ts for Vitest)

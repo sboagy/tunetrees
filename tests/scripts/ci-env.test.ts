@@ -1,3 +1,4 @@
+/** Verify CI vault reads, masking and child environments using synthetic credentials. */
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
@@ -53,7 +54,7 @@ const calls = require('node:path').join(__dirname, 'calls');
 fs.appendFileSync(calls, (args[0] === 'read' ? args.join(' ') : args[0]) + '\\n');
 if (args[0] === 'read') {
   if (process.env.OP_SERVICE_ACCOUNT_TOKEN !== 'fixture-token') process.exit(99);
-  process.stdout.write(args[1].endsWith('/VITE_WORKER_URL') ? 'http://localhost:8787\\n' : 'fixture-password\\n');
+  process.stdout.write(args[1] === '${workerRef}' ? 'http://localhost:8787\\n' : 'fixture-password\\n');
 }
 else {
   const separator = args.indexOf('--');
@@ -66,7 +67,8 @@ else {
     { mode: 0o755 }
   );
 }
-const workerRef = "op://TuneTrees-CI/shared-local/Vite/VITE_WORKER_URL";
+const workerRef =
+  "op://TuneTrees-CI/shared-local/Vite/VITE_WORKER_URL_TUNETREES";
 const passwordRef = "op://TuneTrees-CI/shared-local/Test/ALICE_TEST_PASSWORD";
 const expectedReads = `read ${workerRef}\nread ${passwordRef}\n`;
 
