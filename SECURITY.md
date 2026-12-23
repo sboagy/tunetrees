@@ -83,6 +83,16 @@ If you prefer to remain anonymous, please let us know in your report.
 
 ## Build Dependency Security Overrides
 
+Dependabot alert [#261](https://github.com/sboagy/tunetrees/security/dependabot/261)
+([CVE-2026-133245](https://github.com/advisories/GHSA-wp8c-jm64-5g84)) affects
+the HTML parser used by Solid’s JSX compiler. Malformed input can crash the
+parser during a build. The root override selects `parse5@8.1.1` only for
+`babel-plugin-jsx-dom-expressions`, which otherwise requests `^7.1.2`.
+
+Remove this override once the plugin requires a patched parser or drops the
+dependency. Check `npm ls parse5 --all` after a clean install and verify the
+Solid build, service-worker generation and unit tests when changing this pin.
+
 Dependabot alerts [#251](https://github.com/sboagy/tunetrees/security/dependabot/251)
 ([CVE-2026-118773](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4)) and
 [#252](https://github.com/sboagy/tunetrees/security/dependabot/252)

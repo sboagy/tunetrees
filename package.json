@@ -202,6 +202,9 @@
     "@rollup/plugin-node-resolve": {
       "deepmerge": "npm:@stackline/deepmerge@1.1.0"
     },
+    "babel-plugin-jsx-dom-expressions": {
+      "parse5": "8.1.1"
+    },
     "axios": "^1.16.0",
     "glob": "^14.0.2",
     "minimatch": "^11.0.1",
