@@ -410,16 +410,7 @@ jobs:
       # The restore test uses pg_dump against the same major version as staging.
       - name: Install PostgreSQL 17 client for restore tests
         if: matrix.shard == 1
-        run: &install-postgres-client |
-          sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
-            https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
-            https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
-            | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends postgresql-client-17
-          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/setup-postgres-client
 
       - name: Verify goal configuration seeds and database guards
         if: matrix.shard == 1
@@ -850,8 +841,8 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      - name: Check the runner's PostgreSQL client
-        run: psql --version
+      - name: Install PostgreSQL 17 client
+        uses: ./.github/actions/setup-postgres-client
 
       - &main-dependencies
         name: Install locked dependencies
@@ -997,7 +988,7 @@ jobs:
       - *main-dependencies
 
       - name: Install PostgreSQL 17 client
-        run: *install-postgres-client
+        uses: ./.github/actions/setup-postgres-client
 
       - *main-op
 
