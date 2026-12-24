@@ -190,3 +190,59 @@ for (const [index, failure] of [
     assert.deepEqual(observed(), calls.slice(0, index || calls.length));
   });
 }
+
+// Never fall through to a real psql or reuse the runner's environment.
+for (const [category, diagnostic] of [
+  ["client missing or rejected by trusted PATH lookup", null],
+  ["client failed to start", "missing interpreter"],
+  ["DNS lookup failed", "could not translate host name"],
+  ["network unreachable", "Network is unreachable"],
+  ["connection refused", "Connection refused"],
+  ["timeout", "timeout expired"],
+  ["TLS verification failed", "certificate verify failed"],
+  ["TLS hostname mismatch", "server certificate does not match host name"],
+  ["cannot load CA certificate", "root certificate file does not exist"],
+  ["authentication failed", "FATAL: password authentication failed for user"],
+  ["unknown pooler tenant or user", "FATAL: Tenant or user not found"],
+  ["unknown database", "FATAL: database fixture does not exist"],
+  ["unclassified client failure", "unknown error"],
+]) {
+  test(`refresh reports only the safe category for ${category}`, async (t) => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "refresh-error-")));
+    const before = process.env.PATH;
+    t.after(() => {
+      process.env.PATH = before;
+      rmSync(dir, { recursive: true, force: true });
+    });
+    process.env.PATH = dir;
+    const file = join(dir, "psql");
+    if (diagnostic === "missing interpreter") {
+      writeFileSync(file, `#!${dir}/missing\n`, { mode: 0o755 });
+    } else if (diagnostic) {
+      writeFileSync(
+        file,
+        `#!${process.execPath}
+require("node:fs").readFileSync(0);
+console.error("synthetic-private-value", process.env.PGPASSWORD);
+console.error(${JSON.stringify(diagnostic)}, process.env.PGHOST);
+process.exitCode = 2;
+`,
+        { mode: 0o755 }
+      );
+    }
+    const output = [];
+    const collect = (...args) => output.push(args.join(" "));
+    t.mock.method(console, "log", collect);
+    t.mock.method(console, "error", collect);
+    const values = settings();
+    await assert.rejects(validateRefresh(values), {
+      message: `Cannot verify the production connection. Check the database URL, login, host and certificate. PostgreSQL: ${category}.`,
+    });
+    const logs = output.join("\n");
+    assert.doesNotMatch(
+      logs,
+      /synthetic-private-value|supabase\.co|postgresql:|staging connection/
+    );
+    assert.ok(!logs.includes(new URL(values.PRODUCTION_DATABASE_URL).password));
+  });
+}

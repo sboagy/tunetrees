@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parse } from "dotenv";
+import { PostgresClientError } from "./lib/postgres-tools.mjs";
 import { toolEnv } from "./lib/tool-env.mjs";
 import {
   checkRefreshReader,
@@ -90,7 +91,10 @@ ROLLBACK;
 async function checkDatabase(label, failure, run) {
   try {
     await run();
-  } catch {
+  } catch (error) {
+    if (error instanceof PostgresClientError) {
+      throw new RefreshConfigError(`${failure} PostgreSQL: ${error.category}.`);
+    }
     throw new RefreshConfigError(failure);
   }
   console.log(`Passed: ${label}.`);

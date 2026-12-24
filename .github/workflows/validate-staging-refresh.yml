@@ -29,10 +29,11 @@ jobs:
           node-version-file: .nvmrc
           package-manager-cache: false
 
-      - name: Check the runner's PostgreSQL client and install locked dependencies
-        run: |
-          psql --version
-          npm ci --ignore-scripts
+      - name: Install PostgreSQL 17 client
+        uses: ./.github/actions/setup-postgres-client
+
+      - name: Install locked dependencies
+        run: npm ci --ignore-scripts
 
       - name: Install 1Password CLI
         uses: 1password/install-cli-action@a5215d3a7f75c1629216c465ea9ab3ab399c4b71

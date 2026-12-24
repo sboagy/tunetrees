@@ -58,6 +58,44 @@ export function databaseEnv(connection) {
   return env;
 }
 
+// Callers may surface this category, never an OS error or PostgreSQL output.
+export class PostgresClientError extends Error {
+  constructor(message, category) {
+    super(`${message}: ${category}`);
+    this.category = category;
+  }
+}
+
+function postgresFailure(line) {
+  if (/tenant or user not found/i.test(line))
+    return "unknown pooler tenant or user";
+  if (/no password supplied|password authentication failed/i.test(line))
+    return "authentication failed";
+  if (/root certificate file|could not read root certificate/i.test(line))
+    return "cannot load CA certificate";
+  if (/does not match host name|hostname mismatch/i.test(line))
+    return "TLS hostname mismatch";
+  if (/could not translate host name|could not resolve host/i.test(line))
+    return "DNS lookup failed";
+  if (/network is unreachable|no route to host/i.test(line))
+    return "network unreachable";
+  if (/timeout expired/i.test(line)) return "timeout";
+  if (/database /i.test(line) && /does not exist/i.test(line))
+    return "unknown database";
+  return failureCategory(line);
+}
+
+function trustedClient(command) {
+  try {
+    return resolveExecutable(command);
+  } catch {
+    throw new PostgresClientError(
+      `Cannot locate ${command}`,
+      "client missing or rejected by trusted PATH lookup"
+    );
+  }
+}
+
 export async function runPostgres(
   command,
   connection,
@@ -70,34 +108,52 @@ export async function runPostgres(
     env.PGSSLMODE = "verify-full";
     env.PGSSLROOTCERT = verifiedRootCert;
   }
-  const executable = resolveExecutable(command);
+  const executable = trustedClient(command);
   console.log(`Running ${label}...`);
   await new Promise((resolve, reject) => {
-    const child = spawn(executable, ["--no-password", ...args], {
-      env,
-      stdio: [
-        input === undefined ? "inherit" : "pipe",
-        command === "psql" ? "pipe" : "ignore",
-        "pipe",
-      ],
-    });
-    if (child.stdout) summarizeLines(child.stdout, sqlSummary);
-    summarizeLines(child.stderr, failureCategory, (reason) =>
-      console.error(`[${label}] ${reason}`)
+    let category;
+    let inputFailed = false;
+    const startError = new PostgresClientError(
+      `Could not start ${command}`,
+      "client failed to start"
     );
-    child.once("error", () => reject(new Error(`Could not start ${command}`)));
+    let child;
+    try {
+      child = spawn(executable, ["--no-password", ...args], {
+        env,
+        stdio: [
+          input === undefined ? "inherit" : "pipe",
+          command === "psql" ? "pipe" : "ignore",
+          "pipe",
+        ],
+      });
+    } catch {
+      reject(startError);
+      return;
+    }
+    child.once("error", () => reject(startError));
+    if (child.stdout) summarizeLines(child.stdout, sqlSummary);
+    summarizeLines(child.stderr, postgresFailure, (reason) => {
+      category ??= reason;
+    });
     if (child.stdin) {
-      child.stdin.once("error", () =>
-        reject(new Error(`Could not send input to ${command}`))
-      );
+      // A connection failure may close stdin before stderr has been read.
+      child.stdin.once("error", () => {
+        inputFailed = true;
+      });
       child.stdin.end(input);
     }
     child.once("close", (code, signal) => {
-      if (code === 0) resolve();
-      else
-        reject(
-          new Error(`${label} failed (${command}, exit ${code ?? signal})`)
-        );
+      if (code === 0 && !inputFailed) return resolve();
+      const fallback = inputFailed
+        ? "client input failed"
+        : "unclassified client failure";
+      reject(
+        new PostgresClientError(
+          `${label} failed (${command}, exit ${code ?? signal})`,
+          category ?? fallback
+        )
+      );
     });
   });
 }
