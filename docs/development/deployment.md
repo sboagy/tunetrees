@@ -52,21 +52,43 @@ refresh, invitation process, and checks required before promotion.
 
 ### Troubleshoot a deployment on main
 
-For a deployment-only fix pushed directly to `main`, put `[skip-e2e]` on
-its own final line in the **last commit's body**. Keep the subject separate.
-Only the tip commit is checked. Pull request runs, merge commits, GitHub
-web-flow commits and manual workflow runs ignore the marker.
+Use `[skip-e2e]` for a deployment fix when you need a faster staging run.
+**This still deploys to staging and refreshes its database.** The marker
+applies to one push and does not change repository settings.
 
-This skips the four Playwright shards and offline PWA job, including their
-local Supabase schema and goal seed checks. Quality checks,
-unit tests, refresh validation, staging deployment, **staging data refresh**
-and staging smoke tests still run. A successful shortened run creates no
-production promotion proof.
+Put the marker on its own final line in the commit message, with a blank
+line after the subject. For example, in VS Code Source Control enter
 
-To qualify the same commit for production while it is still the tip of
-`main`, select **CI - Tests → Run workflow** on `main` with diagnostics off.
-Re-running the marked push repeats the shortcut. The next unmarked push
-runs the full suite automatically.
+```text
+🐛 Fix staging Worker session checks
+
+[skip-e2e]
+```
+
+[CI - Tests](../../.github/workflows/ci.yml) checks only the last commit
+of a direct, non-force push to the existing `main` branch. That commit
+must have exactly one parent. Pull request runs, GitHub web-flow commits
+and manual workflow runs ignore the marker.
+
+| What to check in GitHub Actions | Expected result |
+| --- | --- |
+| Quality checks and unit tests | Pass |
+| Run Playwright Tests (four shards) and Run PWA Offline Test | Skipped, including the local schema and goal seed checks in those jobs |
+| Refresh validation, staging deployment, data refresh and staging smoke tests | Pass |
+| Create successful staging Deployment record | Skipped, so this run cannot qualify the commit for production |
+
+#### Return to full CI
+
+- **For a new commit**, omit the marker and push to `main`. Even a
+  documentation-only change triggers the full suite.
+- **For the same commit**, while it is still at the tip of `main`, open
+  **Actions → CI - Tests → Run workflow**, select `main` and leave
+  **Diagnostics only** unchecked. **Re-run all jobs** on the original
+  marked push repeats the bypass.
+
+Before promoting, open **Verify refreshed staging** in the full run and
+confirm **Create successful staging Deployment record** passed for the
+exact commit you intend to deploy.
 
 ## Manual Production Promotion
 
