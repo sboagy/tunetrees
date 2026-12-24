@@ -3,6 +3,8 @@
 #
 # Check application code, schema drift and database behavior before running
 # browser suites and deploying eligible builds.
+# A direct main push ending in a standalone [skip-e2e] line can troubleshoot
+# staging without the browser suites. Only full runs can issue promotion proof.
 #
 # OP_SERVICE_ACCOUNT_TOKEN is scoped to bootstrap steps only. Browser tests
 # use the CI vault on main and owner PRs, or disposable logins on other PRs.
@@ -44,6 +46,7 @@ jobs:
     outputs:
       rhizome_sha: ${{ steps.shared_refs.outputs.rhizome_sha }}
       oosync_sha: ${{ steps.shared_refs.outputs.oosync_sha }}
+      skip_e2e: ${{ steps.staging_only.outputs.skip_e2e }}
     runs-on: ubuntu-latest
     concurrency:
       group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-quality-${{ github.ref }}
@@ -52,6 +55,22 @@ jobs:
     steps:
       - name: Checkout TuneTrees
         uses: actions/checkout@v5
+
+      - name: Check for a staging troubleshooting push
+        id: staging_only
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          !github.event.forced && !github.event.created &&
+          github.event.head_commit.committer.username != 'web-flow'
+        shell: bash
+        run: |
+          # Read the real parent headers even with a shallow checkout.
+          parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p')
+          message=$(git log -1 --format=%B)
+          if [[ "$parents" =~ ^[0-9a-f]{40}$ && "$message" == *$'\n[skip-e2e]' ]]; then
+            echo "skip_e2e=true" >> "$GITHUB_OUTPUT"
+            echo "Staging only. Skipping Playwright shards and offline PWA tests. No production promotion proof." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v5
@@ -139,6 +158,7 @@ jobs:
     name: Run Playwright Tests
     runs-on: ubuntu-latest
     needs: [quality]
+    if: needs.quality.outputs.skip_e2e != 'true'
     concurrency:
       group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-e2e-${{ github.ref }}-${{ matrix.shard }}
       cancel-in-progress: true
@@ -508,6 +528,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [quality]
+    if: needs.quality.outputs.skip_e2e != 'true'
     concurrency:
       group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-pwa-${{ github.ref }}
       cancel-in-progress: true
@@ -819,8 +840,16 @@ jobs:
   # --------------------------------------------------------------------------
   validate-staging-refresh:
     name: Check the refresh vault, connections and invitations
-    needs: [test-unit, test, test-pwa-offline]
-    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [quality, test-unit, test, test-pwa-offline]
+    # Accept only the two deliberate skips. Failed or cancelled tests always block staging.
+    if: >-
+      !cancelled() && inputs.diagnostics != true && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.quality.result == 'success' && needs.test-unit.result == 'success' &&
+      ((needs.quality.outputs.skip_e2e != 'true' &&
+        needs.test.result == 'success' && needs.test-pwa-offline.result == 'success') ||
+       (needs.quality.outputs.skip_e2e == 'true' &&
+        needs.test.result == 'skipped' && needs.test-pwa-offline.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -862,9 +891,13 @@ jobs:
     name: Deploy staging
     outputs:
       attempt: ${{ steps.deployed.outputs.attempt }}
+      browser_tests_passed: ${{ needs.test.result == 'success' && needs.test-pwa-offline.result == 'success' }}
     runs-on: ubuntu-latest
-    needs: validate-staging-refresh
-    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [validate-staging-refresh, test, test-pwa-offline]
+    if: >-
+      !cancelled() && inputs.diagnostics != true && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.validate-staging-refresh.result == 'success'
     environment:
       name: staging
       deployment: false
@@ -965,7 +998,10 @@ jobs:
     outputs:
       attempt: ${{ steps.refreshed.outputs.attempt }}
     needs: deploy-staging
-    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: >-
+      !cancelled() && inputs.diagnostics != true && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      needs.deploy-staging.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -1009,9 +1045,11 @@ jobs:
         run: *record-attempt
 
   verify-staging:
-    name: Verify refreshed staging and record promotion proof
+    name: Verify refreshed staging
     needs: [deploy-staging, refresh-staging]
-    if: inputs.diagnostics != true && github.ref == 'refs/heads/main' && needs.refresh-staging.result == 'success'
+    if: >-
+      !cancelled() && inputs.diagnostics != true && github.ref == 'refs/heads/main' &&
+      needs.deploy-staging.result == 'success' && needs.refresh-staging.result == 'success'
     runs-on: ubuntu-latest
     environment:
       name: staging
@@ -1049,6 +1087,7 @@ jobs:
           }
 
       - name: Create successful staging Deployment record
+        if: success() && needs.deploy-staging.outputs.browser_tests_passed == 'true'
         run: |
           set -euo pipefail
 

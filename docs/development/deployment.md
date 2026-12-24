@@ -50,6 +50,24 @@ the failed jobs cannot produce promotion proof.
 See [Staging data and accounts](staging-refresh.md) for the separate main-only
 refresh, invitation process, and checks required before promotion.
 
+### Troubleshoot a deployment on main
+
+For a deployment-only fix pushed directly to `main`, put `[skip-e2e]` on
+its own final line in the **last commit's body**. Keep the subject separate.
+Only the tip commit is checked. Pull request runs, merge commits, GitHub
+web-flow commits and manual workflow runs ignore the marker.
+
+This skips the four Playwright shards and offline PWA job, including their
+local Supabase schema and goal seed checks. Quality checks,
+unit tests, refresh validation, staging deployment, **staging data refresh**
+and staging smoke tests still run. A successful shortened run creates no
+production promotion proof.
+
+To qualify the same commit for production while it is still the tip of
+`main`, select **CI - Tests → Run workflow** on `main` with diagnostics off.
+Re-running the marked push repeats the shortcut. The next unmarked push
+runs the full suite automatically.
+
 ## Manual Production Promotion
 
 Use this runbook to promote an already-verified staging build to production. Do not use it to introduce new code: the production deploy must use the exact `main` commit SHA that already passed the staging deploy job.
