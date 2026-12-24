@@ -218,7 +218,9 @@ async function verifyJwtWithSupabase(
   }
 
   const response = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
-    redirect: "error",
+    // Our Workers compatibility date rejects "error". Never forward these
+    // credentials to a redirect target. The response.ok check rejects 3xx.
+    redirect: "manual",
     headers: {
       Authorization: `Bearer ${token}`,
       apikey: env.SUPABASE_SERVICE_ROLE_KEY,

@@ -92,6 +92,29 @@ describe("staging session checks", () => {
       expect(generated.fetch).toHaveBeenCalledOnce();
     }
   );
+  it("rejects Auth redirects without forwarding credentials", async () => {
+    const { env } = staging();
+    const auth = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json(
+          { id: owner },
+          { status: 302, headers: { Location: "https://other.example.org/" } }
+        )
+      );
+    vi.stubGlobal("fetch", auth);
+    const response = await worker.fetch!(
+      request("POST", "/api/sync"),
+      env,
+      {} as ExecutionContext
+    );
+    expect(auth).toHaveBeenCalledExactlyOnceWith(
+      "https://stage.example.org/auth/v1/user",
+      expect.objectContaining({ redirect: "manual" })
+    );
+    expect(response.status).toBe(401);
+    expect(generated.fetch).not.toHaveBeenCalled();
+  });
   it("rejects a ban even when Auth still returns the account", async () => {
     const { env } = staging();
     vi.stubGlobal(

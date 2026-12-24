@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-/** Compare or copy rhythm assets between R2 buckets without logging provider responses. */
+/** Compare or copy rhythm assets between R2 buckets without logging raw provider responses. */
 import { createHash, createHmac } from "node:crypto";
 import process from "node:process";
 
@@ -8,6 +8,20 @@ const DEFAULT_TARGET_BUCKET = "tunetrees-rhythm-assets-staging";
 const SERVICE = "s3";
 const REGION = "auto";
 const EMPTY_HASH = hashHex("");
+// R2 uses HTTP 403 for both permission and signature failures. Messages and
+// other XML fields can include request details, so only report known codes.
+const safeErrorCodes = new Set([
+  "AccessDenied",
+  "ExpiredRequest",
+  "ExpiredToken",
+  "InvalidAccessKeyId",
+  "InvalidToken",
+  "NoSuchBucket",
+  "NotEntitled",
+  "RequestTimeTooSkewed",
+  "SignatureDoesNotMatch",
+  "Unauthorized",
+]);
 
 function env(name, fallback = "") {
   return process.env[name]?.trim() || fallback;
@@ -167,6 +181,11 @@ async function responseText(response) {
   }
 }
 
+function r2Failure(status, body) {
+  const code = xmlText(body, "Code").trim();
+  return safeErrorCodes.has(code) ? `${status} (${code})` : String(status);
+}
+
 async function listObjects(context, bucket, prefix = "") {
   const objects = [];
   let continuationToken;
@@ -183,7 +202,9 @@ async function listObjects(context, bucket, prefix = "") {
     });
     const body = await responseText(response);
     if (!response.ok) {
-      throw new Error(`ListObjectsV2 failed for ${bucket}: ${response.status}`);
+      throw new Error(
+        `ListObjectsV2 failed for ${bucket}: ${r2Failure(response.status, body)}`
+      );
     }
     for (const match of body.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
       const content = match[1];
@@ -240,7 +261,7 @@ async function copyObject(context, sourceBucket, targetBucket, key) {
   const body = await responseText(response);
   if (!response.ok || !body.trimEnd().endsWith("</CopyObjectResult>")) {
     throw new Error(
-      `CopyObject failed for ${sourceBucket}/${key} -> ${targetBucket}/${key}: ${response.status}`
+      `CopyObject failed for ${sourceBucket}/${key} -> ${targetBucket}/${key}: ${r2Failure(response.status, body)}`
     );
   }
 }
