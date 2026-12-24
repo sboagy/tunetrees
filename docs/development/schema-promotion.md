@@ -129,10 +129,12 @@ Never erase staging or blindly delete history to clear this check. Unrecorded
 changes to triggers and functions still require review.
 
 Validate the migrated staging database with the staging template. The scope passes its database URL to codegen as `OOSYNC_DATABASE_URL` and fails if the URL is missing.
+Run the check through npm so the generator can find the project's Biome executable.
+The `--ignore-scripts` flag skips pre- and post-check hooks in this environment.
 
 ```sh
 PGMAX_PIPELINE=1 node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
-  node_modules/.bin/tsx node_modules/oosync/src/codegen-schema.ts --check
+  npm --ignore-scripts run codegen:schema:check
 npm run typecheck
 ```
 

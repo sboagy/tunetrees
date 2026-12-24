@@ -927,7 +927,7 @@ jobs:
           PGMAX_PIPELINE: "1"
         run: |
           node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
-            node_modules/.bin/tsx node_modules/oosync/src/codegen-schema.ts --check
+            npm --ignore-scripts run codegen:schema:check
           npm run typecheck
 
       - name: Verify staging Worker dry run
