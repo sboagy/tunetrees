@@ -122,7 +122,13 @@ check(env.PGSSLMODE === "verify-full" && env.PGSSLROOTCERT.endsWith("/config/sup
 check(sql.startsWith("BEGIN READ ONLY;") || path.endsWith("check_refresh_reader.sql"));
 check(sql.trimEnd().endsWith("ROLLBACK;"));
 check(!/INSERT INTO|TRUNCATE TABLE|DELETE FROM|COPY |@/i.test(sql));
+const history = sql.includes("supabase_migrations.schema_migrations");
+if (history) {
+  check(!sql.includes("LOCK TABLE"));
+  check(sql.includes("Unexpected staging migration history"));
+}
 const step = path.endsWith("check_refresh_reader.sql") ? "reader" :
+  history ? "history" :
   sql.includes("user_profile") ? "invite" : "connect";
 fs.appendFileSync(file, env.PGUSER + " " + step + "\\n");
 const count = fs.readFileSync(file, "utf8").trim().split("\\n").length;
@@ -167,6 +173,7 @@ test("reject malformed or unsafe settings before any connection", async (t) => {
 const calls = [
   "tt_refresh_reader connect",
   "postgres connect",
+  "postgres history",
   "tt_refresh_reader reader",
   "tt_refresh_reader invite",
 ];
@@ -174,6 +181,7 @@ for (const [index, failure] of [
   null,
   "production connection",
   "staging connection",
+  "staging migration history",
   "reader check",
   "confirm all invitations",
 ].entries()) {

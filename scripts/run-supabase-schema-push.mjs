@@ -140,16 +140,47 @@ async function ensureMigrationTable(sql) {
   `;
 }
 
-async function getRemoteMigrationVersions(sql) {
+// Staging shares a ledger with CubeFSRS. These records are history only,
+// never migrations to apply. Keep the deployment and restore checks in sync.
+export const reviewedStagingHistory = [
+  ["20260315000001", "cubefsrs_schema"],
+  ["20260323000002", "enable_incremental_sync"],
+  // Retired in 3e5b099d. Anonymous sign-in is a Supabase Auth setting.
+  ["20260707120000", "enable_anonymous_sign_ins"],
+];
+
+async function getRemoteMigrationHistory(sql, targetEnv) {
   const [table] =
     await sql`SELECT to_regclass('supabase_migrations.schema_migrations') AS name`;
-  if (!table.name) return new Set();
-  const rows = await sql`
+  if (!table.name) return [];
+  if (targetEnv === "staging") {
+    return sql`SELECT version, name FROM supabase_migrations.schema_migrations ORDER BY version`;
+  }
+  return sql`
     SELECT version
     FROM supabase_migrations.schema_migrations
     ORDER BY version
   `;
-  return new Set(rows.map((row) => row.version));
+}
+
+function classifyRemoteHistory(rows, localMigrations, targetEnv) {
+  const local = new Set(localMigrations.map((row) => row.version));
+  const reviewed = [];
+  const remoteOnly = [];
+  for (const { version, name } of rows) {
+    if (local.has(version)) continue;
+    if (
+      targetEnv === "staging" &&
+      reviewedStagingHistory.some(
+        ([id, label]) => version === id && name === label
+      )
+    ) {
+      reviewed.push(version);
+    } else {
+      remoteOnly.push(version);
+    }
+  }
+  return { reviewed, remoteOnly };
 }
 
 export function requireKnownHistory(remoteOnly) {
@@ -171,18 +202,23 @@ async function applyPendingMigrations(databaseUrl, targetEnv, mode) {
 
   try {
     const localMigrations = await getLocalMigrations();
-    const remoteVersions = await getRemoteMigrationVersions(sql);
+    const rows = await getRemoteMigrationHistory(sql, targetEnv);
+    const remoteVersions = new Set(rows.map((row) => row.version));
     const pendingMigrations = localMigrations.filter(
       ({ version }) => !remoteVersions.has(version)
     );
 
-    const localVersions = new Set(localMigrations.map((row) => row.version));
-    const remoteOnly = [...remoteVersions].filter(
-      (version) => !localVersions.has(version)
+    const { reviewed, remoteOnly } = classifyRemoteHistory(
+      rows,
+      localMigrations,
+      targetEnv
     );
     const summary = [
       `Recorded: ${remoteVersions.size} migrations`,
       `Pending: ${pendingMigrations.map((row) => row.version).join(", ") || "none"}`,
+      ...(reviewed.length
+        ? [`Reviewed staging history: ${reviewed.join(", ")}`]
+        : []),
       `Remote only: ${remoteOnly.map((v) => (/^\d+$/.test(v) ? v : "unrecognized version")).join(", ") || "none"}`,
     ].join("\n");
     console.log(summary);

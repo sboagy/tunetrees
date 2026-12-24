@@ -106,10 +106,23 @@ The staging deploy job must run `npm run db:staging:schema:push` before:
 
 The `staging` Deployment proof means this exact SHA passed against the migrated staging database.
 
-Automatic main deployments reject remote-only versions before applying migrations.
-The refresh checks again under a lock before clearing data. The checked-in
-`20260217000000` baseline is included. Run `npm run db:staging:schema:preflight`
-to inspect recorded versions. For an unexpected version, compare the branch SQL
+Automatic main deployments check the staging migration history during read-only
+validation, before applying migrations and again under a lock before clearing
+data. Active TuneTrees migrations match by version, including the checked-in
+`20260217000000` baseline. Staging also recognizes three historical records
+by exact version and name in `scripts/run-supabase-schema-push.mjs`.
+
+| Version | Name | Reason |
+| --- | --- | --- |
+| `20260315000001` | `cubefsrs_schema` | CubeFSRS shares the staging database. |
+| `20260323000002` | `enable_incremental_sync` | CubeFSRS introduced shared sync objects. |
+| `20260707120000` | `enable_anonymous_sign_ins` | TuneTrees retired this migration in `3e5b099d`. Supabase Auth settings control anonymous sign-in. |
+
+These entries are optional. The check neither applies their SQL nor edits the
+ledger. A missing or different name on one of these versions blocks automatic
+deployment, as does any other unknown version. Run
+`npm run db:staging:schema:preflight` to distinguish reviewed history from
+unexpected remote-only versions. For an unexpected version, compare the branch SQL
 and the actual staging objects with main. Land the reviewed migration or have
 the database owner reconcile its effects and history before retrying all jobs.
 Never erase staging or blindly delete history to clear this check. Unrecorded

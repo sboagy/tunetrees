@@ -10,6 +10,7 @@ import {
   loadRefreshConfig,
   RefreshConfigError,
   runPsql,
+  stagingHistoryPreflightSql,
 } from "./refresh-staging-db.mjs";
 import { resolveExecutable } from "./resolve-executable.mjs";
 
@@ -118,6 +119,13 @@ export async function validateRefresh(settings) {
       () => runPsql(url, "-", label, "BEGIN READ ONLY; SELECT 1; ROLLBACK;\n")
     );
   }
+  const historySql = await stagingHistoryPreflightSql();
+  await checkDatabase(
+    "staging migration history",
+    "Cannot verify staging migration history. Run npm run db:staging:schema:preflight to inspect remote-only versions.",
+    () =>
+      runPsql(targetDatabaseUrl, "-", "staging migration history", historySql)
+  );
   await checkDatabase(
     "production reader permissions",
     "Production reader check failed. Review tt_refresh_reader and sql_scripts/check_refresh_reader.sql.",

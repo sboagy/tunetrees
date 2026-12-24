@@ -56,7 +56,8 @@ as the automatic check. Keep the service token off developer machines.
 
 The check names missing or unreadable fields and stops before opening a
 database connection if the settings are invalid. It verifies both connections
-over TLS, runs the reader permission check and compares each personal
+over TLS, checks [staging migration history](schema-promotion.md#staging)
+in a read-only transaction, runs the reader permission check and compares each personal
 invitation with an active production profile. Only the matching result leaves
 the database. An empty invitation list is allowed and reported explicitly.
 Check a failed invitation against the UUID and email in the same profile.

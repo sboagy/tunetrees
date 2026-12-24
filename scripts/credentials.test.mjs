@@ -401,7 +401,7 @@ test("CI captures only selected Supabase fields and drops failure diagnostics", 
   assert.match(result.logs, /Could not read local Supabase status/);
 });
 
-test("read-only migration check compares versions without writing or invoking a CLI", (t) => {
+function migrationFixture(t, rows, allowSetup = false) {
   const f = fixture(t);
   const dir = join(f.cwd, "supabase/migrations");
   mkdirSync(dir, { recursive: true });
@@ -417,13 +417,20 @@ test("read-only migration check compares versions without writing or invoking a 
     async function sql(parts){
       const query=parts[0].trim();
       if(query.startsWith("SELECT to_regclass"))return [{name:"history"}];
-      if(query.startsWith("SELECT version"))return [{version:"20251010101010"}];
+      if(query.startsWith("SELECT version, name"))return ${JSON.stringify(rows)};
+      if(${allowSetup} && /^(CREATE SCHEMA|CREATE TABLE|ALTER TABLE)/.test(query))return [];
       process.exit(88);
     }
+    sql.unsafe=async()=>process.exit(88);
     sql.end=async()=>{};
     return sql;
   };`
   );
+  return { f, script };
+}
+
+test("read-only migration check compares versions without writing or invoking a CLI", (t) => {
+  const { f, script } = migrationFixture(t, [{ version: "20251010101010" }]);
   const summary = join(f.cwd, "summary");
   const result = f.run(script, ["--env", "staging", "--preflight-only"], {
     DATABASE_URL: connection,
@@ -437,6 +444,54 @@ test("read-only migration check compares versions without writing or invoking a 
   assert.doesNotMatch(report, /synthetic-|postgresql:\/\//);
   assert.match(report, /preflight only/);
 });
+
+const stagedHistory = [
+  { version: "20261111101010", name: "example" },
+  { version: "20260315000001", name: "cubefsrs_schema" },
+  { version: "20260323000002", name: "enable_incremental_sync" },
+  { version: "20260707120000", name: "enable_anonymous_sign_ins" },
+];
+
+test("staging recognizes reviewed migration pairs without replaying them", (t) => {
+  const { f, script } = migrationFixture(t, stagedHistory, true);
+  const result = f.run(
+    script,
+    ["--env", "staging", "--require-known-history"],
+    {
+      DATABASE_URL: connection,
+      SUPABASE_URL: "https://stage.supabase.co",
+    }
+  );
+  assert.equal(result.status, 0, result.logs);
+  assert.match(result.logs, /Pending: none/);
+  assert.match(result.logs, /Remote only: none/);
+  assert.match(
+    result.logs,
+    /Reviewed staging history: 20260315000001, 20260323000002, 20260707120000/
+  );
+});
+
+for (const row of [
+  { version: "20260315000001", name: "enable_incremental_sync" },
+  { version: "20260323000002", name: null },
+  { version: "20260707120000", name: "synthetic-wrong" },
+  { version: "20261223112345", name: "cubefsrs_schema" },
+]) {
+  test(`reject unreviewed staging history ${row.version} before writes`, (t) => {
+    const { f, script } = migrationFixture(t, [row]);
+    const result = f.run(
+      script,
+      ["--env", "staging", "--require-known-history"],
+      {
+        DATABASE_URL: connection,
+        SUPABASE_URL: "https://stage.supabase.co",
+      }
+    );
+    assert.equal(result.status, 1, result.logs);
+    assert.ok(result.logs.includes(`Remote only: ${row.version}`));
+    assert.match(result.logs, /Reconcile remote-only/);
+  });
+}
 
 test("staging smoke resolves and masks only the required staging fields", (t) => {
   const f = fixture(t);

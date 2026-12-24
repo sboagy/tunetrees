@@ -20,7 +20,10 @@ import {
   stagingAccounts,
 } from "./lib/staging-accounts.mjs";
 import { orderStagingCopyBlocks } from "./lib/staging-restore-order.mjs";
-import { getLocalMigrations } from "./run-supabase-schema-push.mjs";
+import {
+  getLocalMigrations,
+  reviewedStagingHistory,
+} from "./run-supabase-schema-push.mjs";
 
 const STAGING_EMAIL_DOMAIN = "staging.invalid";
 const EMAIL_REGEX = String.raw`[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}`;
@@ -456,24 +459,42 @@ export function checkRefreshReader(sourceDatabaseUrl) {
   );
 }
 
-// Use only numeric versions from file names. Caller owns the restore transaction.
-export async function restoreHistoryGuardSql() {
+// The read-only preflight and the locked restore check the same rows.
+async function stagingHistorySql() {
   const files = await getLocalMigrations(
     join(import.meta.dirname, "../supabase/migrations")
   );
   if (!files.length)
     throw new RefreshConfigError("No migration versions found.");
   const versions = files.map(({ version }) => `'${version}'`).join(", ");
+  const reviewed = reviewedStagingHistory
+    .map(([id, name]) => `(${sqlLiteral(id)}, ${sqlLiteral(name)})`)
+    .join(", ");
   return `
-LOCK TABLE supabase_migrations.schema_migrations IN SHARE MODE;
 DO $history$
 BEGIN
-  IF EXISTS (SELECT FROM supabase_migrations.schema_migrations
-             WHERE version NOT IN (${versions})) THEN
+  IF EXISTS (
+    SELECT FROM supabase_migrations.schema_migrations AS history
+    WHERE history.version NOT IN (${versions})
+      AND NOT EXISTS (
+        SELECT FROM (VALUES ${reviewed}) AS reviewed(version, name)
+        WHERE reviewed.version = history.version AND reviewed.name = history.name
+      )
+  ) THEN
     RAISE EXCEPTION 'Unexpected staging migration history';
   END IF;
 END;
 $history$;`;
+}
+
+export async function stagingHistoryPreflightSql() {
+  return `BEGIN READ ONLY;\n${await stagingHistorySql()}\nROLLBACK;\n`;
+}
+
+// Caller owns the restore transaction and holds this lock through commit.
+export async function restoreHistoryGuardSql() {
+  return `LOCK TABLE supabase_migrations.schema_migrations IN SHARE MODE;
+${await stagingHistorySql()}`;
 }
 
 async function main() {

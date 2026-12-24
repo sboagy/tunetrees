@@ -806,8 +806,8 @@ skip deployment, and encrypt each shard before upload for one day.
 
 Before staging deployment, CI on main runs the same read-only script as
 the manual **Validate staging refresh** workflow. It reads seven fields from the refresh vault, verifies
-both TLS connections, checks reader privileges and matches invitations
-against active production profiles. A manual run ends after validation.
+both TLS connections, checks staging migration history and reader privileges,
+and matches invitations against active production profiles. A manual run ends after validation.
 Both the validation and restore jobs use the main-only `staging-refresh`
 environment. The restore uses `op run` directly for a
 single command. Neither the restricted production database login nor the
@@ -819,8 +819,10 @@ application data only. It reconstructs staging users from profile and rhythm
 pattern owner UUIDs, cleans up profile data, synthesizes email identities and
 validates the result in the restore transaction. A separate staging job must
 pass smoke tests for the same revision and run attempt as deployment and
-refresh before it can issue promotion proof. Main rejects remote-only
-migration versions before migration and checks again before restoring data.
+refresh before it can issue promotion proof. Main rejects unrecognized
+staging history before applying migrations and checks again under a lock
+before restoring data. The [reviewed staging records](docs/development/schema-promotion.md#staging)
+match by version and name and are never replayed.
 The staging Worker requires live Supabase sessions for sync, Google token
 exchange and media, so a rebuilt user ID cannot revive an earlier login.
 

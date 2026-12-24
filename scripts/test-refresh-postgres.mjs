@@ -13,6 +13,7 @@ import {
   restoreHistoryGuardSql,
   sanitizeAndValidateSql,
   seedAccountsSql,
+  stagingHistoryPreflightSql,
 } from "./refresh-staging-db.mjs";
 import { resolveExecutable } from "./resolve-executable.mjs";
 
@@ -33,10 +34,16 @@ ${removed}\tformer@example.org
 `;
 const seed = seedAccountsSql(stagingAccountRows(dump, accounts).rows);
 const guard = await restoreHistoryGuardSql();
+const preflight = await stagingHistoryPreflightSql();
 const setup = `
 CREATE SCHEMA supabase_migrations;
-CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY);
-INSERT INTO supabase_migrations.schema_migrations VALUES ('20260217000000');
+CREATE TABLE supabase_migrations.schema_migrations(version text PRIMARY KEY, name text);
+INSERT INTO supabase_migrations.schema_migrations VALUES
+  ('20260217000000', NULL),
+  ('20260315000001', 'cubefsrs_schema'),
+  ('20260323000002', 'enable_incremental_sync'),
+  ('20260707120000', 'enable_anonymous_sign_ins');
+${preflight}
 CREATE TABLE public.sync_change_log (
   table_name text PRIMARY KEY, changed_at text, revision bigint,
   last_removal_revision bigint, history_id uuid
@@ -100,6 +107,18 @@ ${dump.replace("owner@example.org", "wrong@example.org")}
 ${sanitizeAndValidateSql()}
 `;
 
+// Exercise each rejection in a transaction that must roll back on error.
+function expectHistoryRejection(change) {
+  return `if psql -Xq -1 -v ON_ERROR_STOP=1 -f - 2>"$dir/error" <<'DRIFT'
+${change}
+${guard}
+DRIFT
+then
+  exit 1
+fi
+grep -q 'Unexpected staging migration history' "$dir/error"`;
+}
+
 // A failed psql -1 invocation must leave the previously verified accounts intact.
 const input = `set -euo pipefail
 dir=$(mktemp -d)
@@ -111,14 +130,9 @@ psql -Xq -v ON_ERROR_STOP=1 -f - <<'SUCCESS'
 ${setup}
 ${verify}
 SUCCESS
-if psql -Xq -1 -v ON_ERROR_STOP=1 -f - 2>"$dir/error" <<'DRIFT'
-INSERT INTO supabase_migrations.schema_migrations VALUES ('99991231235959');
-${guard}
-DRIFT
-then
-  exit 1
-fi
-grep -q 'Unexpected staging migration history' "$dir/error"
+${expectHistoryRejection("INSERT INTO supabase_migrations.schema_migrations VALUES ('99991231235959', 'cubefsrs_schema');")}
+${expectHistoryRejection("UPDATE supabase_migrations.schema_migrations SET name = 'wrong' WHERE version = '20260323000002';")}
+${expectHistoryRejection("UPDATE supabase_migrations.schema_migrations SET name = NULL WHERE version = '20260707120000';")}
 if psql -Xq -1 -v ON_ERROR_STOP=1 -f - 2>"$dir/error" <<'MISMATCH'
 ${mismatch}
 MISMATCH
