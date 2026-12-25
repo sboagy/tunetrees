@@ -41,6 +41,7 @@ import { toast } from "solid-sonner";
 import { SyncRecoveryDialog } from "@/components/auth/SyncRecoveryDialog";
 import { useGroupsDialog } from "@/contexts/GroupsDialogContext";
 import { useUserSettingsDialog } from "@/contexts/UserSettingsDialogContext";
+import { canOpenPracticeAssistant } from "@/lib/ai/availability";
 import { getOutboxStats } from "@/lib/sync";
 import { useAuth } from "../../lib/auth/AuthContext";
 import { useCurrentRepertoire } from "../../lib/context/CurrentRepertoireContext";
@@ -741,15 +742,9 @@ export const TopNav: Component = () => {
   const [pendingDeleteCount, setPendingDeleteCount] = createSignal(0);
   const [forceSyncUpBusy, setForceSyncUpBusy] = createSignal(false);
 
-  const canOpenAssistant = createMemo(() => {
-    const tab = new URLSearchParams(location.search).get("tab");
-    return (
-      tab === "catalog" ||
-      tab === "repertoire" ||
-      tab === "practice" ||
-      tab === "analysis"
-    );
-  });
+  const canOpenAssistant = createMemo(() =>
+    canOpenPracticeAssistant(location.search)
+  );
 
   const handleOpenAssistant = () => {
     globalThis.dispatchEvent(new CustomEvent("tt-open-ai-assistant"));

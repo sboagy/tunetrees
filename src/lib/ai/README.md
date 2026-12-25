@@ -1,5 +1,9 @@
 # AI Practice Assistant
 
+The assistant is off by default. Set `VITE_ENABLE_PRACTICE_ASSISTANT=true`
+at build time to restore the navigation button and drawer. This flag controls
+the client UI only. It does not change the deployed Supabase function.
+
 A conversational AI assistant powered by Google Gemini that helps users manage their musical repertoire through natural language.
 
 ## Features
