@@ -11,6 +11,7 @@ import { LoaderCircle, MessageCircle, Music, Send, X } from "lucide-solid";
 import type { Component } from "solid-js";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { toast } from "solid-sonner";
+import { isPracticeAssistantEnabled } from "../../lib/ai/availability";
 import { useChat } from "../../lib/ai/context";
 import { executeToolCall } from "../../lib/ai/tool-executor";
 import { useAuth } from "../../lib/auth/AuthContext";
@@ -39,6 +40,8 @@ function getMessageClass(role: string): string {
 }
 
 export const AIChatDrawer: Component<AIChatDrawerProps> = (props) => {
+  if (!isPracticeAssistantEnabled()) return null;
+
   const { state, sendMessage, clearMessages, addMessage } = useChat();
   const { localDb, user } = useAuth();
   const [input, setInput] = createSignal("");
