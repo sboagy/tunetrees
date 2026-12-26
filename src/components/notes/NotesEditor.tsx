@@ -1,3 +1,4 @@
+/** Edit rich text notes and map managed attachments between display and saved URLs. */
 import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import { Jodit } from "jodit";
 import { useAuth } from "@/lib/auth/AuthContext";
@@ -36,6 +37,8 @@ import {
   buildMediaUploadUrl,
   stripMediaAuthToken,
 } from "./media-auth";
+
+import { NoteMediaFeedback } from "./NoteMediaFeedback";
 
 interface NotesEditorProps {
   content: string;
@@ -771,7 +774,9 @@ export const NotesEditor: Component<NotesEditorProps> = (props) => {
         </div>
       </Show>
 
-      <textarea ref={editorRef} />
+      <NoteMediaFeedback>
+        <textarea ref={editorRef} />
+      </NoteMediaFeedback>
     </div>
   );
 };

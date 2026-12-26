@@ -241,7 +241,11 @@ npx wrangler secret put DATABASE_URL
 ### Worker Storage Bindings
 
 The note-media upload/view routes require the `TUNETREES_VAULT` R2 binding in
-`worker/wrangler.toml`.
+`worker/wrangler.toml`. Staging binds only `tunetrees-vault-staging`. The staging
+preflight rejects extra vaults and production preview targets. Confirm the deployed
+bindings after rollout. Roll back only to builds that preserve this isolation.
+The staging smoke test checks authenticated misses and owner isolation without
+writing files. It does not verify a successful upload or prove the deployed bindings.
 
 Create the configured buckets before deploying if they do not already exist:
 
