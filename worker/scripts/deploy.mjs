@@ -28,14 +28,10 @@ function run(label, command, args, env, input) {
 }
 
 function uploadSecrets(target, args, env) {
-  const names =
-    target === "staging"
-      ? workerSecrets
-      : ["SUPABASE_JWT_SECRET", ...workerSecrets];
   // Validate every required value before making the first remote change.
-  for (const key of names)
+  for (const key of workerSecrets)
     if (!process.env[key]?.trim()) throw new Error(`Missing ${key}`);
-  for (const key of names)
+  for (const key of workerSecrets)
     run(
       `${target} secret ${key}`,
       "npx",

@@ -93,7 +93,7 @@ const scopes = {
   ],
   staging: [...workerSecrets, ...cloudflare, "SUPABASE_URL"],
   dry: [...cloudflare, "SUPABASE_URL"],
-  production: [...workerSecrets, ...cloudflare, "SUPABASE_JWT_SECRET"],
+  production: [...workerSecrets, ...cloudflare],
   pages: cloudflare,
   cors: [
     ...cloudflare,
