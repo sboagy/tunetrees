@@ -140,12 +140,14 @@ for (const target of ["production", "staging"])
     console.error(input,env.CLOUDFLARE_API_TOKEN);
   `
     );
-    const result = f.run("worker/scripts/deploy.mjs", [target], {
+    const deployEnv = {
       ...worker,
       SUPABASE_URL: "https://stage.supabase.co",
       CLOUDFLARE_API_TOKEN: "synthetic-cloud",
       DATABASE_URL: connection,
-    });
+    };
+    assert.equal(scopedEnv(target, deployEnv).SUPABASE_JWT_SECRET, undefined);
+    const result = f.run("worker/scripts/deploy.mjs", [target], deployEnv);
     assert.equal(result.status, 0, result.logs);
     const calls = f.calls();
     const expected = [
@@ -153,7 +155,6 @@ for (const target of ["production", "staging"])
       "OOSYNC_CURSOR_SECRET",
       "GOOGLE_CLIENT_SECRET",
     ];
-    if (target === "production") expected.unshift("SUPABASE_JWT_SECRET");
     assert.deepEqual(
       calls.slice(0, -1).map((args) => args[3]),
       expected
