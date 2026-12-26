@@ -38,6 +38,7 @@ import {
   RemovedAudioRecording,
   UnsavedAudioPosition,
 } from "@/lib/media/audio-save-lifetime";
+import { mediaLoadError } from "@/lib/media/media-load-error";
 import { getMediaVaultBlob } from "@/lib/media/media-vault";
 import { AudioPercentageControl } from "./AudioPercentageControl";
 import type { AudioPlayerTrack } from "./AudioPlayerContext";
@@ -483,12 +484,39 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       ? { start: row.start, end: row.end }
       : null;
   });
+  const [retryingLoad, setRetryingLoad] = createSignal(false);
+  let loadVersion = 0;
+  let playbackSource = "";
+  const reportLoadFailure = async () => {
+    if (isDisposing) return;
+    const version = ++loadVersion;
+    const message = await mediaLoadError(playbackSource, "recording");
+    if (!isDisposing && version === loadVersion) {
+      setErrorMessage(message);
+      setRetryingLoad(false);
+    }
+  };
+  const retryLoad = () => {
+    if (!waveSurfer || !playbackSource || retryingLoad()) return;
+    const version = ++loadVersion;
+    setRetryingLoad(true);
+    if (!objectUrlToRevoke) {
+      playbackSource = attachMediaAuthTokenToUrl(
+        props.track.url,
+        session()?.access_token
+      );
+    }
+    // WaveSurfer may also emit an error before the load promise rejects.
+    void waveSurfer.load(playbackSource).catch(() => {
+      if (version === loadVersion) return reportLoadFailure();
+    });
+  };
   const transport = createAudioTransport(
     () => waveSurfer,
     duration,
     activeLoop,
     loopEnabled,
-    setErrorMessage,
+    () => void reportLoadFailure(),
     () => recordPosition(transport.head()),
     countInEnabled
   );
@@ -1264,9 +1292,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
     void (async () => {
       const accessToken = session()?.access_token;
-      const networkSourceUrl = accessToken
-        ? attachMediaAuthTokenToUrl(props.track.url, accessToken)
-        : props.track.url;
+      const networkSourceUrl = attachMediaAuthTokenToUrl(
+        props.track.url,
+        accessToken
+      );
       let pinnedBlob: Blob | null = null;
       try {
         pinnedBlob = await getMediaVaultBlob(props.track.url);
@@ -1286,6 +1315,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       }
 
       const sourceUrl = nextObjectUrl ?? networkSourceUrl;
+      playbackSource = sourceUrl;
 
       if (pinnedBlob) {
         objectUrlToRevoke = sourceUrl;
@@ -1350,6 +1380,9 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         setDuration(
           waveSurfer?.getDuration() || props.track.durationSeconds || 0
         );
+        ++loadVersion;
+        setErrorMessage(null);
+        setRetryingLoad(false);
         setIsReady(true);
         installMediaControls();
         applyZoom();
@@ -1404,7 +1437,12 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         };
       });
 
-      waveSurfer.on("play", transport.mediaPlay);
+      waveSurfer.on("play", () => {
+        ++loadVersion;
+        setErrorMessage(null);
+        setRetryingLoad(false);
+        transport.mediaPlay();
+      });
       waveSurfer.on("pause", () =>
         transport.mediaPause(audioElement?.ended === true)
       );
@@ -1432,10 +1470,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         }
         waveformReleased = false;
       });
-      waveSurfer.on("error", (error) => {
-        const message = error instanceof Error ? error.message : String(error);
-        setErrorMessage(message);
-      });
+      waveSurfer.on("error", () => void reportLoadFailure());
 
       regionsPlugin.on("region-created", (region) => {
         if (isRestoringRegions || isDisposing) {
@@ -1497,10 +1532,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         releaseLoop();
         transport.choose(region.start);
       });
-    })().catch((error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      setErrorMessage(message);
-    });
+    })().catch(reportLoadFailure);
 
     document.addEventListener("keydown", handleAnnotationHotkeys);
     document.addEventListener("keydown", handleTransportHotkeys);
@@ -1704,9 +1736,23 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         </div>
       </Show>
       <Show when={errorMessage()}>
-        <p class="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300">
+        <div
+          role="alert"
+          class="rounded-md border border-destructive px-3 py-2 text-sm text-destructive"
+        >
           {errorMessage()}
-        </p>
+          <Show when={waveSurfer && playbackSource && !isReady()}>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={retryingLoad()}
+              onClick={retryLoad}
+            >
+              {retryingLoad() ? "Retrying…" : "Retry"}
+            </Button>
+          </Show>
+        </div>
       </Show>
 
       <div class="grid grow gap-3 @[52rem]:grid-cols-[minmax(0,1fr)_21rem]">

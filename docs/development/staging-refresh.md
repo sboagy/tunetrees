@@ -6,6 +6,14 @@ produce promotion proof.
 Manual branch deployments reuse current staging data. Run those workflows
 from main and deploy only reviewed revisions.
 
+## Media after refresh
+
+Copied notes and audio references can name production files. Refresh does not
+copy private vault objects. Staging reads only its own vault, so missing files
+return 404. Check the original recording in production. Do not restore the
+production binding to fix missing staging media. Application rhythm samples
+are copied separately. BYOS destinations can still be present in copied profiles.
+
 ## Configure the refresh
 
 1. Create a dedicated PostgreSQL login named `tt_refresh_reader` for the
@@ -113,7 +121,7 @@ aborts the restore. Every other copied user gets a banned account with an
 invalid email and no password. Rebuilding accounts resets staging sessions.
 After a successful refresh the staging Worker checks each supplied session
 with Supabase Auth for sync, Google token exchange, uploads and media reads
-(including HEAD and production fallback). Old tokens lose Worker access even
+(including HEAD and range requests). Old tokens lose Worker access even
 when the same UUID is re-created. Retained invitees sign in again. A removed
 invitee cannot use a new signup to recover the old UUID. Fresh signups get
 their own session. For immediate removal, revoke access and sessions separately.

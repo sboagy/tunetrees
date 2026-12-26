@@ -1,3 +1,4 @@
+/** Pin upcoming legacy audio locally without disturbing private provider caches. */
 import { sql } from "drizzle-orm";
 import { attachMediaAuthTokenToUrl } from "@/components/notes/media-auth";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
@@ -93,11 +94,13 @@ export async function syncPinnedAudioVault({
 
     const response = await fetch(attachMediaAuthTokenToUrl(url, accessToken));
     if (!response.ok) {
-      console.warn(
-        "[audio-lookahead] Failed to pin audio reference:",
-        url,
-        response.status
-      );
+      // A refreshed staging reference can legitimately have no local object.
+      if (response.status !== 404) {
+        console.warn(
+          "[audio-lookahead] Failed to pin audio reference:",
+          response.status
+        );
+      }
       continue;
     }
 

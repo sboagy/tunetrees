@@ -35,16 +35,14 @@ function request(
 
 function staging() {
   const bucket = { get: vi.fn(), head: vi.fn() };
-  const fallback = { get: vi.fn(), head: vi.fn() };
   const env = {
     REQUIRE_LIVE_SESSION: "true",
     SUPABASE_URL: "https://stage.example.org",
     SUPABASE_SERVICE_ROLE_KEY: "fixture",
     GOOGLE_CLIENT_SECRET: "fixture",
     TUNETREES_VAULT: bucket as unknown as R2Bucket,
-    TUNETREES_PRODUCTION_VAULT: fallback as unknown as R2Bucket,
   };
-  return { bucket, fallback, env };
+  return { bucket, env };
 }
 
 describe("staging session checks", () => {
@@ -59,7 +57,7 @@ describe("staging session checks", () => {
     ["POST", "/api/sync"],
     ["POST", "/api/byos/google/token"],
   ] as const)("rejects removed sessions for %s %s", async (method, path) => {
-    const { bucket, fallback, env } = staging();
+    const { bucket, env } = staging();
     const auth = vi.fn().mockResolvedValue(new Response(null, { status: 403 }));
     vi.stubGlobal("fetch", auth);
     const response = await worker.fetch!(
@@ -72,10 +70,8 @@ describe("staging session checks", () => {
       "https://stage.example.org/auth/v1/user",
       expect.anything()
     );
-    for (const store of [bucket, fallback]) {
-      expect(store.get).not.toHaveBeenCalled();
-      expect(store.head).not.toHaveBeenCalled();
-    }
+    expect(bucket.get).not.toHaveBeenCalled();
+    expect(bucket.head).not.toHaveBeenCalled();
     expect(generated.fetch).not.toHaveBeenCalled();
   });
   it.each([owner, "00000000-0000-4000-8000-000000000003"])(

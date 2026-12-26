@@ -47,6 +47,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { attachMediaAuthToken } from "./media-auth";
+import { NoteMediaFeedback } from "./NoteMediaFeedback";
 import { NotesEditor } from "./NotesEditor";
 
 const ResolvedNoteContent: Component<{
@@ -95,11 +96,13 @@ const ResolvedNoteContent: Component<{
   });
 
   return (
-    <div
-      class={props.class}
-      innerHTML={resolvedHtml()}
-      data-testid={props.testId}
-    />
+    <NoteMediaFeedback>
+      <div
+        class={props.class}
+        innerHTML={resolvedHtml()}
+        data-testid={props.testId}
+      />
+    </NoteMediaFeedback>
   );
 };
 
