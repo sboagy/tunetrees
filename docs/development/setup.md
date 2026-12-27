@@ -42,6 +42,12 @@ Run the npm commands from the repository root. They select the local, staging or
 - Shared auth resets and backups require updated Rhizome scripts. Set `RHIZOME_REPO_PATH` to the trusted checkout when using multiple worktrees. Auth resets otherwise use the installed package. Use psql 15 or later for auth seeding. Staging refresh deletes its temporary dumps on completion or failure. Keep intentional backups private.
 - Run `npm run test:credentials` for isolated checks using synthetic credentials and substitute commands. These tests need no vault, database, running Worker or deployment.
 
+### Local database authorization checks
+
+With the shared local Supabase stack running and TuneTrees migrations and seeds applied, run `npm run test:rls`. The suite obtains local API settings from `supabase status` or the CI bootstrap and accepts only localhost or 127.0.0.1 on HTTP port 54321. Anonymous sign-in must be enabled. No browser, Worker or database reset is needed.
+
+The suite creates temporary Auth accounts and synthetic rows, then removes them in reverse dependency order. It checks rhythm pattern ownership, private practice drafts and media metadata, direct profile access and group roster sharing. CI runs it once on Playwright shard 1 before browser setup. Other shards run in parallel.
+
 ### Browser settings
 
 Treat every `VITE_` value as public. Keep service role keys, database URLs and OAuth client secrets out of these settings. Example public settings for local development are shown below.

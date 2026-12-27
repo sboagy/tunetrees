@@ -423,6 +423,10 @@ jobs:
         env:
           DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
 
+      - name: Verify database authorization with local Supabase clients
+        if: matrix.shard == 1
+        run: npm run test:rls
+
       - name: Check SQLite schema via Postgres introspection
         if: matrix.shard == 1
         run: npm run schema:sqlite:check
