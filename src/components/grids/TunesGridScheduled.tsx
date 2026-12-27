@@ -252,7 +252,8 @@ export const TunesGridScheduled: Component<
           />
         )}
       </Show>
-      <div class="min-h-0 flex-1">
+      {/* Keep positioned row controls below both sticky footer variants. */}
+      <div class="isolate min-h-0 flex-1">
         <Show
           when={gridReady()}
           fallback={
