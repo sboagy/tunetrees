@@ -30,6 +30,7 @@
     "goals:migrate:production": "node scripts/run-with-env.mjs \".env.prod.template\" --scope=db -- tsx scripts/migrate-goals.mjs",
     "goals:seed:create": "tsx scripts/generate-goal-seed.ts --create",
     "goals:seed:check": "tsx scripts/generate-goal-seed.ts --check",
+    "test:rls": "node scripts/test-rls.mjs",
     "test:db:tag-upsert": "tsx scripts/test-tag-upsert.mjs",
     "test:db:goals": "supabase test db --local supabase/tests/goal_configuration.test.sql",
     "test:db:practice-goals": "tsx --tsconfig tsconfig.app.json scripts/test-goal-practice-storage.mjs",
