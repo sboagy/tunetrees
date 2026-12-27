@@ -107,7 +107,11 @@ async function seed(table, values, column = "id") {
 
 async function visible(query, expected, column = "id") {
   const rows = check(await query);
-  assert.deepEqual(rows.map((row) => row[column]).sort(), [...expected].sort());
+  const compareIds = (a, b) => a.localeCompare(b);
+  assert.deepEqual(
+    rows.map((row) => row[column]).sort(compareIds),
+    [...expected].sort(compareIds)
+  );
 }
 async function denied(query) {
   const { error } = await query;
