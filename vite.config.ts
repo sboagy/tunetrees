@@ -8,7 +8,7 @@ import { VitePWA } from "vite-plugin-pwa";
 import solid from "vite-plugin-solid";
 import { sqliteMigrations } from "./scripts/vite-sqlite-migrations.ts";
 
-export default defineConfig(() => {
+export default defineConfig(({ mode }) => {
   // Determine if we should show Workbox debug logs
   const showWorkboxLogs = process.env.VITE_WORKBOX_DEBUG === "true";
   const disableHmrForE2E = process.env.VITE_DISABLE_HMR_FOR_E2E === "true";
@@ -272,6 +272,10 @@ export default defineConfig(() => {
         "**/e2e/**", // Exclude Playwright E2E tests
         // CI runs provisioning tests with Node's test runner.
         "scripts/331/*.test.mjs",
+        // Only the Worker isolation job provisions local Supabase.
+        ...(mode === "worker-isolation"
+          ? []
+          : ["scripts/331/profile-sync.test.js"]),
         // These Node suites run separately via npm run test:credentials.
         "scripts/ci-test-env.test.mjs",
         "scripts/credentials.test.mjs",

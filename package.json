@@ -32,7 +32,7 @@
     "goals:seed:check": "tsx scripts/generate-goal-seed.ts --check",
     "test:rls": "node scripts/test-rls.mjs",
     "test:db:sharing": "node scripts/test-sharing-rls.mjs",
-    "test:db:worker-isolation": "node --import tsx scripts/test-worker-isolation.mjs && vitest run scripts/331/profile-sync.test.js",
+    "test:db:worker-isolation": "node --import tsx scripts/test-worker-isolation.mjs && vitest run --mode worker-isolation scripts/331/profile-sync.test.js",
     "test:db:tag-upsert": "tsx scripts/test-tag-upsert.mjs",
     "test:db:goals": "supabase test db --local supabase/tests/goal_configuration.test.sql",
     "test:db:practice-goals": "tsx --tsconfig tsconfig.app.json scripts/test-goal-practice-storage.mjs",

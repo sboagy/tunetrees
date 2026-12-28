@@ -2,10 +2,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { credentials } from "./credentials.mjs";
+import { mockOpPath } from "./op-fixture.mjs";
 
 const staging = {
   TT_STAGING_SERVICE_ACCOUNT_TOKEN: "ops_staging",
-  OP_EXECUTABLE: process.execPath,
+  OP_EXECUTABLE: mockOpPath,
 };
 const both = {
   ...staging,
@@ -58,7 +59,7 @@ test("each lookup gets only its vault token and only the requested fields are re
       mode,
       ["database", "deployment"].includes(mode) ? staging : both,
       (cmd, [action, ref], options) => {
-        assert.equal(cmd, process.execPath);
+        assert.equal(cmd, mockOpPath);
         assert.equal(action, "read");
         assert.match(ref, /^op:\/\/TuneTrees-(Staging|Private)\//);
         refs.push(ref);

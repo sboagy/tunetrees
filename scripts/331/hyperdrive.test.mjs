@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { configure } from "./create-staging-hyperdrive.mjs";
 import { credentials } from "./credentials.mjs";
+import { mockOpPath } from "./op-fixture.mjs";
 
 const project = "s".repeat(20);
 const values = {
@@ -71,7 +72,7 @@ test("check reads only metadata and the scoped token", async () => {
   const check = credentials(
     "hyperdriveCheck",
     {
-      OP_EXECUTABLE: process.execPath,
+      OP_EXECUTABLE: mockOpPath,
       OP_SERVICE_ACCOUNT_TOKEN: "ops_one",
       TT_STAGING_SERVICE_ACCOUNT_TOKEN: "ops_two",
     },

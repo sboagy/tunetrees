@@ -3,9 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { workerTargets } from "../lib/worker-target.mjs";
 import { stagingCredentials } from "./credentials.mjs";
+import { mockOpPath } from "./op-fixture.mjs";
 
 const source = {
-  OP_EXECUTABLE: process.execPath,
+  OP_EXECUTABLE: mockOpPath,
   TT_STAGING_SERVICE_ACCOUNT_TOKEN: "ops_staging",
   OP_SERVICE_ACCOUNT_TOKEN: "ops_provisioning",
 };
