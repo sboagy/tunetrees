@@ -4300,11 +4300,10 @@ export class TuneTreesPage {
     // - Stacked list: <li data-testid="stacked-item-*"> elements
     const items = grid.locator("td, li[data-testid^='stacked-item-']");
 
-    // Wait for at least one item to appear (30s timeout)
+    // A responsive grid can replace the stacked list with a table between
+    // reads. Retry the count across that redraw and verify visible content.
+    await expect(items).not.toHaveCount(0, { timeout: 30000 });
     await expect(items.first()).toBeVisible({ timeout: 30000 });
-
-    const itemCount = await items.count();
-    expect(itemCount).toBeGreaterThan(0);
   }
 
   /**
