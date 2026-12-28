@@ -8,9 +8,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 function run(command, args) {
-  console.log(
-    `Running ${command === "npm" ? args[1] : "staging Pages deployment"}`
-  );
+  console.log(`Running ${command === "npm" ? args[1] : args[0]}`);
   const result = spawnSync(command, args, {
     cwd: repoRoot,
     stdio: "inherit",
@@ -26,6 +24,11 @@ function run(command, args) {
   }
 }
 
+run(process.execPath, [
+  "worker/scripts/prepare-role.mjs",
+  "staging",
+  "--target-only",
+]);
 run("npm", ["run", "build:staging"]);
 run("npm", ["run", "db:staging:schema:push"]);
 run("npm", ["run", "worker:deploy:staging"]);

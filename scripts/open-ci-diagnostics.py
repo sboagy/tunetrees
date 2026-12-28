@@ -45,9 +45,9 @@ def main():
     os.umask(0o077)
     if os.getenv("CI") or os.getenv("OP_SERVICE_ACCOUNT_TOKEN"):
         raise SystemExit("Run in a personal terminal without a service account.")
-    print("Reading TuneTrees CI diagnostics from TuneTrees-Private to decrypt reports.", flush=True)
+    print("Reading TuneTrees CI diagnostics from TuneTrees-Diagnostics to decrypt reports.", flush=True)
     identity = subprocess.run(
-        ["op", "read", "op://TuneTrees-Private/TuneTrees CI diagnostics/identity"],
+        ["op", "read", "op://TuneTrees-Diagnostics/TuneTrees CI diagnostics/identity"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=True,
     ).stdout.strip()
     if not identity.startswith(b"AGE-SECRET-KEY-1") or len(identity.splitlines()) != 1:

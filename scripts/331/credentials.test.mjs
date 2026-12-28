@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { credentials } from "./credentials.mjs";
 
-const staging = { TT_STAGING_SERVICE_ACCOUNT_TOKEN: "ops_staging" };
+const staging = {
+  TT_STAGING_SERVICE_ACCOUNT_TOKEN: "ops_staging",
+  OP_EXECUTABLE: process.execPath,
+};
 const both = {
   ...staging,
   OP_SERVICE_ACCOUNT_TOKEN: "ops_provision",
@@ -55,7 +58,7 @@ test("each lookup gets only its vault token and only the requested fields are re
       mode,
       ["database", "deployment"].includes(mode) ? staging : both,
       (cmd, [action, ref], options) => {
-        assert.equal(cmd, "/opt/homebrew/bin/op");
+        assert.equal(cmd, process.execPath);
         assert.equal(action, "read");
         assert.match(ref, /^op:\/\/TuneTrees-(Staging|Private)\//);
         refs.push(ref);
@@ -81,6 +84,13 @@ test("each lookup gets only its vault token and only the requested fields are re
       );
     assert.ok(!JSON.stringify(result).includes("ops_"));
   }
+});
+
+test("rejects a relative CLI override before reading any field", () => {
+  assert.throws(
+    () => credentials("login", { ...both, OP_EXECUTABLE: "./op" }, assert.fail),
+    /OP_EXECUTABLE/
+  );
 });
 
 test("a rejected token cannot trigger desktop retry or echo subprocess output", () => {

@@ -80,6 +80,7 @@ import {
   type SyncService,
 } from "../sync";
 import { ownsActiveSync } from "../sync/completion-owner";
+import { invalidateGroupAccess } from "../sync/group-access-version";
 import {
   completeSync,
   firstRejectedUploadTitle,
@@ -1271,7 +1272,10 @@ const TTInner: ParentComponent = (props) => {
           if (!error && raw && reconcileGroupAccess(raw, authUserId, data)) {
             await persistDb();
             assertRequestOwner();
-            if (isCurrentSync()) triggerAllViewSignals();
+            if (isCurrentSync()) {
+              invalidateGroupAccess();
+              triggerAllViewSignals();
+            }
           }
         }
         if (checkProfile) {

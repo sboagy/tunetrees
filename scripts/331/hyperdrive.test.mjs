@@ -22,11 +22,56 @@ const original = {
 };
 const ok = (result) => Response.json({ success: true, result });
 
+test("finds an existing candidate on page two without a POST", async () => {
+  const candidate = {
+    name: "tunetrees-staging-sync",
+    id: "c".repeat(32),
+    origin: {
+      ...original.origin,
+      port: 5432,
+      scheme: "postgres",
+      user: "tunetrees_worker",
+    },
+    caching: { disabled: true },
+  };
+  const pages = [];
+  const summary = await configure("--create", values, async (url, options) => {
+    assert.equal(options.method, "GET");
+    const page = Number(new URL(url).searchParams.get("page") ?? 1);
+    pages.push(page);
+    return Response.json({
+      success: true,
+      result: [page === 1 ? original : candidate],
+      result_info: { page, per_page: 1, total_count: 2 },
+    });
+  });
+  assert.deepEqual(pages, [1, 2]);
+  assert.equal(summary.state, "existing");
+});
+
+test("a failed second page prevents creation", async () => {
+  const methods = [];
+  await assert.rejects(
+    configure("--create", values, async (_, options) => {
+      methods.push(options.method);
+      if (methods.length > 1) return new Response(null, { status: 503 });
+      return Response.json({
+        success: true,
+        result: [original],
+        result_info: { page: 1, per_page: 1, total_count: 2 },
+      });
+    }),
+    /HTTP 503/
+  );
+  assert.deepEqual(methods, ["GET", "GET"]);
+});
+
 test("check reads only metadata and the scoped token", async () => {
   const refs = [];
   const check = credentials(
     "hyperdriveCheck",
     {
+      OP_EXECUTABLE: process.execPath,
       OP_SERVICE_ACCOUNT_TOKEN: "ops_one",
       TT_STAGING_SERVICE_ACCOUNT_TOKEN: "ops_two",
     },

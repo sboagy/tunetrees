@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { toolEnv } from "../lib/tool-env.mjs";
 import { workerTargets } from "../lib/worker-target.mjs";
+import { resolveExecutable } from "../resolve-executable.mjs";
 
 export class CredentialError extends Error {}
 
@@ -80,13 +81,21 @@ export function credentials(check, source, run, expectedProject) {
     throw new CredentialError(
       "Run source scripts/token-prompt with a separate TuneTrees-Private token."
     );
+  let executable;
+  try {
+    executable = resolveExecutable("op", source.OP_EXECUTABLE, source.PATH);
+  } catch {
+    throw new CredentialError(
+      "Cannot locate a trusted 1Password CLI. Set OP_EXECUTABLE to its absolute path."
+    );
+  }
   const values = {};
   for (const name of names) {
     const ref = fields.get(name);
     const token = ref.startsWith(`${staging}/`)
       ? stagingToken
       : provisioningToken;
-    const result = run("/opt/homebrew/bin/op", ["read", ref], {
+    const result = run(executable, ["read", ref], {
       env: { ...toolEnv([], source), OP_SERVICE_ACCOUNT_TOKEN: token },
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],

@@ -85,14 +85,53 @@ it("upgrades a group list in place and permits a private list without losing chi
   expect(raw.exec("PRAGMA foreign_key_check")[0].values).toEqual([]);
 });
 
-it("leaves ambiguous setlist ownership untouched", () => {
+it("preserves both setlist owners and rejects an ownerless list", () => {
   raw.run(
     "INSERT INTO setlist(id,user_ref,group_ref,name,created_at,last_modified_at) VALUES ('list','owner','band','Both','2026-01-01','2026-01-01')"
   );
-  expect(() => migrateSetlistOwnership(raw)).toThrow("ambiguous ownership");
+  migrateSetlistOwnership(raw);
+  // A failed CHECK skips this update and leaves both original owners intact.
+  raw.run("UPDATE OR IGNORE setlist SET user_ref=NULL, group_ref=NULL");
   expect(raw.exec("SELECT user_ref,group_ref FROM setlist")[0].values).toEqual([
     ["owner", "band"],
   ]);
+});
+
+it("upgrades the earlier staging constraint without losing personal lists", () => {
+  raw.run("DROP TABLE setlist");
+  raw.run(`CREATE TABLE setlist (
+    id TEXT PRIMARY KEY, group_ref TEXT, name TEXT, description TEXT,
+    deleted INTEGER, created_at TEXT, sync_version INTEGER, last_modified_at TEXT,
+    device_id TEXT, user_ref TEXT,
+    CHECK ((group_ref IS NULL) <> (user_ref IS NULL))
+  )`);
+  raw.run(
+    "INSERT INTO setlist VALUES ('mine',NULL,'Mine',NULL,0,'2026-01-01',1,'2026-01-01',NULL,'owner')"
+  );
+  migrateSetlistOwnership(raw);
+  raw.run("UPDATE setlist SET group_ref='band' WHERE id='mine'");
+  expect(raw.exec("SELECT user_ref,group_ref FROM setlist")[0].values).toEqual([
+    ["owner", "band"],
+  ]);
+});
+
+it("keeps the personal owner's pending setlist when group access ends", async () => {
+  raw.run("UPDATE sync_trigger_control SET disabled=1");
+  await addGroupMember(db, "band", "owner", "member");
+  raw.run("UPDATE sync_trigger_control SET disabled=0");
+  raw.run(
+    "INSERT INTO setlist(id,user_ref,group_ref,name,created_at,last_modified_at) VALUES ('mine','member','band','Mine','2026-01-01','2026-01-01')"
+  );
+  reconcileGroupAccess(raw, "member", {
+    subject: "member",
+    groups: [],
+    contacts: [],
+  });
+  expect(
+    raw.exec(
+      "SELECT status FROM sync_push_queue WHERE table_name='setlist' AND row_id='mine'"
+    )[0].values
+  ).toEqual([["pending"]]);
 });
 
 it("caches a directory match before inserting membership and queues only the membership", async () => {

@@ -3,7 +3,15 @@ import type { SqliteRawDatabase } from "oosync/runtime/browser-sqlite";
 
 export function migrateSetlistOwnership(db: SqliteRawDatabase) {
   const columns = db.exec("PRAGMA table_info(setlist)")[0]?.values ?? [];
-  if (!columns.some((row) => row[1] === "group_ref" && row[3] === 1)) return;
+  // Staging clients may have already installed the earlier exclusive check.
+  const exclusive = db.exec(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='setlist' AND instr(sql, 'CHECK ((group_ref IS NULL) <> (user_ref IS NULL))') > 0"
+  )[0]?.values.length;
+  if (
+    !exclusive &&
+    !columns.some((row) => row[1] === "group_ref" && row[3] === 1)
+  )
+    return;
   // 0018 added user_ref without relaxing the old program's group requirement.
   // Refuse an unexpected schema instead of dropping unknown data.
   const fields =
@@ -14,11 +22,11 @@ export function migrateSetlistOwnership(db: SqliteRawDatabase) {
     columns.length !== fields.length ||
     columns.some((row, index) => row[1] !== fields[index]) ||
     db.exec(
-      "SELECT 1 FROM setlist WHERE (group_ref IS NULL) = (user_ref IS NULL) LIMIT 1"
+      "SELECT 1 FROM setlist WHERE group_ref IS NULL AND user_ref IS NULL LIMIT 1"
     )[0]?.values.length
   ) {
     throw new Error(
-      "Cannot migrate setlists with unknown columns or ambiguous ownership"
+      "Cannot migrate setlists with unknown columns or missing ownership"
     );
   }
   const foreignKeys = db.exec("PRAGMA foreign_keys")[0].values[0][0];
@@ -35,7 +43,7 @@ export function migrateSetlistOwnership(db: SqliteRawDatabase) {
         deleted INTEGER DEFAULT 0 NOT NULL, created_at TEXT NOT NULL,
         sync_version INTEGER DEFAULT 1 NOT NULL, last_modified_at TEXT NOT NULL,
         device_id TEXT, user_ref TEXT REFERENCES user_profile(id) ON DELETE CASCADE,
-        CHECK ((group_ref IS NULL) <> (user_ref IS NULL))
+        CHECK (group_ref IS NOT NULL OR user_ref IS NOT NULL)
       )`);
       db.run("INSERT INTO setlist_upgrade SELECT * FROM setlist");
       db.run("DROP TABLE setlist");

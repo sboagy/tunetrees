@@ -64,7 +64,9 @@ export function reconcileGroupAccess(
     db.run(
       `WITH departed AS (
         SELECT id FROM user_group WHERE owner_user_ref<>? AND id NOT IN (SELECT value FROM json_each(?))
-      ), lists AS (SELECT id FROM setlist WHERE group_ref IN departed),
+      ), lists AS (
+        SELECT id FROM setlist WHERE group_ref IN departed AND user_ref IS NOT ?
+      ),
       sets AS (SELECT id FROM tune_set WHERE group_ref IN departed)
       UPDATE sync_push_queue SET status='failed', last_error='Group access removed'
       WHERE status='pending' AND (table_name, row_id) IN (
@@ -76,7 +78,7 @@ export function reconcileGroupAccess(
         UNION ALL SELECT 'tune_set_item', id FROM tune_set_item WHERE tune_set_ref IN sets
         UNION ALL SELECT 'event', id FROM event WHERE group_ref IN departed
       )`,
-      [userId, JSON.stringify(snapshot.groups)]
+      [userId, JSON.stringify(snapshot.groups), userId]
     );
     const changed = before !== changes();
     if (!suppressed) enableSyncTriggers(db);

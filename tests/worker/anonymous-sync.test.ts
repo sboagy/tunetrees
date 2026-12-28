@@ -55,6 +55,10 @@ it("forwards the complete anonymous pull for authentication", async () => {
   const response = await sync(true, pull);
   expect(response.status).toBe(202);
   expect(await response.json()).toEqual(pull);
+  expect(generated.fetch).toHaveBeenCalledWith(
+    expect.any(Request),
+    expect.objectContaining({ OOSYNC_RLS_ROLE: "tunetrees_sync" })
+  );
 });
 
 it("passes a registered upload through without overriding an authentication failure", async () => {
@@ -63,6 +67,10 @@ it("passes a registered upload through without overriding an authentication fail
   );
   expect((await sync(false, upload)).status).toBe(401);
   expect(generated.fetch).toHaveBeenCalledOnce();
+  expect(generated.fetch).toHaveBeenCalledWith(
+    expect.any(Request),
+    expect.objectContaining({ OOSYNC_RLS_ROLE: "tunetrees_sync" })
+  );
 });
 
 it("rejects a malformed anonymous change list", async () => {

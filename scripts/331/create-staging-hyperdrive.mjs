@@ -1,7 +1,11 @@
 /** Create an unused staging Hyperdrive config. Never edit a Worker or an existing config. */
 import { pathToFileURL } from "node:url";
 import { CredentialError, stagingCredentials } from "./credentials.mjs";
-import { stagingProject, summarizeCloudflare } from "./targets.mjs";
+import {
+  listHyperdrives,
+  stagingProject,
+  summarizeCloudflare,
+} from "./targets.mjs";
 
 const name = "tunetrees-staging-sync";
 class SetupError extends Error {}
@@ -24,10 +28,10 @@ export async function configure(mode, values, request = fetch) {
       "Invalid account, API token or Worker password format."
     );
 
-  async function api(step, body) {
+  async function api(step, body, query = "") {
     try {
       const response = await request(
-        `https://api.cloudflare.com/client/v4/accounts/${account}/hyperdrive/configs`,
+        `https://api.cloudflare.com/client/v4/accounts/${account}/hyperdrive/configs${query}`,
         {
           method: body ? "POST" : "GET",
           headers: {
@@ -49,7 +53,7 @@ export async function configure(mode, values, request = fetch) {
           `${step} failed (HTTP ${response.status}${detail}).`
         );
       }
-      return data.result;
+      return data;
     } catch (error) {
       if (error instanceof SetupError) throw error;
       throw new SetupError(
@@ -59,9 +63,9 @@ export async function configure(mode, values, request = fetch) {
   }
 
   async function inspect(step) {
-    const configs = await api(step);
-    if (!Array.isArray(configs))
-      throw new SetupError("Unexpected configuration list.");
+    const configs = await listHyperdrives((query) =>
+      api(step, undefined, query)
+    );
     const summary = summarizeCloudflare(configs, project);
     if (
       !summary.existing_matches_staging ||
@@ -113,7 +117,7 @@ export async function configure(mode, values, request = fetch) {
   }
   if (mode === "--check")
     return { state: "absent", planned_tls: tls, planned_cache_disabled: true };
-  const created = await api("Creation", {
+  const { result: created } = await api("Creation", {
     name,
     caching: { disabled: true },
     ...(tls === "require"

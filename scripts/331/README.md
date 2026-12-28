@@ -8,6 +8,8 @@ The check needs Hyperdrive Read. Hyperdrive Edit also allows provisioning
 across the account, so limit its lifetime. Keep it outside deployment vaults.
 The staging deployment token still reads the staging Worker settings.
 
+The scripts resolve `op` from trusted absolute PATH directories. For a custom
+installation set `OP_EXECUTABLE` to the absolute path of the 1Password CLI.
 Use a fresh terminal tab in the TuneTrees root. Enter separate service account
 tokens with read-only item access to the indicated project vaults. The first
 prompt sets `TT_STAGING_SERVICE_ACCOUNT_TOKEN` for TuneTrees-Staging. The

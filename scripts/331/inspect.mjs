@@ -5,6 +5,7 @@ import { failureCategory } from "../lib/safe-diagnostics.mjs";
 import { workerTargets } from "../lib/worker-target.mjs";
 import {
   activeDeployment,
+  listHyperdrives,
   stagingProject,
   summarizeCloudflare,
 } from "./targets.mjs";
@@ -63,11 +64,11 @@ async function cloudflare(project) {
     const data = await response.json();
     if (data.success !== true)
       throw new Error("Cloudflare returned an unsuccessful result");
-    return data.result;
+    return data;
   }
   if (process.argv[2] === "deployment") {
     step = "read active staging Worker deployment";
-    const result = await get(
+    const { result } = await get(
       "workers/scripts/tunetrees-sync-worker-staging/deployments",
       deployToken
     );
@@ -79,14 +80,16 @@ async function cloudflare(project) {
   if (!hyperdriveToken || hyperdriveToken === deployToken)
     throw new Error("Separate Hyperdrive credential required");
   step = "list Hyperdrive configurations";
-  const configs = await get("hyperdrive/configs", hyperdriveToken);
+  const configs = await listHyperdrives((query) =>
+    get(`hyperdrive/configs${query}`, hyperdriveToken)
+  );
   step = "check staging Hyperdrive origin";
   const summary = summarizeCloudflare(configs, project);
   report("Hyperdrive", summary);
   if (!summary.existing_matches_staging)
     throw new Error("Rollback configuration does not match staging");
   step = "read staging Worker bindings";
-  const settings = await get(
+  const { result: settings } = await get(
     "workers/scripts/tunetrees-sync-worker-staging/settings",
     deployToken
   );

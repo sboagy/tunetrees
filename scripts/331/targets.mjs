@@ -45,6 +45,32 @@ export function checkOrigin(host, user, project) {
   );
 }
 
+// Keep the first request compatible with unpaginated responses. Never decide
+// that a configuration is absent from a partial or inconsistent list.
+export async function listHyperdrives(readPage) {
+  const configs = [];
+  let total;
+  for (let page = 1; ; page++) {
+    const { result, result_info: info } = await readPage(
+      page === 1 ? "" : `?page=${page}`
+    );
+    if (!Array.isArray(result))
+      throw new Error("Invalid Hyperdrive configuration list");
+    if (page === 1 && !info) return result;
+    total ??= info?.total_count;
+    if (
+      !Number.isSafeInteger(total) ||
+      info?.total_count !== total ||
+      info.page !== page ||
+      configs.length + result.length > total ||
+      (!result.length && configs.length < total)
+    )
+      throw new Error("Incomplete Hyperdrive pagination");
+    configs.push(...result);
+    if (configs.length === total) return configs;
+  }
+}
+
 export function summarizeCloudflare(configs, project) {
   const current = configs.find((item) => item.id === original);
   const candidate = configs.find(

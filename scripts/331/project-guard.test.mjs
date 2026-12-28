@@ -5,6 +5,7 @@ import { workerTargets } from "../lib/worker-target.mjs";
 import { stagingCredentials } from "./credentials.mjs";
 
 const source = {
+  OP_EXECUTABLE: process.execPath,
   TT_STAGING_SERVICE_ACCOUNT_TOKEN: "ops_staging",
   OP_SERVICE_ACCOUNT_TOKEN: "ops_provisioning",
 };

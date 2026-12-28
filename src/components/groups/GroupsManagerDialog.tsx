@@ -15,6 +15,7 @@ import {
   createResource,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
 } from "solid-js";
@@ -40,6 +41,7 @@ import {
   searchGroupMemberCandidates,
   updateGroupMemberRole,
 } from "@/lib/db/queries/groups";
+import { groupAccessVersion } from "@/lib/sync/group-access-version";
 
 interface GroupsManagerDialogProps {
   isOpen?: boolean;
@@ -471,6 +473,10 @@ const GroupsManagerContent: Component<{ onClose: () => void }> = (props) => {
   );
   const [selectedMemberInfo, setSelectedMemberInfo] =
     createSignal<GroupMemberWithProfile | null>(null);
+  // This dialog holds a copy of a roster row, independent of resource refetches.
+  createEffect(
+    on(groupAccessVersion, () => setSelectedMemberInfo(null), { defer: true })
+  );
   const [isDeletingGroup, setIsDeletingGroup] = createSignal(false);
   // Tracks a just-created group ID so the auto-select effect can
   // prefer it over the first group once the refetched list arrives.
