@@ -6,6 +6,20 @@ import {
   suppressSyncTriggers,
 } from "../db/install-triggers";
 
+// This read-only RPC uses POST, so the client won't retry a gateway failure.
+// The last sync before a tab closes may be our only chance to see a revocation.
+export async function readGroupAccess<T extends { status: number }>(
+  read: () => PromiseLike<T>,
+  assertRequestOwner: () => void
+): Promise<T> {
+  assertRequestOwner();
+  const result = await read();
+  if (![502, 503, 504].includes(result.status)) return result;
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assertRequestOwner();
+  return read();
+}
+
 function ids(value: unknown): value is string[] {
   return (
     Array.isArray(value) &&

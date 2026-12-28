@@ -93,6 +93,7 @@ import {
 } from "../sync/practice-sync-status";
 import {
   createProfileAnchor,
+  discardForeignProfileUploads,
   prepareProfileUpload,
 } from "../sync/profile-bootstrap";
 import { createResetDownload } from "../sync/reset-download";
@@ -1264,8 +1265,13 @@ const TTInner: ParentComponent = (props) => {
               phone_verified,sr_alg_type,acceptable_delinquency_window,device_id) IS NOT NULL
           LIMIT 1`).length
         ) {
-          const { reconcileGroupAccess } = await import("../sync/group-access");
-          const { data, error } = await supabase.rpc("current_group_access");
+          const { readGroupAccess, reconcileGroupAccess } = await import(
+            "../sync/group-access"
+          );
+          const { data, error } = await readGroupAccess(
+            () => supabase.rpc("current_group_access"),
+            assertRequestOwner
+          );
           const raw = await getSqliteInstance();
           assertRequestOwner();
           // An unavailable or incomplete snapshot is never evidence of removal.
@@ -1726,6 +1732,10 @@ const TTInner: ParentComponent = (props) => {
 
       const userProfileAnchor = await ensureLocalUserProfileAnchor(db, user);
       if (!isCurrent()) return;
+      if (discardForeignProfileUploads(db, userId)) {
+        await persistDb();
+        if (!isCurrent()) return;
+      }
       setUserIdInt(userProfileAnchor.id);
       if (!userProfileAnchor.created) {
         setInitialSyncComplete(true);

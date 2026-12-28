@@ -8,6 +8,8 @@ import {
 } from "./targets.mjs";
 
 const name = "tunetrees-staging-sync";
+const certificateId =
+  /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 class SetupError extends Error {}
 
 export async function configure(mode, values, request = fetch) {
@@ -98,10 +100,10 @@ export async function configure(mode, values, request = fetch) {
       "Existing staging uses a client certificate. Review before provisioning."
     );
   const tls = original.mtls?.sslmode ?? "require";
+  const ca = original.mtls?.ca_certificate_id;
   if (
     !["require", "verify-ca", "verify-full"].includes(tls) ||
-    (tls !== "require" &&
-      !/^[a-f0-9]{32}$/i.test(original.mtls?.ca_certificate_id ?? ""))
+    (tls !== "require" && (typeof ca !== "string" || !certificateId.test(ca)))
   )
     throw new SetupError("Review existing TLS settings before provisioning.");
   if (candidate) {
@@ -123,10 +125,7 @@ export async function configure(mode, values, request = fetch) {
     ...(tls === "require"
       ? {}
       : {
-          mtls: {
-            sslmode: tls,
-            ca_certificate_id: original.mtls.ca_certificate_id,
-          },
+          mtls: { sslmode: tls, ca_certificate_id: ca },
         }),
     origin: {
       scheme: "postgres",

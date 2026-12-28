@@ -48,10 +48,10 @@ CREATE POLICY worker_change_log ON public.sync_change_log TO tunetrees_sync
   USING (auth.uid() IS NOT NULL) WITH CHECK (auth.uid() IS NOT NULL);
 
 -- Keep the profile shape for old clients. Only the owner receives a whole row.
--- The invoker path also supports the previous Worker during the connection rollout.
+-- The legacy service_role caller cannot read auth.users directly.
 CREATE FUNCTION public.sync_profile_projection(
   subject uuid, genres text[], since_at timestamptz, page_size integer, page_start integer
-) RETURNS SETOF public.user_profile LANGUAGE sql STABLE SECURITY INVOKER SET search_path = '' AS $$
+) RETURNS SETOF public.user_profile LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   WITH active_groups AS (
     SELECT g.id FROM public.user_group g
     WHERE NOT g.deleted AND public.is_group_member(g.id, subject)
@@ -90,10 +90,10 @@ CREATE FUNCTION public.sync_profile_projection(
   WHERE p.id <> subject OR since_at IS NULL OR p.last_modified_at > since_at
   ORDER BY p.last_modified_at, p.id LIMIT page_size OFFSET page_start
 $$;
-REVOKE ALL ON FUNCTION public.sync_profile_projection FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.sync_profile_projection FROM PUBLIC, anon, authenticated, tunetrees_sync, service_role;
 GRANT EXECUTE ON FUNCTION public.sync_profile_projection TO service_role;
 
--- This is the only elevated profile read. It takes no user argument.
+-- The restricted Worker can only request its authenticated subject's projection.
 CREATE FUNCTION public.sync_worker_profiles(
   genres text[], since_at timestamptz, page_size integer, page_start integer
 ) RETURNS SETOF public.user_profile LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$

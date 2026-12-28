@@ -1,6 +1,7 @@
 /** Manage local groups, memberships and the profiles needed to display a roster. */
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { supabase } from "@/lib/supabase/client";
 import { generateId } from "@/lib/utils/uuid";
 import type { SqliteDatabase } from "../client-sqlite";
@@ -312,11 +313,13 @@ async function getGroupMemberSearchContext(
 }
 
 async function getLocalGroupMemberSearchProfiles(
-  db: AnyDatabase
+  db: Pick<BaseSQLiteDatabase<"sync", unknown>, "select">
 ): Promise<GroupMemberSearchProfile[]> {
-  const profiles = db.all<{ id: string; name: string | null }>(
-    sql`SELECT id, name FROM user_profile WHERE deleted = 0`
-  );
+  const profiles = db
+    .select({ id: userProfile.id, name: userProfile.name })
+    .from(userProfile)
+    .where(eq(userProfile.deleted, 0))
+    .all();
 
   return profiles.map((profile) => ({
     userRef: profile.id,

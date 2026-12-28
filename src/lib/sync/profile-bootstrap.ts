@@ -24,6 +24,21 @@ function getDisplayNameFromAuthUser(authUser: User): string | null {
   return authUser.email?.split("@")[0] ?? null;
 }
 
+// Legacy roster cache writes queued profile IDs as if they were own edits.
+// Even failed queue pointers block suppressed updates in oosync. Only the
+// database owner's profile is writable. Keep the rows and all unrelated edits.
+export function discardForeignProfileUploads(
+  db: SqliteDatabase,
+  userId: string
+) {
+  if (!userId) throw new Error("Profile cleanup requires a database owner");
+  return db.all(sql`
+    DELETE FROM sync_push_queue
+    WHERE table_name='user_profile' AND row_id <> ${userId}
+    RETURNING id
+  `).length;
+}
+
 export async function createProfileAnchor(db: SqliteDatabase, user: User) {
   // The database is not published yet. Keep the placeholder out of the outbox.
   const raw = await getSqliteInstance();
