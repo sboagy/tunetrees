@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
 # yamllint disable rule:line-length
 #
-# Manually deploy one reviewed TuneTrees commit to the shared staging environment.
+# Run reviewed workflow code from a branch and deploy an exact commit to staging.
 #
 # This workflow intentionally does NOT create a GitHub Deployment record for the
 # `staging` environment. Production promotion proof remains reserved for the
@@ -29,11 +29,17 @@ env:
 
 jobs:
   verify-ref:
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       DEPLOY_REF: ${{ inputs.deploy_ref }}
     steps:
+      - name: Require a workflow branch
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/* ]]; then
+            echo "::error::Select a branch under Run workflow. Tags are not supported."
+            exit 1
+          fi
       - name: Require a full commit SHA
         run: |
           if [[ ! "$DEPLOY_REF" =~ ^[0-9a-fA-F]{40}$ ]]; then
@@ -57,7 +63,6 @@ jobs:
   deploy-branch-staging:
     name: Deploy branch to staging
     needs: verify-ref
-    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: staging
@@ -71,12 +76,12 @@ jobs:
       DEPLOY_REF: ${{ inputs.deploy_ref }}
 
     steps:
-      # Never give the selected revision the vault token or let it choose
-      # secret references. Only reviewed revisions may handle staging values.
+      # Review the dispatch branch's workflow before approving staging access.
+      # Only main's bootstrap script and template should receive the vault token.
       - name: Checkout trusted main for staging bootstrap
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
-          ref: ${{ github.sha }}
+          ref: refs/heads/main
           persist-credentials: false
 
       - name: Setup bootstrap Node.js
@@ -198,6 +203,7 @@ jobs:
           {
             echo "### Branch staging deployment"
             echo
+            echo "- Workflow commit: \`$GITHUB_SHA\`"
             echo "- Requested ref: \`${DEPLOY_REF}\`"
             echo "- Checked out SHA: \`${{ steps.tunetrees_ref.outputs.sha }}\`"
             echo "- Production promotion proof: not created"

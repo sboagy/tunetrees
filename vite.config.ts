@@ -84,6 +84,12 @@ export default defineConfig(() => {
   };
 
   const getGitBranch = () => {
+    // A manual staging run can check out a different commit from the
+    // workflow branch. A SHA alone doesn't identify a unique branch.
+    if (process.env.GITHUB_SHA && process.env.GITHUB_REF_NAME) {
+      const head = runGitCommand(["rev-parse", "HEAD"]);
+      if (head && head !== process.env.GITHUB_SHA) return "Detached HEAD";
+    }
     const ciBranch =
       process.env.GITHUB_REF_NAME ?? process.env.CI_COMMIT_REF_NAME;
     if (ciBranch) {

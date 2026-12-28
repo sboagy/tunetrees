@@ -3,8 +3,8 @@
 #
 # Check application code, schema drift and database behavior before running
 # browser suites and deploying eligible builds.
-# A direct main push ending in a standalone [skip-e2e] line can troubleshoot
-# staging without the browser suites. Only full runs can issue promotion proof.
+# A final [skip-e2e] line opts out of browser suites for one PR revision
+# or a direct main troubleshooting push. Only full runs issue promotion proof.
 #
 # OP_SERVICE_ACCOUNT_TOKEN is scoped to bootstrap steps only. Browser tests
 # use the CI vault on main and owner PRs, or disposable logins on other PRs.
@@ -46,7 +46,7 @@ jobs:
     outputs:
       rhizome_sha: ${{ steps.shared_refs.outputs.rhizome_sha }}
       oosync_sha: ${{ steps.shared_refs.outputs.oosync_sha }}
-      skip_e2e: ${{ steps.staging_only.outputs.skip_e2e }}
+      skip_e2e: ${{ steps.browser_policy.outputs.skip_e2e }}
     runs-on: ubuntu-latest
     concurrency:
       group: ci-fast-${{ inputs.diagnostics && 'diagnostic' || 'normal' }}-quality-${{ github.ref }}
@@ -55,21 +55,36 @@ jobs:
     steps:
       - name: Checkout TuneTrees
         uses: actions/checkout@v5
+        with:
+          # Keep the merge checkout, but fetch its parents for the PR message.
+          fetch-depth: 2
 
-      - name: Check for a staging troubleshooting push
-        id: staging_only
+      - name: Check the latest commit for a browser test opt-out
+        id: browser_policy
         if: >-
-          github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+          github.event_name == 'pull_request' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           !github.event.forced && !github.event.created &&
-          github.event.head_commit.committer.username != 'web-flow'
+          github.event.head_commit.committer.username != 'web-flow')
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
         run: |
-          # Read the real parent headers even with a shallow checkout.
-          parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p')
-          message=$(git log -1 --format=%B)
-          if [[ "$parents" =~ ^[0-9a-f]{40}$ && "$message" == *$'\n[skip-e2e]' ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            [[ "$PR_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 0
+            revision="$PR_HEAD_SHA"
+            reason="PR revision $revision."
+          else
+            # Never inherit a skip marker from a merged PR.
+            parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p')
+            [[ "$parents" =~ ^[0-9a-f]{40}$ ]] || exit 0
+            revision=HEAD
+            reason="Staging troubleshooting only. No production promotion proof."
+          fi
+          message=$(git log -1 --format=%B "$revision" --) || exit 0
+          if [[ "$message" == *$'\n[skip-e2e]' ]]; then
             echo "skip_e2e=true" >> "$GITHUB_OUTPUT"
-            echo "Staging only. Skipping Playwright shards and offline PWA tests. No production promotion proof." >> "$GITHUB_STEP_SUMMARY"
+            echo "$reason Skipping Playwright shards and offline PWA tests." >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Setup Node.js
@@ -84,6 +99,7 @@ jobs:
       # Resolve once so all shards and the offline job test the same commits.
       - name: Select shared commits for browser tests
         id: shared_refs
+        if: steps.browser_policy.outputs.skip_e2e != 'true'
         env:
           SAME_REPO_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
         run: node scripts/ci-shared-refs.mjs

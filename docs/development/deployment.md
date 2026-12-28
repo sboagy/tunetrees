@@ -24,9 +24,23 @@ For schema-changing releases, follow the [Supabase Schema Promotion Runbook](sch
 
 ## Pre-merge staging
 
-Run **Deploy Branch to Staging** from `main`. Set `deploy_ref` to the full
-40-character SHA of the reviewed commit from any branch. Dispatching approves
-that exact revision. A job without staging secrets verifies the checkout first.
+In **Deploy Branch to Staging**, choose the reviewed branch under **Use
+workflow from**. This selects the workflow YAML. Choose your feature branch
+to exercise workflow edits, or `main` to use the existing workflow.
+Set `deploy_ref` to the full 40-character SHA of the reviewed application
+commit from any branch. A job without staging secrets verifies the checkout
+first. Tags cannot supply the workflow.
+
+Review both revisions before dispatch. The workflow checks out `refs/heads/main`
+for the 1Password bootstrap, but the workflow YAML itself controls which steps
+receive the staging token. Only allow trusted workflow branches in the GitHub
+`staging` environment. Use environment reviewers for an independent approval
+when needed. Keep `staging-refresh` and production restricted to `main`.
+
+The About panel shows Staging for a staging build. If the workflow and
+application commits differ, it shows Detached HEAD instead of attributing
+the application to the workflow branch. Use the build SHA to verify the revision.
+
 The workflow uses the existing staging database and can
 apply migrations. It never requests a production refresh or creates promotion
 proof. Only deploy reviewed code. The workflow loads the staging template
@@ -50,6 +64,18 @@ the failed jobs cannot produce promotion proof.
 See [Staging data and accounts](staging-refresh.md) for the separate main-only
 refresh, invitation process, and checks required before promotion.
 
+### Skip browser tests for one PR revision
+
+End the latest PR commit message with `[skip-e2e]` on a line by itself
+as shown below. CI reads that commit's message, independently of the PR
+title, description and GitHub's temporary merge commit. A new commit without
+the marker restores full testing. Quality checks, unit tests and independent
+workflows still run. The four Playwright shards and offline PWA job are
+skipped, including database checks inside those jobs.
+
+PR runs never deploy to staging or qualify a revision for production.
+Merging the PR through GitHub runs the full suite on `main`.
+
 ### Troubleshoot a deployment on main
 
 Use `[skip-e2e]` for a deployment fix when you need a faster staging run.
@@ -65,10 +91,10 @@ line after the subject. For example, in VS Code Source Control enter
 [skip-e2e]
 ```
 
-[CI - Tests](../../.github/workflows/ci.yml) checks only the last commit
-of a direct, non-force push to the existing `main` branch. That commit
-must have exactly one parent. Pull request runs, GitHub web-flow commits
-and manual workflow runs ignore the marker.
+For pushes, [CI - Tests](../../.github/workflows/ci.yml) checks only the last
+commit of a direct, non-force push to the existing `main` branch. That commit
+must have exactly one parent. Merge commits, GitHub web-flow commits and
+manual workflow runs ignore the marker.
 
 | What to check in GitHub Actions | Expected result |
 | --- | --- |
