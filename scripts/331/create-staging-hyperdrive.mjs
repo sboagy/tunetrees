@@ -1,6 +1,6 @@
 /** Create an unused staging Hyperdrive config. Never edit a Worker or an existing config. */
 import { pathToFileURL } from "node:url";
-import { CredentialError, credentials } from "./credentials.mjs";
+import { CredentialError, stagingCredentials } from "./credentials.mjs";
 import { stagingProject, summarizeCloudflare } from "./targets.mjs";
 
 const name = "tunetrees-staging-sync";
@@ -164,7 +164,7 @@ async function main() {
   try {
     const summary = await configure(
       mode,
-      credentials(mode === "--create" ? "hyperdrive" : "hyperdriveCheck")
+      stagingCredentials(mode === "--create" ? "hyperdrive" : "hyperdriveCheck")
     );
     console.log("[331] Hyperdrive", JSON.stringify(summary));
   } catch (error) {

@@ -1,6 +1,7 @@
 /** Read only named #331 fields using separate project service accounts. */
 import { spawnSync } from "node:child_process";
 import { toolEnv } from "../lib/tool-env.mjs";
+import { workerTargets } from "../lib/worker-target.mjs";
 
 export class CredentialError extends Error {}
 
@@ -51,7 +52,16 @@ const checks = new Map([
   ],
 ]);
 
-export function credentials(check, source = process.env, run = spawnSync) {
+// Check the first vault field before requesting passwords or API tokens.
+export function stagingCredentials(
+  check,
+  source = process.env,
+  run = spawnSync
+) {
+  return credentials(check, source, run, workerTargets.staging.project);
+}
+
+export function credentials(check, source, run, expectedProject) {
   const names = checks.get(check);
   if (!names) throw new CredentialError("Unknown staging check");
   const usesProvisioning =
@@ -86,6 +96,14 @@ export function credentials(check, source = process.env, run = spawnSync) {
     if (result.status !== 0 || !value || /[\r\n\0]/.test(value))
       throw new CredentialError(
         `Unable to read ${name} from ${ref.split("/")[2]}. Check the service account and item.`
+      );
+    if (
+      name === "SUPABASE_URL" &&
+      expectedProject &&
+      value !== `https://${expectedProject}.supabase.co`
+    )
+      throw new CredentialError(
+        "SUPABASE_URL does not match the reviewed staging project."
       );
     values[name] = value;
   }

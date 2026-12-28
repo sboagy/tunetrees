@@ -1259,7 +1259,8 @@ const TTInner: ParentComponent = (props) => {
           db.all(sql`
           SELECT 1 FROM user_group
           UNION ALL SELECT 1 FROM user_profile WHERE id <> ${authUserId}
-            AND coalesce(email,phone,avatar_url,byos_storage_config,byos_provider,phone_verified,sr_alg_type,device_id) IS NOT NULL
+            AND coalesce(email,phone,avatar_url,byos_storage_config,byos_provider,
+              phone_verified,sr_alg_type,acceptable_delinquency_window,device_id) IS NOT NULL
           LIMIT 1`).length
         ) {
           const { reconcileGroupAccess } = await import("../sync/group-access");

@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { toolEnv } from "../lib/tool-env.mjs";
-import { CredentialError, credentials } from "./credentials.mjs";
+import { CredentialError, stagingCredentials } from "./credentials.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const selected = process.argv.slice(2);
@@ -27,7 +27,7 @@ if (
     }
     let values;
     try {
-      values = credentials(check);
+      values = stagingCredentials(check);
     } catch (error) {
       console.error(
         "[331]",

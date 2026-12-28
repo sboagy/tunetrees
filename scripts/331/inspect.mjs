@@ -1,10 +1,10 @@
 /** Staging-only read checks. Never log provider responses, secrets or exception text. */
 import postgres from "postgres";
+import { connection } from "../../worker/scripts/prepare-role.mjs";
 import { failureCategory } from "../lib/safe-diagnostics.mjs";
 import { workerTargets } from "../lib/worker-target.mjs";
 import {
   activeDeployment,
-  checkOrigin,
   stagingProject,
   summarizeCloudflare,
 } from "./targets.mjs";
@@ -12,24 +12,11 @@ import {
 const report = (label, value) =>
   console.log("[331]", label, JSON.stringify(value));
 let step = "validate staging project";
-async function database(project) {
+async function database() {
   step = "match database to staging project";
-  const url = new URL(process.env.DATABASE_URL);
-  if (
-    !["postgres:", "postgresql:"].includes(url.protocol) ||
-    !checkOrigin(url.hostname, url.username, project) ||
-    url.pathname !== "/postgres" ||
-    url.searchParams.has("host") ||
-    url.searchParams.has("hostaddr")
-  )
-    throw new Error("Unexpected staging database destination");
+  const options = connection("staging", process.env);
   step = "read PostgreSQL role metadata";
-  const db = postgres(process.env.DATABASE_URL, {
-    max: 1,
-    prepare: false,
-    connect_timeout: 10,
-    onnotice: () => {},
-  });
+  const db = postgres(options);
   try {
     const [state] = await db.begin(
       "read only",
@@ -137,7 +124,7 @@ async function cloudflare(project) {
 }
 try {
   const project = stagingProject(process.env.SUPABASE_URL);
-  if (process.argv[2] === "database") await database(project);
+  if (process.argv[2] === "database") await database();
   else if (["cloudflare", "deployment"].includes(process.argv[2]))
     await cloudflare(project);
   else throw new Error("Unknown staging inspection mode");

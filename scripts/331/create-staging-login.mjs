@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { databaseEnv, postgresFailure } from "../lib/postgres-tools.mjs";
 import { summarizeLines } from "../lib/safe-diagnostics.mjs";
 import { resolveExecutable } from "../resolve-executable.mjs";
-import { CredentialError, credentials } from "./credentials.mjs";
+import { CredentialError, stagingCredentials } from "./credentials.mjs";
 import { checkOrigin, stagingProject } from "./targets.mjs";
 
 const checkLogin = `DO $check$
@@ -239,7 +239,7 @@ async function main() {
         "Reading TuneTrees-Staging Supabase settings for a read-only login status check."
       );
       step = "read staging database settings";
-      const values = credentials("database");
+      const values = stagingCredentials("database");
       const { admin } = adminConnection(
         values.SUPABASE_URL,
         values.DATABASE_URL
@@ -255,7 +255,7 @@ async function main() {
       "Reading Supabase project and connection from TuneTrees-Staging and TuneTrees Staging Worker from TuneTrees-Private for staging login setup."
     );
     step = "read staging login credentials";
-    const values = credentials("login");
+    const values = stagingCredentials("login");
     step = "validate staging session connection and password";
     const pair = connections(
       values.SUPABASE_URL,
