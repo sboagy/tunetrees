@@ -112,7 +112,9 @@ jobs:
         run: npm run typecheck
 
       - name: Test credential handling and worker process recovery
-        run: npm run test:credentials
+        run: |
+          npm run test:credentials
+          node --test scripts/331/*.test.mjs
 
       - name: Verify staging account rebuild and rollback in disposable PostgreSQL 17
         run: node scripts/test-refresh-postgres.mjs
@@ -423,9 +425,16 @@ jobs:
         env:
           DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
 
+      - name: Allow the local test connection to assume the sync role
+        run: node scripts/setup-local-sync-role.mjs
+
       - name: Verify database authorization with local Supabase clients
         if: matrix.shard == 1
-        run: npm run test:rls
+        run: |
+          npm run test:rls
+          npm run test:db:sharing
+          npm run test:db:worker-isolation
+          node --import tsx scripts/test-worker-grant.mjs
 
       - name: Check SQLite schema via Postgres introspection
         if: matrix.shard == 1
@@ -732,6 +741,9 @@ jobs:
         env:
           DB_URL: postgresql://postgres:postgres@127.0.0.1:54322/postgres
 
+      - name: Allow the local test connection to assume the sync role
+        run: node scripts/setup-local-sync-role.mjs
+
       # --- Playwright PWA Specifics ---
       - name: Cache Playwright Browsers
         id: cache-playwright
@@ -953,6 +965,9 @@ jobs:
         run: node scripts/bootstrap-ci-env.mjs .env.staging.template
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
+
+      - name: Require dedicated staging Hyperdrive before migrations
+        run: node worker/scripts/prepare-role.mjs staging --target-only
 
       - name: Apply staging Supabase migrations
         run: npm run db:staging:schema:push -- --require-known-history

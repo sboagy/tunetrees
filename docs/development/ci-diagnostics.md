@@ -13,7 +13,9 @@ Staging and production smoke tests never use diagnostic mode.
    `age-keygen -pq=false | pbcopy` with current age. This uses the classic
    format supported by the Ubuntu runner. Older versions without the flag
    generate classic keys by default. The terminal shows the public recipient.
-3. In 1Password **Private**, create a Secure Note named **TuneTrees CI diagnostics**.
+3. Use **TuneTrees-Private**, a 1Password vault accessible only to the maintainer.
+   Move any existing **TuneTrees CI diagnostics** note there and keep its original key.
+   For a new setup, create a Secure Note named **TuneTrees CI diagnostics**.
    Paste into a concealed field named `identity`, retaining only the single
    `AGE-SECRET-KEY-1…` line. Save and clear the clipboard with `pbcopy </dev/null`.
    Keep the identity out of GitHub, service accounts, files and chat.

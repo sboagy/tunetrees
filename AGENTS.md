@@ -10,6 +10,8 @@ Global execution guardrails (loop prevention, patch hygiene, type-safety default
 
 ## Developer credentials
 
+**Never request access to the user's personal 1Password vault `Private`.** Do not read or list its contents, ask the user to retrieve secrets from it, or run, write or recommend scripts that access it, even as a fallback. Use only explicitly named project vaults. Identify the vault and purpose before requesting access. If a required project credential is missing, stop and report the missing project item.
+
 Keep resolved secrets out of arguments, shell expansions, logs, error payloads, reports and generated configuration. This includes database URLs and test passwords. Never print entire environments or raw CLI output from a command handling credentials. Use the existing 1Password templates, scoped commands in `scripts/run-with-env.mjs`, named bindings, stdin or an in-process client. Allowlist each child environment, including nested tools. Keep local, staging and production access separate. Use synthetic values for success and failure tests and run `npm run test:credentials`. See [developer setup](docs/development/setup.md#handling-credentials).
 
 ## File descriptions across the Rhizome ecosystem

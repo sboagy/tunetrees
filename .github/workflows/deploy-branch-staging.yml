@@ -142,6 +142,9 @@ jobs:
             }
           NODE
 
+      - name: Require dedicated staging Hyperdrive before migrations
+        run: node worker/scripts/prepare-role.mjs staging --target-only
+
       - name: Apply staging Supabase migrations
         run: npm run db:staging:schema:push
 

@@ -340,6 +340,19 @@ creation. Failed lookups retry with sync. Ordinary profile edits still use the
 outbox. As with other concurrent edits, the lookup and upload are separate
 requests, so two devices creating the same new account profile can race.
 
+When a group owner adds a directory match, SQLite needs the member's profile
+before it can insert the membership. In one transaction, cache only a missing
+ID and display name at the epoch with capture suppressed, then restore the
+previous capture state before writing the membership. Never overwrite an
+existing profile from a directory result. Setlist edits only update the parent
+group's metadata for its owner and only update a linked tune set when the
+editor can manage that set.
+
+The browser database ready hook upgrades old group-only setlists in place
+before sync triggers are installed. This also covers fresh databases replaying
+migration 0018. It preserves list IDs and pending work and stops on ambiguous
+ownership. The database version stays unchanged to avoid a cache rebuild.
+
 ### Table Metadata Overrides
 
 TuneTrees uses `tableMeta` overrides to keep app-specific semantics out of oosync core:
@@ -350,6 +363,34 @@ TuneTrees uses `tableMeta` overrides to keep app-specific semantics out of oosyn
 - `tableToSchemaKeyOverrides`: preserves naming where default snake_case -> camelCase mapping is not enough.
 
 ### Worker Policy Overrides
+
+For `POST /api/sync`, the TuneTrees handler requires an explicit
+`is_anonymous: false` bearer claim for uploads. Anonymous and older tokens
+without that claim can request downloads with an empty changes array.
+This check can reject requests early. The generated Worker still authenticates
+forwarded requests. The handler fixes `OOSYNC_RLS_ROLE` to `tunetrees_sync`.
+oosync sets the role and verified claims inside each transaction before any
+sync queries. Failure to assume the role aborts the request. Direct Supabase
+clients continue to use their own policies.
+
+Hosted sync uses a dedicated Hyperdrive login, `tunetrees_worker`. The
+deployment workflows check the reviewed binding before migration. After
+migration, the Worker npm deployment command verifies the effective role and
+grants the login permission to assume it without inheriting its privileges.
+The schema connection is scoped to this preparation step. The Wrangler upload
+receives no database credentials. See the [rollout guide](docs/development/schema-promotion.md#worker-role-rollout-for-331).
+
+Only the owner receives a full profile. Shared profile rows keep the same
+shape, with private fields set to null. Public attribution uses ID and name.
+Active group members also receive avatar, phone and email under the controlled
+membership assumption pending #1079. Directory search excludes email.
+
+Before collecting uploads, registered clients with cached groups or contact
+data request `current_group_access()`. This returns a single caller-bound JSON
+snapshot. SQLite hides departed memberships, clears unauthorized contact fields
+and marks pending edits to departed groups as failed for manual recovery.
+An incomplete or failed response leaves local membership unchanged. Every
+server operation still checks access independently.
 
 TuneTrees uses `worker.config` to express pull/push behavior declaratively:
 

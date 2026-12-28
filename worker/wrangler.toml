@@ -19,10 +19,10 @@ localConnectionString = "postgresql://postgres:postgres@127.0.0.1:54322/postgres
 [env.staging]
 name = "tunetrees-sync-worker-staging"
 
-# Staging Hyperdrive ID
+# tunetrees-staging-sync uses the dedicated login with query caching disabled.
 [[env.staging.hyperdrive]]
 binding = "HYPERDRIVE"
-id = "9514b1eccf354ebcb33d7ca490d5cbde"
+id = "fbba2798d14b48e19804c218322eed67"
 
 [[env.staging.r2_buckets]]
 binding = "TUNETREES_VAULT"

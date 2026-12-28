@@ -66,23 +66,33 @@ export class PostgresClientError extends Error {
   }
 }
 
-function postgresFailure(line) {
-  if (/tenant or user not found/i.test(line))
-    return "unknown pooler tenant or user";
-  if (/no password supplied|password authentication failed/i.test(line))
-    return "authentication failed";
-  if (/root certificate file|could not read root certificate/i.test(line))
-    return "cannot load CA certificate";
-  if (/does not match host name|hostname mismatch/i.test(line))
-    return "TLS hostname mismatch";
-  if (/could not translate host name|could not resolve host/i.test(line))
-    return "DNS lookup failed";
-  if (/network is unreachable|no route to host/i.test(line))
-    return "network unreachable";
-  if (/timeout expired/i.test(line)) return "timeout";
-  if (/database /i.test(line) && /does not exist/i.test(line))
-    return "unknown database";
-  return failureCategory(line);
+const postgresErrors = [
+  [/tenant or user not found/i, "unknown pooler tenant or user"],
+  [
+    /no password supplied|password authentication failed/i,
+    "authentication failed",
+  ],
+  [
+    /root certificate file|could not read root certificate/i,
+    "cannot load CA certificate",
+  ],
+  [/does not match host name|hostname mismatch/i, "TLS hostname mismatch"],
+  [
+    /could not translate host name|could not resolve host/i,
+    "DNS lookup failed",
+  ],
+  [/network is unreachable|no route to host/i, "network unreachable"],
+  [/timeout expired/i, "timeout"],
+];
+
+export function postgresFailure(line) {
+  const match = postgresErrors.find(([pattern]) => pattern.test(line));
+  return (
+    match?.[1] ??
+    (/database /i.test(line) && /does not exist/i.test(line)
+      ? "unknown database"
+      : failureCategory(line))
+  );
 }
 
 function trustedClient(command) {

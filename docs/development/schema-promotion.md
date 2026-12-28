@@ -93,6 +93,50 @@ account. Review grants for each new public table or sequence before promotion.
 
 `scripts/run-supabase-schema-push.mjs` verifies the project and compares local migration versions to the remote history in process. It reports pending and remote-only versions and returns before creating any objects in read-only mode. Apply uses the same connection with prepared statements disabled for the Supabase pooler. CI registers the database URL for masking during bootstrap. Keep it out of command arguments and job summaries.
 
+## Worker role rollout for #331
+
+The migration creates a non-login role. The new Worker always assumes
+`tunetrees_sync` before sync. **Provision and verify the database connection
+before deploying that Worker.** A missing grant stops all sync. Coordinate the
+first migration and binding switch ahead of automatic deployment. Test staging
+first and obtain separate approval for production.
+
+1. Record the current Worker release and Hyperdrive binding. Apply the migration
+   while the old Worker is still running. Verify the existing login can still
+   pull its own profile and shared setlists. The profile RPC retains its signature
+   and the legacy postgres path. Old directory searches no longer return email.
+2. Use a separate password-managed login in each database. Keep its password
+   in the provisioning vault and Hyperdrive, outside routine deployment jobs.
+   Give it no ownership, administrative
+   privileges, role inheritance, RLS bypass or membership in other application
+   roles. On PostgreSQL 17 grant only
+   `GRANT tunetrees_sync TO tunetrees_worker WITH INHERIT FALSE, SET TRUE`.
+   Keep the migration and refresh connections separate.
+3. Through the proposed connection, verify `session_user` is the dedicated
+   login and `SET LOCAL ROLE tunetrees_sync` succeeds in a transaction. Confirm
+   RLS is active on `public.practice_record`, no public tables allow TRUNCATE,
+   and the role cannot use CubeFSRS or practice cleanup functions. Roll back.
+4. Switch the binding and Worker together. Staging uses `tunetrees-staging-sync`.
+   Retain `tunetrees-staging-db` for rollback. Check two accounts over pooled
+   connections, anonymous catalog, personal practice, shared lists and removal.
+   Verify old browser uploads use tokens with an explicit false anonymous claim.
+5. On failure restore the previous Worker and connection pairing. Preserve
+   pending device data. No device reset or schema rollback is needed.
+
+The automated and manual staging workflows and production promotion check the
+resolved Wrangler binding before migrations. Production stops here until the
+separately approved restricted configuration is recorded in both
+`scripts/lib/worker-target.mjs` and `worker/wrangler.toml`. Do not use the
+existing production administrator binding for this release.
+
+After migrations, the real Worker npm deploy commands run
+`worker/scripts/prepare-role.mjs` under the schema scope before uploading
+secrets. The [transactional check](../../scripts/lib/worker-grant.sql) verifies
+the role attributes, grants, RLS flags, sync functions and triggers. It creates
+the membership if missing and rejects unsafe existing grants. Dry runs skip
+database changes. Use the npm commands rather than invoking Wrangler directly.
+The administrative check cannot establish the live Hyperdrive session identity.
+
 ## Workflow Requirements
 
 ### Staging

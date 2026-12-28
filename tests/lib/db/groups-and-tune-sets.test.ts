@@ -355,7 +355,13 @@ describe("group query helpers", () => {
       broaderCandidates.map((candidate) => candidate.effectiveRole)
     ).toEqual(["member", "member", "owner"]);
     expect(broaderCandidates[1].membershipId).not.toBeNull();
-    expect(broaderCandidates[0].profileEmail).toBe("other@example.com");
+    expect(broaderCandidates[0].profileName).toBe("Other");
+    expect(
+      broaderCandidates.every((candidate) => candidate.profileEmail === null)
+    ).toBe(true);
+    expect(
+      await searchAvailableGroupMembers(db, group.id, OWNER_ID, "example.com")
+    ).toEqual([]);
   });
 
   it("merges secure remote directory matches without widening local profile sync", async () => {
@@ -394,7 +400,7 @@ describe("group query helpers", () => {
       expect.objectContaining({
         userRef: REMOTE_ID,
         profileName: "Alice Remote",
-        profileEmail: "alice@example.com",
+        profileEmail: null,
         membershipId: null,
         effectiveRole: "member",
         isOwner: false,
