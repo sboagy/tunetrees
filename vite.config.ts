@@ -264,6 +264,8 @@ export default defineConfig(() => {
         "**/.yalc/**",
         "**/dist/**",
         "**/e2e/**", // Exclude Playwright E2E tests
+        // CI runs provisioning tests with Node's test runner.
+        "scripts/331/*.test.mjs",
         // These Node suites run separately via npm run test:credentials.
         "scripts/ci-test-env.test.mjs",
         "scripts/credentials.test.mjs",
