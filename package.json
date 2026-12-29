@@ -159,7 +159,7 @@
     "drizzle-orm": "^0.45.2",
     "jodit": "^4.22.4",
     "loglevel": "^1.9.2",
-    "lucide-solid": "^1.89.0",
+    "lucide-solid": "^1.96.0",
     "marked": "^18.4.4",
     "oosync": "https://codeload.github.com/sboagy/oosync/tar.gz/2e87ce1caef57d77776756be584b3b2c8c1a76c6",
     "papaparse": "^5.7.2",
