@@ -200,6 +200,17 @@ async function verifyPracticeCleanupDenied(callers, repertoire, tune) {
   );
 }
 
+async function verifyRoster(actor, groupId, expected) {
+  const roster = actor.db.rpc("get_group_member_profiles", {
+    p_group_id: groupId,
+  });
+  if (!actor.id) {
+    await denied(roster);
+    return;
+  }
+  await visible(roster, expected);
+}
+
 async function privateData(alice, bob, callers) {
   step = "seed profiles";
   const profiles = [alice.id, bob.id];
@@ -301,10 +312,7 @@ async function privateData(alice, bob, callers) {
       db.from("group_member").select("id").eq("group_ref", group),
       belongs ? [member] : []
     );
-    await visible(
-      db.rpc("get_group_member_profiles", { p_group_id: group }),
-      belongs ? profiles : []
-    );
+    await verifyRoster(actor, group, belongs ? profiles : []);
   }
   console.log(
     "PASS profile, practice draft, media and group roster visibility"
