@@ -1,9 +1,12 @@
+/** Scheduling 007 uses isolated Node fixtures for practice history cleanup. */
+
 import { expect } from "@playwright/test";
 import {
   STANDARD_TEST_DATE,
   setStableDate,
   verifyClockFrozen,
 } from "../helpers/clock-control";
+import { clearFixtureHistory } from "../helpers/practice-cleanup";
 import {
   getTestUserClient,
   setupDeterministicTestParallel,
@@ -121,18 +124,11 @@ test.describe("SCHEDULING-007: New Tune Workflow & FSRS NEW State", () => {
         ];
         for (const { table, column, filterRepertoire } of cascade) {
           if (table === "practice_record") {
-            const { error } = await supabase.rpc(
-              "e2e_delete_practice_record_by_tunes",
-              {
-                target_repertoire: testUser.repertoireId,
-                tune_ids: uniqueIds,
-              }
-            );
-            if (error) {
-              console.warn(
-                `[CLEANUP] Error deleting from ${table}: ${error.message}`
-              );
-            }
+            await clearFixtureHistory({
+              kind: "tunes",
+              user: testUser,
+              tuneIds: uniqueIds,
+            });
             continue;
           }
 
@@ -157,10 +153,8 @@ test.describe("SCHEDULING-007: New Tune Workflow & FSRS NEW State", () => {
         } else {
           console.log(`[CLEANUP] Removed test tunes: ${uniqueIds.join(", ")}`);
         }
-      } catch (err: any) {
-        console.warn(
-          `[CLEANUP] Exception during tune cleanup: ${err?.message || err}`
-        );
+      } catch {
+        throw new Error("Scheduling fixture cleanup failed");
       }
     }
     try {
@@ -462,31 +456,26 @@ test.describe("SCHEDULING-007: New Tune Workflow & FSRS NEW State", () => {
       // Cleanup this tune
       const userKey = testUser.email.split(".")[0];
       const { supabase } = await getTestUserClient(userKey);
-      try {
-        const { data } = await supabase
-          .from("tune")
-          .select("id")
-          .eq("title", easyTestTitle);
-        const ids = (data || []).map((r: any) => r.id).filter(Boolean);
-        if (ids.length) {
-          // Dependent deletes
-          await supabase.from("repertoire_tune").delete().in("tune_ref", ids);
-          await supabase.rpc("e2e_delete_practice_record_by_tunes", {
-            target_repertoire: testUser.repertoireId,
-            tune_ids: ids,
-          });
-          await supabase
-            .from("daily_practice_queue")
-            .delete()
-            .in("tune_ref", ids);
-          await supabase.from("tune_override").delete().in("tune_ref", ids);
-          await supabase.from("tune").delete().in("id", ids);
-          console.log(`[CLEANUP] Removed Easy test tune(s): ${ids.join(", ")}`);
-        }
-      } catch (err: any) {
-        console.warn(
-          `[CLEANUP] Failed to remove Easy test tune: ${err?.message || err}`
-        );
+      const { data } = await supabase
+        .from("tune")
+        .select("id")
+        .eq("title", easyTestTitle);
+      const ids = (data || []).map((r: any) => r.id).filter(Boolean);
+      if (ids.length) {
+        // Dependent deletes
+        await supabase.from("repertoire_tune").delete().in("tune_ref", ids);
+        await clearFixtureHistory({
+          kind: "tunes",
+          user: testUser,
+          tuneIds: ids,
+        });
+        await supabase
+          .from("daily_practice_queue")
+          .delete()
+          .in("tune_ref", ids);
+        await supabase.from("tune_override").delete().in("tune_ref", ids);
+        await supabase.from("tune").delete().in("id", ids);
+        console.log(`[CLEANUP] Removed Easy test tune(s): ${ids.join(", ")}`);
       }
     }
   });
@@ -581,32 +570,25 @@ test.describe("SCHEDULING-007: New Tune Workflow & FSRS NEW State", () => {
       // Cleanup Again test tune
       const userKey = testUser.email.split(".")[0];
       const { supabase } = await getTestUserClient(userKey);
-      try {
-        const { data } = await supabase
-          .from("tune")
-          .select("id")
-          .eq("title", againTestTitle);
-        const ids = (data || []).map((r: any) => r.id).filter(Boolean);
-        if (ids.length) {
-          await supabase.from("repertoire_tune").delete().in("tune_ref", ids);
-          await supabase.rpc("e2e_delete_practice_record_by_tunes", {
-            target_repertoire: testUser.repertoireId,
-            tune_ids: ids,
-          });
-          await supabase
-            .from("daily_practice_queue")
-            .delete()
-            .in("tune_ref", ids);
-          await supabase.from("tune_override").delete().in("tune_ref", ids);
-          await supabase.from("tune").delete().in("id", ids);
-          console.log(
-            `[CLEANUP] Removed Again test tune(s): ${ids.join(", ")}`
-          );
-        }
-      } catch (err: any) {
-        console.warn(
-          `[CLEANUP] Failed to remove Again test tune: ${err?.message || err}`
-        );
+      const { data } = await supabase
+        .from("tune")
+        .select("id")
+        .eq("title", againTestTitle);
+      const ids = (data || []).map((r: any) => r.id).filter(Boolean);
+      if (ids.length) {
+        await supabase.from("repertoire_tune").delete().in("tune_ref", ids);
+        await clearFixtureHistory({
+          kind: "tunes",
+          user: testUser,
+          tuneIds: ids,
+        });
+        await supabase
+          .from("daily_practice_queue")
+          .delete()
+          .in("tune_ref", ids);
+        await supabase.from("tune_override").delete().in("tune_ref", ids);
+        await supabase.from("tune").delete().in("id", ids);
+        console.log(`[CLEANUP] Removed Again test tune(s): ${ids.join(", ")}`);
       }
     }
   });

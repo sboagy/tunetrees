@@ -30,7 +30,7 @@
     "goals:migrate:production": "node scripts/run-with-env.mjs \".env.prod.template\" --scope=db -- tsx scripts/migrate-goals.mjs",
     "goals:seed:create": "tsx scripts/generate-goal-seed.ts --create",
     "goals:seed:check": "tsx scripts/generate-goal-seed.ts --check",
-    "test:rls": "node scripts/test-rls.mjs",
+    "test:rls": "node scripts/test-rls.mjs && node --import tsx scripts/test-practice-cleanup.mjs",
     "test:db:sharing": "node scripts/test-sharing-rls.mjs",
     "test:db:worker-isolation": "node --import tsx scripts/test-worker-isolation.mjs && vitest run --mode worker-isolation scripts/331/profile-sync.test.js",
     "test:db:tag-upsert": "tsx scripts/test-tag-upsert.mjs",

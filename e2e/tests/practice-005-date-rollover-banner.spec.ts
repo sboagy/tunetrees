@@ -13,12 +13,14 @@ import {
   setStableDate,
 } from "../helpers/clock-control";
 import { resetLocalDbAndResync } from "../helpers/local-db-lifecycle";
+import { clearFixtureHistory } from "../helpers/practice-cleanup";
 import {
   getTestUserClient,
   setupForPracticeTestsParallel,
 } from "../helpers/practice-scenarios";
 import { triggerManualSync, waitForSync } from "../helpers/sync-verification";
 import { test } from "../helpers/test-fixture";
+import type { TestUser } from "../helpers/test-users";
 import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
 /**
@@ -265,7 +267,11 @@ async function ensureRepertoireWithTunes(
   return repertoireId;
 }
 
-async function cleanupRepertoire(userKey: string, repertoireId: string) {
+async function cleanupRepertoire(
+  user: TestUser,
+  userKey: string,
+  repertoireId: string
+) {
   const { supabase } = await getTestUserClient(userKey);
 
   const { error: clearQueueError } = await supabase
@@ -278,17 +284,7 @@ async function cleanupRepertoire(userKey: string, repertoireId: string) {
     );
   }
 
-  const { error: clearPracticeError } = await supabase.rpc(
-    "e2e_clear_practice_record",
-    {
-      target_repertoire: repertoireId,
-    }
-  );
-  if (clearPracticeError) {
-    throw new Error(
-      `Failed to clear practice_record during cleanup: ${clearPracticeError.message}`
-    );
-  }
+  await clearFixtureHistory({ kind: "repertoire", user, repertoireId });
 
   const { error: clearRepertoireTunesError } = await supabase
     .from("repertoire_tune")
@@ -1120,7 +1116,7 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
       await triggerManualSync(page);
       await waitForSync(page);
     } finally {
-      await cleanupRepertoire(testUserKey, secondary);
+      await cleanupRepertoire(testUser, testUserKey, secondary);
     }
   });
 
@@ -1167,7 +1163,7 @@ test.describe("PRACTICE-005: Practice queue across dates", () => {
       expect(queueAAfter.tuneOrder).toEqual(queueA.tuneOrder);
     } finally {
       if (repertoireBId) {
-        await cleanupRepertoire(testUserKey, repertoireBId);
+        await cleanupRepertoire(testUser, testUserKey, repertoireBId);
       }
     }
   });

@@ -48,6 +48,10 @@ With the shared local Supabase stack running and TuneTrees migrations and seeds 
 
 The suite creates temporary Auth accounts and synthetic rows, then removes them in reverse dependency order. It checks rhythm pattern ownership, private practice drafts and media metadata, direct profile access and group roster sharing. CI runs it once on Playwright shard 1 before browser setup. Other shards run in parallel.
 
+The API tests also check that signed-out callers, authenticated owners, other users and anonymous Auth sessions cannot invoke either practice cleanup RPC. The database tests run in a rollback transaction on local PostgreSQL at `127.0.0.1:54322`. They verify the grants, the disabled functions, exact selection of synthetic records and the ordinary deletion trigger.
+
+Practice history cleanup is for E2E fixtures only. Use [practice-cleanup.ts](../../e2e/helpers/practice-cleanup.ts) from the Node runner. It checks the local Supabase Docker database and Rhizome's seeded test identities, locks the owned repertoires and enables deletion only within that transaction. An empty tune selection deletes nothing. Keep privileged settings out of the browser. Neither the app nor the Worker calls the disabled functions, including during a rolling deployment. Keep their signatures until a later release retires older test runners.
+
 After applying migration `20261227120000_worker_isolation.sql` on a fresh
 local stack, run `node scripts/setup-local-sync-role.mjs` once. This permits
 the local PostgreSQL login to assume `tunetrees_sync` without inheriting it.
