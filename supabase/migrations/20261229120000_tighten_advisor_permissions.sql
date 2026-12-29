@@ -137,6 +137,8 @@ ALTER POLICY "Allow authenticated users full access to sync_change_log"
 DO $policies$
 DECLARE
   item record;
+  target_schema CONSTANT name := 'public';
+  public_roles CONSTANT name[] := ARRAY['public']::name[];
   registered_predicate CONSTANT text := $expr$(SELECT auth.jwt()->>'is_anonymous') = 'false'$expr$;
   readers CONSTANT text[] := ARRAY[
     'genre','genre_tune_type','goal','instrument','note','plugin',
@@ -149,21 +151,17 @@ DECLARE
     'tag','tune_override','tune_set','tune_set_item','user_genre_selection','user_group','user_profile'
   ];
 BEGIN
-  FOR item IN SELECT tablename, policyname, cmd FROM pg_policies
-    WHERE schemaname = 'public' AND roles = ARRAY['public']::name[]
-      AND tablename = ANY(readers || owned)
-    ORDER BY tablename, policyname
+  -- Expand ALL into its write commands and deduplicate before changing roles.
+  -- Each restriction intersects with existing checks and grants no access.
+  FOR item IN
+    SELECT DISTINCT p.tablename, w.cmd
+    FROM pg_policies p
+    JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE')) AS w(cmd)
+      ON p.cmd IN ('ALL', w.cmd)
+    WHERE p.schemaname = target_schema AND p.roles = public_roles
+      AND p.tablename = ANY(readers || owned)
+    ORDER BY p.tablename, w.cmd
   LOOP
-    IF item.cmd = 'SELECT' AND item.tablename = ANY(readers) THEN
-      EXECUTE format('ALTER POLICY %I ON public.%I TO anon, authenticated, tunetrees_sync',
-        item.policyname, item.tablename);
-    ELSE
-      EXECUTE format('ALTER POLICY %I ON public.%I TO authenticated, tunetrees_sync',
-        item.policyname, item.tablename);
-    END IF;
-
-    -- Restrictive policies intersect with the existing owner checks. They
-    -- grant no access on their own. Apply once per table and write command.
     IF item.cmd = 'INSERT' THEN
       EXECUTE format($sql$CREATE POLICY registered_insert ON public.%I
         AS RESTRICTIVE FOR INSERT TO authenticated
@@ -176,6 +174,20 @@ BEGIN
       EXECUTE format($sql$CREATE POLICY registered_delete ON public.%I
         AS RESTRICTIVE FOR DELETE TO authenticated
         USING (%s)$sql$, item.tablename, registered_predicate);
+    END IF;
+  END LOOP;
+
+  FOR item IN SELECT tablename, policyname, cmd FROM pg_policies
+    WHERE schemaname = target_schema AND roles = public_roles
+      AND tablename = ANY(readers || owned)
+    ORDER BY tablename, policyname
+  LOOP
+    IF item.cmd = 'SELECT' AND item.tablename = ANY(readers) THEN
+      EXECUTE format('ALTER POLICY %I ON public.%I TO anon, authenticated, tunetrees_sync',
+        item.policyname, item.tablename);
+    ELSE
+      EXECUTE format('ALTER POLICY %I ON public.%I TO authenticated, tunetrees_sync',
+        item.policyname, item.tablename);
     END IF;
   END LOOP;
 END $policies$;
