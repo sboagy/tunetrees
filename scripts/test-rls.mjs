@@ -180,6 +180,26 @@ async function rhythms(alice, bob, callers) {
   console.log("PASS rhythm ownership, sharing and persisted mutations");
 }
 
+async function verifyPracticeCleanupDenied(callers, repertoire, tune) {
+  // SQL tests independently exercise populated history in a rollback transaction.
+  // Here the API must reject both signatures before any owner check runs.
+  for (const { label, db } of callers) {
+    step = `practice cleanup RPC denial for ${label}`;
+    await denied(
+      db.rpc("e2e_clear_practice_record", { target_repertoire: repertoire })
+    );
+    await denied(
+      db.rpc("e2e_delete_practice_record_by_tunes", {
+        target_repertoire: repertoire,
+        tune_ids: [tune],
+      })
+    );
+  }
+  console.log(
+    "PASS practice cleanup RPC denial for owner, nonowners, guest and signed out"
+  );
+}
+
 async function privateData(alice, bob, callers) {
   step = "seed profiles";
   const profiles = [alice.id, bob.id];
@@ -198,6 +218,7 @@ async function privateData(alice, bob, callers) {
     { user_ref: alice.id, name: "RLS fixture" },
     "repertoire_id"
   );
+  await verifyPracticeCleanupDenied(callers, repertoire, tune);
   // Use a staged practice edit so cleanup never needs a history deletion bypass.
   const start = "2026-01-01T00:00:00Z";
   const entry = await seed("daily_practice_queue", {
