@@ -137,6 +137,7 @@ ALTER POLICY "Allow authenticated users full access to sync_change_log"
 DO $policies$
 DECLARE
   item record;
+  registered_predicate CONSTANT text := $expr$(SELECT auth.jwt()->>'is_anonymous') = 'false'$expr$;
   readers CONSTANT text[] := ARRAY[
     'genre','genre_tune_type','goal','instrument','note','plugin',
     'reference','tune','tune_type'
@@ -166,15 +167,15 @@ BEGIN
     IF item.cmd = 'INSERT' THEN
       EXECUTE format($sql$CREATE POLICY registered_insert ON public.%I
         AS RESTRICTIVE FOR INSERT TO authenticated
-        WITH CHECK ((SELECT auth.jwt()->>'is_anonymous') = 'false')$sql$, item.tablename);
+        WITH CHECK (%s)$sql$, item.tablename, registered_predicate);
     ELSIF item.cmd = 'UPDATE' THEN
       EXECUTE format($sql$CREATE POLICY registered_update ON public.%I
         AS RESTRICTIVE FOR UPDATE TO authenticated
-        USING ((SELECT auth.jwt()->>'is_anonymous') = 'false')$sql$, item.tablename);
+        USING (%s)$sql$, item.tablename, registered_predicate);
     ELSIF item.cmd = 'DELETE' THEN
       EXECUTE format($sql$CREATE POLICY registered_delete ON public.%I
         AS RESTRICTIVE FOR DELETE TO authenticated
-        USING ((SELECT auth.jwt()->>'is_anonymous') = 'false')$sql$, item.tablename);
+        USING (%s)$sql$, item.tablename, registered_predicate);
     END IF;
   END LOOP;
 END $policies$;
