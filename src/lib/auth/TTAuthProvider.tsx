@@ -80,6 +80,7 @@ import {
   type SyncService,
 } from "../sync";
 import { ownsActiveSync } from "../sync/completion-owner";
+import { invalidateGroupAccess } from "../sync/group-access-version";
 import {
   completeSync,
   firstRejectedUploadTitle,
@@ -92,6 +93,7 @@ import {
 } from "../sync/practice-sync-status";
 import {
   createProfileAnchor,
+  discardForeignProfileUploads,
   prepareProfileUpload,
 } from "../sync/profile-bootstrap";
 import { createResetDownload } from "../sync/reset-download";
@@ -1122,7 +1124,8 @@ const TTInner: ParentComponent = (props) => {
       if (!isCurrentStartup()) return;
       const repairResult = await repairPendingMediaAssetSyncState();
       if (!isCurrentStartup()) return;
-      const setlistRepairResult = await repairPendingSetlistSyncState();
+      const setlistRepairResult =
+        await repairPendingSetlistSyncState(authUserId);
       if (!isCurrentStartup()) return;
       markSyncBaselineEvent("startup-repair:success", {
         media: repairResult,
@@ -1253,6 +1256,34 @@ const TTInner: ParentComponent = (props) => {
         assertRequestOwner();
         const overrides = await requestOverridesProvider();
         assertRequestOwner();
+        if (
+          !isAnonymousUser &&
+          db.all(sql`
+          SELECT 1 FROM user_group
+          UNION ALL SELECT 1 FROM user_profile WHERE id <> ${authUserId}
+            AND coalesce(email,phone,avatar_url,byos_storage_config,byos_provider,
+              phone_verified,sr_alg_type,acceptable_delinquency_window,device_id) IS NOT NULL
+          LIMIT 1`).length
+        ) {
+          const { readGroupAccess, reconcileGroupAccess } = await import(
+            "../sync/group-access"
+          );
+          const { data, error } = await readGroupAccess(
+            () => supabase.rpc("current_group_access"),
+            assertRequestOwner
+          );
+          const raw = await getSqliteInstance();
+          assertRequestOwner();
+          // An unavailable or incomplete snapshot is never evidence of removal.
+          if (!error && raw && reconcileGroupAccess(raw, authUserId, data)) {
+            await persistDb();
+            assertRequestOwner();
+            if (isCurrentSync()) {
+              invalidateGroupAccess();
+              triggerAllViewSignals();
+            }
+          }
+        }
         if (checkProfile) {
           await prepareProfileUpload(
             db,
@@ -1701,6 +1732,10 @@ const TTInner: ParentComponent = (props) => {
 
       const userProfileAnchor = await ensureLocalUserProfileAnchor(db, user);
       if (!isCurrent()) return;
+      if (discardForeignProfileUploads(db, userId)) {
+        await persistDb();
+        if (!isCurrent()) return;
+      }
       setUserIdInt(userProfileAnchor.id);
       if (!userProfileAnchor.created) {
         setInitialSyncComplete(true);
@@ -1711,7 +1746,16 @@ const TTInner: ParentComponent = (props) => {
         created: userProfileAnchor.created,
       });
 
-      await clearOldOutboxItems(db, undefined, protectedOutboxTables());
+      // Removal pauses uploads indefinitely. Preserve the affected tables
+      // during normal seven-day failed-upload cleanup.
+      const paused = db.all<{ table_name: string }>(sql`
+        SELECT DISTINCT table_name FROM sync_push_queue
+        WHERE status='failed' AND last_error='Group access removed'
+      `);
+      await clearOldOutboxItems(db, undefined, [
+        ...protectedOutboxTables(),
+        ...paused.map((row) => row.table_name),
+      ]);
       if (!isCurrent()) return;
       markSyncBaselineEvent("local-db:old-outbox-cleared", { userId });
 

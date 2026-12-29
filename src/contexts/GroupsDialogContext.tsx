@@ -1,3 +1,4 @@
+/** Coordinate the groups dialog and refresh group resources after edits or access changes. */
 import {
   type Accessor,
   createContext,
@@ -5,6 +6,7 @@ import {
   type ParentComponent,
   useContext,
 } from "solid-js";
+import { groupAccessVersion } from "../lib/sync/group-access-version";
 
 interface GroupsDialogContextValue {
   isOpen: Accessor<boolean>;
@@ -40,7 +42,7 @@ export const GroupsDialogProvider: ParentComponent = (props) => {
         isOpen,
         openGroupsDialog: () => setIsOpen(true),
         closeGroupsDialog: () => setIsOpen(false),
-        groupListVersion,
+        groupListVersion: () => groupListVersion() + groupAccessVersion(),
         refreshGroups: () => setGroupListVersion((v) => v + 1),
       }}
     >

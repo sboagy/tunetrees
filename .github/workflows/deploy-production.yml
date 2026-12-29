@@ -218,6 +218,9 @@ jobs:
         env:
           OP_SERVICE_ACCOUNT_TOKEN: ${{ secrets.OP_SERVICE_ACCOUNT_TOKEN }}
 
+      - name: Require dedicated production Hyperdrive before migrations
+        run: node worker/scripts/prepare-role.mjs production --target-only
+
       - name: Apply production Supabase migrations
         timeout-minutes: 30
         run: npm run db:production:schema:push

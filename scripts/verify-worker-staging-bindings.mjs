@@ -3,6 +3,7 @@
 import { access } from "node:fs/promises";
 import { createRequire } from "node:module";
 import process from "node:process";
+import { checkBinding } from "./lib/worker-target.mjs";
 
 // Match the CLI resolved by the Worker deploy command, even on a Worker-only install.
 const workerRequire = createRequire(
@@ -14,7 +15,6 @@ const ROOT_CONFIG_PATH = "worker/wrangler.toml";
 const WORKER_CONFIG_PATH = "wrangler.toml";
 const STAGING_BUCKET = "tunetrees-vault-staging";
 const STAGING_WRITE_BINDING = "TUNETREES_VAULT";
-const PRODUCTION_HYPERDRIVE_ID = "541252cc94ca43cf83aa01ec4936726f";
 const PRODUCTION_SUPABASE_URL = "https://pjxuonglsvouttihjven.supabase.co";
 
 function requireEnv(name) {
@@ -39,9 +39,7 @@ async function main() {
     { config: configPath, env: "staging" },
     { hideWarnings: true }
   );
-  if (staging.name !== "tunetrees-sync-worker-staging") {
-    throw new Error("Unexpected staging Worker name.");
-  }
+  checkBinding("staging", staging);
   if (staging.vars.REQUIRE_LIVE_SESSION !== "true") {
     throw new Error("Staging must check live Supabase sessions.");
   }
@@ -59,14 +57,6 @@ async function main() {
     throw new Error(
       "Staging must bind only TUNETREES_VAULT to tunetrees-vault-staging."
     );
-  }
-  const [database] = staging.hyperdrive;
-  if (
-    staging.hyperdrive.length !== 1 ||
-    !database.id ||
-    database.id === PRODUCTION_HYPERDRIVE_ID
-  ) {
-    throw new Error("Staging must have one non-production Hyperdrive binding.");
   }
 
   console.log("Staging Worker binding preflight passed.");

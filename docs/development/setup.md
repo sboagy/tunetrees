@@ -48,6 +48,23 @@ With the shared local Supabase stack running and TuneTrees migrations and seeds 
 
 The suite creates temporary Auth accounts and synthetic rows, then removes them in reverse dependency order. It checks rhythm pattern ownership, private practice drafts and media metadata, direct profile access and group roster sharing. CI runs it once on Playwright shard 1 before browser setup. Other shards run in parallel.
 
+After applying migration `20261227120000_worker_isolation.sql` on a fresh
+local stack, run `node scripts/setup-local-sync-role.mjs` once. This permits
+the local PostgreSQL login to assume `tunetrees_sync` without inheriting it.
+Both CI jobs that start a local Worker do this after seeding.
+
+Run `npm run test:db:sharing` against the same local stack to exercise group
+ownership, admin and member permissions, private practice and loss of one of
+two memberships. The test connects directly to local PostgreSQL on
+`127.0.0.1:54322`, seeds synthetic records, switches between `tunetrees_sync` and `authenticated` with
+per-user claims and rolls the transaction back. It checks database behavior
+independently of Worker authentication. CI runs it on shard 1 after `test:rls`.
+
+Run `npm run test:db:worker-isolation` for signed in-process requests through
+the actual handler. It uses disposable local rows and removes them on exit.
+Expect log messages for a deliberately invalid test signature and a denied
+setlist upload after removal. Check the exit code and final PASS line.
+
 ### Browser settings
 
 Treat every `VITE_` value as public. Keep service role keys, database URLs and OAuth client secrets out of these settings. Example public settings for local development are shown below.

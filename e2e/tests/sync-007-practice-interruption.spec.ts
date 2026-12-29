@@ -7,6 +7,7 @@ import {
   setStableDate,
 } from "../helpers/clock-control";
 import { setupForPracticeTestsParallel } from "../helpers/practice-scenarios";
+import { runTestHook } from "../helpers/practice-view";
 import {
   expectSyncFailures,
   setOfflineForTest,
@@ -58,7 +59,11 @@ test("interrupts an open queue, keeps the draft through Cancel and resumes on co
       "good"
     );
     await page.waitForLoadState("networkidle", ready);
-    await triggerManualSync(page);
+    // The expected rejection would make triggerManualSync retry via the UI
+    // and close the database menu while we're checking the reset controls.
+    await expect(runTestHook(page, "__forceSyncUpForTest")).rejects.toThrow(
+      "daily_practice_queue: reconcile_required"
+    );
     await expect(warning).toBeVisible(ready);
     await expect(rating).toHaveText(/Good/i, ready);
     await expect(rating).toBeDisabled(ready);
