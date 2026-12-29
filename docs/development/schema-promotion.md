@@ -124,10 +124,10 @@ first and obtain separate approval for production.
    pending device data. No device reset or schema rollback is needed.
 
 The automated and manual staging workflows and production promotion check the
-resolved Wrangler binding before migrations. Production stops here until the
-separately approved restricted configuration is recorded in both
-`scripts/lib/worker-target.mjs` and `worker/wrangler.toml`. Do not use the
-existing production administrator binding for this release.
+resolved Wrangler binding before migrations. The production binding must match
+`tunetrees-production-sync` in both `scripts/lib/worker-target.mjs` and
+`worker/wrangler.toml`. Keep `tunetrees-hyperdrive` for rollback with the
+previous Worker. See the [preflight and cutover checks](../../scripts/331/README.md).
 
 After migrations, the real Worker npm deploy commands run
 `worker/scripts/prepare-role.mjs` under the schema scope before uploading

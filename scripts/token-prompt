@@ -12,28 +12,24 @@ if [[ $- == *x* || ! -t 0 ]]; then
 fi
 
 _tunetrees_prompt_service_token() {
-  local destination vault
+  local destination vault token
   case "${1-}" in
     '') destination=OP_SERVICE_ACCOUNT_TOKEN; vault=TuneTrees-Private ;;
+    production) destination=TT_PRODUCTION_SERVICE_ACCOUNT_TOKEN; vault=TuneTrees-Production ;;
     staging) destination=TT_STAGING_SERVICE_ACCOUNT_TOKEN; vault=TuneTrees-Staging ;;
-    *) printf 'Usage: source scripts/token-prompt [staging]\n' >&2; return 1 ;;
+    *) printf 'Usage: source scripts/token-prompt [staging|production]\n' >&2; return 1 ;;
   esac
   unset "$destination"
   printf 'Paste %s service account token (hidden), then press Return: ' "$vault" >&2
-  if ! IFS= read -rs "$destination"; then
+  if ! IFS= read -rs token; then
     unset "$destination"
     return 1
   fi
-  case "$destination" in
-    OP_SERVICE_ACCOUNT_TOKEN) [[ $OP_SERVICE_ACCOUNT_TOKEN == ops_?* && $OP_SERVICE_ACCOUNT_TOKEN != *[[:space:]]* ]] ;;
-    TT_STAGING_SERVICE_ACCOUNT_TOKEN) [[ $TT_STAGING_SERVICE_ACCOUNT_TOKEN == ops_?* && $TT_STAGING_SERVICE_ACCOUNT_TOKEN != *[[:space:]]* ]] ;;
-    *) return 1 ;;
-  esac || {
-    unset "$destination"
+  if [[ $token != ops_?* || $token == *[[:space:]]* ]]; then
     printf '\nCancelled or invalid token format. No token set.\n' >&2
     return 1
-  }
-  export "$destination"
+  fi
+  export "$destination=$token"
   printf '\n%s set for this shell and its child processes.\n' "$destination" >&2
 }
 if _tunetrees_prompt_service_token "$@"; then

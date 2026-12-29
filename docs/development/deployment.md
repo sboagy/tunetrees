@@ -252,17 +252,12 @@ npm install
 
 ### Worker Secrets
 
-⚠️ **CRITICAL**: The worker MUST have these secrets configured or it will fail with auth/media or CORS errors:
-
-```bash
-npx wrangler secret put SUPABASE_JWT_SECRET
-npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
-npx wrangler secret put DATABASE_URL
-```
-
-- `SUPABASE_JWT_SECRET`: From Supabase Dashboard → Settings → API → JWT Secret
-- `SUPABASE_SERVICE_ROLE_KEY`: From Supabase Dashboard → Settings → API → service_role key
-- `DATABASE_URL`: Supabase connection string (use "Session pooler" for Workers)
+The deployment scripts upload the [Worker secrets](../../scripts/lib/tool-env.mjs)
+`SUPABASE_SERVICE_ROLE_KEY`, `OOSYNC_CURSOR_SECRET` and `GOOGLE_CLIENT_SECRET`.
+Keep `DATABASE_URL` in the environment's 1Password vault for schema operations.
+Do not add it to the deployed Worker or enable `BYPASS_HYPERDRIVE`.
+Follow the [Worker role rollout](schema-promotion.md#worker-role-rollout-for-331)
+before switching database connections.
 
 ### Worker Storage Bindings
 

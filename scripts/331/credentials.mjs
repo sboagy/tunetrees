@@ -1,26 +1,10 @@
 /** Read only named #331 fields using separate project service accounts. */
 import { spawnSync } from "node:child_process";
 import { toolEnv } from "../lib/tool-env.mjs";
-import { workerTargets } from "../lib/worker-target.mjs";
 import { resolveExecutable } from "../resolve-executable.mjs";
+import { provisioningTarget } from "./targets.mjs";
 
 export class CredentialError extends Error {}
-
-const staging = "op://TuneTrees-Staging/shared-staging";
-const fields = new Map([
-  ["SUPABASE_URL", `${staging}/Supabase/SUPABASE_URL`],
-  ["DATABASE_URL", `${staging}/Supabase/DATABASE_URL`],
-  ["CLOUDFLARE_ACCOUNT_ID", `${staging}/Cloudflare/CLOUDFLARE_ACCOUNT_ID`],
-  ["CLOUDFLARE_API_TOKEN", `${staging}/Cloudflare/CLOUDFLARE_API_TOKEN`],
-  [
-    "HYPERDRIVE_TOKEN",
-    "op://TuneTrees-Private/TuneTrees Hyperdrive Provisioning/password",
-  ],
-  [
-    "WORKER_PASSWORD",
-    "op://TuneTrees-Private/TuneTrees Staging Worker/password",
-  ],
-]);
 
 const checks = new Map([
   ["database", ["SUPABASE_URL", "DATABASE_URL"]],
@@ -59,24 +43,52 @@ export function stagingCredentials(
   source = process.env,
   run = spawnSync
 ) {
-  return credentials(check, source, run, workerTargets.staging.project);
+  return targetCredentials(provisioningTarget("staging"), check, source, run);
 }
 
-export function credentials(check, source, run, expectedProject) {
+export function targetCredentials(
+  target,
+  check,
+  source = process.env,
+  run = spawnSync
+) {
+  return credentials(check, source, run, target.project, target);
+}
+
+export function credentials(
+  check,
+  source,
+  run,
+  expectedProject,
+  target = provisioningTarget("staging")
+) {
+  const shared = `op://${target.vault}/shared-${target.environment}`;
+  const fields = new Map([
+    ["SUPABASE_URL", `${shared}/Supabase/SUPABASE_URL`],
+    ["DATABASE_URL", `${shared}/Supabase/DATABASE_URL`],
+    ["CLOUDFLARE_ACCOUNT_ID", `${shared}/Cloudflare/CLOUDFLARE_ACCOUNT_ID`],
+    ["CLOUDFLARE_API_TOKEN", `${shared}/Cloudflare/CLOUDFLARE_API_TOKEN`],
+    [
+      "HYPERDRIVE_TOKEN",
+      "op://TuneTrees-Private/TuneTrees Hyperdrive Provisioning/password",
+    ],
+    ["WORKER_PASSWORD", `op://TuneTrees-Private/${target.workerItem}/password`],
+  ]);
+
   const names = checks.get(check);
-  if (!names) throw new CredentialError("Unknown staging check");
+  if (!names) throw new CredentialError("Unknown provisioning check");
   const usesProvisioning =
     names.includes("HYPERDRIVE_TOKEN") || names.includes("WORKER_PASSWORD");
-  const stagingToken = source.TT_STAGING_SERVICE_ACCOUNT_TOKEN;
+  const environmentToken = source[target.token];
   const provisioningToken = source.OP_SERVICE_ACCOUNT_TOKEN;
   const valid = (token) => /^ops_\S+$/.test(token);
-  if (!valid(stagingToken))
+  if (!valid(environmentToken))
     throw new CredentialError(
-      "Run source scripts/token-prompt staging for TuneTrees-Staging."
+      `Run source scripts/token-prompt ${target.environment} for ${target.vault}.`
     );
   if (
     usesProvisioning &&
-    (!valid(provisioningToken) || stagingToken === provisioningToken)
+    (!valid(provisioningToken) || environmentToken === provisioningToken)
   )
     throw new CredentialError(
       "Run source scripts/token-prompt with a separate TuneTrees-Private token."
@@ -92,8 +104,8 @@ export function credentials(check, source, run, expectedProject) {
   const values = {};
   for (const name of names) {
     const ref = fields.get(name);
-    const token = ref.startsWith(`${staging}/`)
-      ? stagingToken
+    const token = ref.startsWith(`${shared}/`)
+      ? environmentToken
       : provisioningToken;
     const result = run(executable, ["read", ref], {
       env: { ...toolEnv([], source), OP_SERVICE_ACCOUNT_TOKEN: token },
@@ -112,7 +124,7 @@ export function credentials(check, source, run, expectedProject) {
       value !== `https://${expectedProject}.supabase.co`
     )
       throw new CredentialError(
-        "SUPABASE_URL does not match the reviewed staging project."
+        `SUPABASE_URL does not match the reviewed ${target.environment} project.`
       );
     values[name] = value;
   }

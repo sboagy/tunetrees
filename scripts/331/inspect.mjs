@@ -1,21 +1,24 @@
-/** Staging-only read checks. Never log provider responses, secrets or exception text. */
+/** Environment-specific read checks. Never log provider responses, secrets or exception text. */
 import postgres from "postgres";
 import { connection } from "../../worker/scripts/prepare-role.mjs";
 import { failureCategory } from "../lib/safe-diagnostics.mjs";
-import { workerTargets } from "../lib/worker-target.mjs";
 import {
   activeDeployment,
+  checkedProject,
   listHyperdrives,
-  stagingProject,
+  provisioningTarget,
   summarizeCloudflare,
+  WorkerBindingError,
+  workerBinding,
 } from "./targets.mjs";
 
 const report = (label, value) =>
   console.log("[331]", label, JSON.stringify(value));
-let step = "validate staging project";
+const [, , mode, environment = "staging"] = process.argv;
+let step = "validate project";
 async function database() {
-  step = "match database to staging project";
-  const options = connection("staging", process.env);
+  step = `match database to ${environment} project`;
+  const options = connection(environment, process.env);
   step = "read PostgreSQL role metadata";
   const db = postgres(options);
   try {
@@ -42,12 +45,14 @@ async function database() {
   }
 }
 
-async function cloudflare(project) {
+async function cloudflare(project, target) {
   const { CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: deployToken } =
     process.env;
   step = "validate Cloudflare settings";
   if (!/^[a-f0-9]{32}$/i.test(account ?? "") || !deployToken)
-    throw new Error("Invalid staging account or missing deployment token");
+    throw new Error(
+      `Invalid ${environment} account or missing deployment token`
+    );
   async function get(path, token) {
     const response = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${account}/${path}`,
@@ -66,10 +71,10 @@ async function cloudflare(project) {
       throw new Error("Cloudflare returned an unsuccessful result");
     return data;
   }
-  if (process.argv[2] === "deployment") {
-    step = "read active staging Worker deployment";
+  if (mode === "deployment") {
+    step = `read active ${environment} Worker deployment`;
     const { result } = await get(
-      "workers/scripts/tunetrees-sync-worker-staging/deployments",
+      `workers/scripts/${target.name}/deployments`,
       deployToken
     );
     report("Deployment", activeDeployment(result));
@@ -83,58 +88,41 @@ async function cloudflare(project) {
   const configs = await listHyperdrives((query) =>
     get(`hyperdrive/configs${query}`, hyperdriveToken)
   );
-  step = "check staging Hyperdrive origin";
-  const summary = summarizeCloudflare(configs, project);
+  step = `check ${environment} Hyperdrive origin`;
+  const summary = summarizeCloudflare(configs, project, target);
   report("Hyperdrive", summary);
-  if (!summary.existing_matches_staging)
-    throw new Error("Rollback configuration does not match staging");
-  step = "read staging Worker bindings";
+  if (
+    !summary[`existing_matches_${environment}`] ||
+    !summary.existing_name_matches ||
+    !summary.existing_login_is_postgres
+  )
+    throw new Error(`Rollback configuration does not match ${environment}`);
+  step = `read ${environment} Worker bindings`;
   const { result: settings } = await get(
-    "workers/scripts/tunetrees-sync-worker-staging/settings",
+    `workers/scripts/${target.name}/settings`,
     deployToken
   );
-  const binding = (name) =>
-    settings.bindings.find((item) => item.name === name);
-  const live = binding("HYPERDRIVE");
-  const bypass = binding("BYPASS_HYPERDRIVE");
-  const matches =
-    live?.type === "hyperdrive" && live.id === summary.existing_id;
-  const target = workerTargets.staging;
-  const reviewed = configs.find((item) => item.id === target.id);
-  const ready =
-    project === target.project &&
-    reviewed?.name === "tunetrees-staging-sync" &&
-    summarizeCloudflare([reviewed], project).candidate_matches &&
-    ["postgres", "postgresql"].includes(reviewed.origin.scheme);
-  const switched = live?.type === "hyperdrive" && live.id === target.id;
-  report("Worker", {
-    binding_matches_existing: matches,
-    binding_matches_restricted: switched,
-    reviewed_config_matches: ready,
-    direct_url_present: Boolean(binding("DATABASE_URL")),
-    bypass:
-      bypass && bypass.type !== "plain_text"
-        ? "unknown"
-        : bypass?.text === "true",
-  });
-  if (
-    (!matches && !switched) ||
-    ((switched || summary.candidate_exists) && !ready) ||
-    binding("DATABASE_URL") ||
-    (bypass && (bypass.type !== "plain_text" || bypass.text !== "false"))
-  )
-    throw new Error("Unexpected staging Worker binding or database override");
+  step = `validate ${environment} Worker bindings`;
+  report("Worker", workerBinding(settings, configs, target));
 }
 try {
-  const project = stagingProject(process.env.SUPABASE_URL);
-  if (process.argv[2] === "database") await database();
-  else if (["cloudflare", "deployment"].includes(process.argv[2]))
-    await cloudflare(project);
-  else throw new Error("Unknown staging inspection mode");
+  const target = provisioningTarget(environment);
+  step =
+    mode === "database"
+      ? `match database to ${environment} project`
+      : `validate ${environment} project`;
+  const project = checkedProject(process.env.SUPABASE_URL, target);
+  if (mode === "database") await database();
+  else if (["cloudflare", "deployment"].includes(mode))
+    await cloudflare(project, target);
+  else throw new Error(`Unknown ${environment} inspection mode`);
 } catch (error) {
   report("Stopped", {
     step,
-    reason: failureCategory(error.message) ?? "check failed",
+    reason:
+      error instanceof WorkerBindingError
+        ? error.message
+        : (failureCategory(error.message) ?? "check failed"),
   });
   process.exitCode = 1;
 }

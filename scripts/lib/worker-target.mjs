@@ -7,8 +7,7 @@ export const workerTargets = {
   },
   production: {
     project: "pjxuonglsvouttihjven",
-    // Replace only after verifying the dedicated production Hyperdrive.
-    id: null,
+    id: "50d066aa98434fa3821ee1e34867e15f",
     name: "tunetrees-sync-worker",
   },
 };
