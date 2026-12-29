@@ -1,23 +1,35 @@
 -- #334. History cleanup is E2E-only, performed in Node on the local fixture DB.
 -- Retain the signatures through this release for schema compatibility. Even
 -- a future grant must not let an app session bypass the deletion trigger.
-CREATE OR REPLACE FUNCTION public.e2e_clear_practice_record(target_repertoire uuid)
-RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
-AS $$
+-- Older databases still use target_playlist. CREATE OR REPLACE cannot
+-- rename an input parameter (42P13). Resolve each exact overload separately
+-- and use the baseline argument list only if the function is absent.
+DO $disable$
+DECLARE
+  rpc record;
+  arguments text;
 BEGIN
-  RAISE insufficient_privilege USING MESSAGE = 'Practice cleanup RPC disabled';
+  FOR rpc IN
+    SELECT * FROM (VALUES
+      ('e2e_clear_practice_record', 'uuid', 'target_repertoire uuid'),
+      ('e2e_delete_practice_record_by_tunes', 'uuid, uuid[]', 'target_repertoire uuid, tune_ids uuid[]')
+    ) AS routines(name, types, baseline_args)
+  LOOP
+    arguments := pg_get_function_identity_arguments(
+      to_regprocedure(format('public.%I(%s)', rpc.name, rpc.types))
+    );
+    EXECUTE format($ddl$
+      CREATE OR REPLACE FUNCTION public.%I(%s)
+      RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
+      AS $body$
+      BEGIN
+        RAISE insufficient_privilege USING MESSAGE = 'Practice cleanup RPC disabled';
+      END;
+      $body$
+    $ddl$, rpc.name, COALESCE(arguments, rpc.baseline_args));
+  END LOOP;
 END;
-$$;
-
-CREATE OR REPLACE FUNCTION public.e2e_delete_practice_record_by_tunes(
-  target_repertoire uuid, tune_ids uuid[]
-)
-RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = ''
-AS $$
-BEGIN
-  RAISE insufficient_privilege USING MESSAGE = 'Practice cleanup RPC disabled';
-END;
-$$;
+$disable$;
 
 REVOKE ALL ON FUNCTION public.e2e_clear_practice_record(uuid),
   public.e2e_delete_practice_record_by_tunes(uuid, uuid[])
