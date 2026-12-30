@@ -1,7 +1,7 @@
 /**
  * Avatar Settings Page
  *
- * Allows users to select or upload their profile avatar
+ * Shows built-in avatars and account-specific upload controls.
  */
 
 import {
@@ -19,9 +19,7 @@ export default function AvatarSettings() {
       <Card>
         <CardHeader>
           <CardTitle>Profile Avatar</CardTitle>
-          <CardDescription>
-            Choose a predefined avatar or upload your own custom image
-          </CardDescription>
+          <CardDescription>Choose an image for your profile.</CardDescription>
         </CardHeader>
         <CardContent>
           <AvatarPicker />

@@ -3,7 +3,7 @@
  *
  * Allows users to:
  * 1. Select from predefined avatar images
- * 2. Upload a custom .png avatar (stored in Supabase Storage)
+ * 2. Manage custom images in Supabase Storage with a registered account
  *
  * @module AvatarPicker
  */
@@ -41,6 +41,8 @@ const MAX_FILE_SIZE = 2 * 1024 * 1024;
 export function AvatarPicker() {
   const auth = useAuth();
   const { localDb } = auth;
+  const canManageCustomAvatar = () =>
+    Boolean(auth.user()) && !auth.isAnonymous();
   const [uploading, setUploading] = createSignal(false);
 
   // Load current avatar URL from database (wait for localDb to be ready)
@@ -113,10 +115,7 @@ export function AvatarPicker() {
    */
   const handleFileUpload = async (event: Event) => {
     const user = auth.user();
-    if (!user) {
-      toast.error("Not authenticated");
-      return;
-    }
+    if (!user || !canManageCustomAvatar()) return;
 
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
@@ -179,10 +178,13 @@ export function AvatarPicker() {
    * Delete custom avatar from storage
    */
   const deleteCustomAvatar = async () => {
-    const user = auth.user();
     const current = currentAvatar();
 
-    if (!user || !current || current.startsWith("/avatars/")) {
+    if (
+      !canManageCustomAvatar() ||
+      !current ||
+      current.startsWith("/avatars/")
+    ) {
       return; // Only delete custom uploads, not predefined ones
     }
 
@@ -227,12 +229,15 @@ export function AvatarPicker() {
                 alt="Current avatar"
                 class="h-24 w-24 rounded-full border-2 border-border object-cover"
               />
-              <Show when={url() && !url().startsWith("/avatars/")}>
+              <Show
+                when={canManageCustomAvatar() && !url().startsWith("/avatars/")}
+              >
                 <Button
                   size="sm"
                   variant="ghost"
                   class="absolute -right-2 -top-2 h-6 w-6 rounded-full p-0"
                   onClick={deleteCustomAvatar}
+                  aria-label="Delete custom avatar"
                   title="Delete custom avatar"
                 >
                   ×
@@ -276,34 +281,43 @@ export function AvatarPicker() {
       </div>
 
       {/* Custom Upload */}
-      <div class="space-y-3">
-        <h3 class="text-sm font-medium">Upload Custom Avatar</h3>
-        <div class="flex flex-col gap-2">
-          <input
-            type="file"
-            id="avatar-upload"
-            accept="image/*"
-            class="hidden"
-            onChange={handleFileUpload}
-            disabled={uploading()}
-          />
-          <label for="avatar-upload">
-            <Button
-              as="span"
-              variant="outline"
-              class="w-full cursor-pointer"
-              disabled={uploading()}
-            >
-              <Show when={!uploading()} fallback="Uploading...">
-                Choose File (Max 2MB)
-              </Show>
-            </Button>
-          </label>
-          <p class="text-xs text-muted-foreground">
-            Upload a custom .png, .jpg, or .webp image
+      <Show
+        when={canManageCustomAvatar()}
+        fallback={
+          <p class="text-sm text-muted-foreground">
+            Custom avatar uploads require a registered account.
           </p>
+        }
+      >
+        <div class="space-y-3">
+          <h3 class="text-sm font-medium">Upload Custom Avatar</h3>
+          <div class="flex flex-col gap-2">
+            <input
+              type="file"
+              id="avatar-upload"
+              accept="image/*"
+              class="hidden"
+              onChange={handleFileUpload}
+              disabled={uploading()}
+            />
+            <label for="avatar-upload">
+              <Button
+                as="span"
+                variant="outline"
+                class="w-full cursor-pointer"
+                disabled={uploading()}
+              >
+                <Show when={!uploading()} fallback="Uploading...">
+                  Choose File (Max 2MB)
+                </Show>
+              </Button>
+            </label>
+            <p class="text-xs text-muted-foreground">
+              Upload a custom .png, .jpg, or .webp image
+            </p>
+          </div>
         </div>
-      </div>
+      </Show>
     </div>
   );
 }

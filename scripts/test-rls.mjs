@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createClient } from "@supabase/supabase-js";
 import { toolEnv } from "./lib/tool-env.mjs";
 import { resolveExecutable } from "./resolve-executable.mjs";
@@ -200,6 +201,47 @@ async function verifyPracticeCleanupDenied(callers, repertoire, tune) {
   );
 }
 
+async function avatars(owner, other, guest) {
+  const file = readFileSync(
+    new URL("../public/avatars/flute.png", import.meta.url)
+  );
+  const options = { contentType: "image/png" };
+  const name = `${randomUUID()}.png`;
+  const path = `${owner.id}/${name}`;
+  const previous = `${guest.id}/${name}`;
+  const attempted = `${guest.id}/new-${name}`;
+  const bucket = (db) => db.storage.from("avatars");
+  const storage = bucket(owner.db);
+  const visitor = bucket(guest.db);
+  const privileged = bucket(admin);
+  cleanup.push(() => privileged.remove([path, previous, attempted]));
+
+  step = "registered avatar upload and replacement";
+  check(await storage.upload(path, file, options));
+  check(await storage.update(path, file, options));
+  assert.equal(check(await storage.list(owner.id)).length, 1);
+  assert.equal(check(await bucket(other.db).list(owner.id)).length, 0);
+  step = "public avatar URL";
+  const { data } = storage.getPublicUrl(path);
+  const response = await fetch(data.publicUrl);
+  assert.equal(response.status, 200);
+  assert.ok(file.equals(Buffer.from(await response.arrayBuffer())));
+
+  step = "guest cannot upload or manage an existing avatar";
+  check(await privileged.upload(previous, file, options));
+  const upload = await visitor.upload(attempted, file, options);
+  assert.equal(Number(upload.error?.statusCode), 403);
+  assert.equal(check(await visitor.list(guest.id)).length, 0);
+  assert.ok((await visitor.update(previous, file, options)).error);
+  assert.equal(check(await visitor.remove([previous])).length, 0);
+  assert.equal(check(await privileged.list(guest.id)).length, 1);
+
+  step = "registered avatar deletion";
+  assert.equal(check(await storage.remove([path])).length, 1);
+  assert.equal(check(await storage.list(owner.id)).length, 0);
+  console.log("PASS avatar ownership, guest restrictions and public URLs");
+}
+
 async function verifyRoster(actor, groupId, expected) {
   const roster = actor.db.rpc("get_group_member_profiles", {
     p_group_id: groupId,
@@ -333,6 +375,7 @@ try {
   ];
   await rhythms(alice, bob, callers);
   await privateData(alice, bob, callers);
+  await avatars(alice, bob, guest);
 } catch (error) {
   const safe =
     error instanceof Failure || error instanceof assert.AssertionError;
