@@ -507,10 +507,13 @@ export const ReferenceList: Component<ReferenceListProps> = (props) => {
         </For>
       </Show>
 
-      {/* Flat list */}
+      {/* Sync returns new row objects. Keep the audio player's focus target
+          mounted by ID while reading the latest row at its current position. */}
       <Show when={!props.groupByType && props.references.length > 0}>
-        <For each={props.references}>
-          {(ref) => <ReferenceItem reference={ref} />}
+        <For each={props.references.map((ref) => ref.id)}>
+          {(_, index) => (
+            <ReferenceItem reference={props.references[index()]} />
+          )}
         </For>
       </Show>
     </ul>
