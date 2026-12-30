@@ -2,12 +2,13 @@
 // Ignore observation time, but surface changed policies on the same table.
 import { readFileSync } from "node:fs";
 
-function loadExport(path) {
+function loadExport(path, excludeCubeFSRS) {
   const rows = JSON.parse(readFileSync(path, "utf8"));
   if (!Array.isArray(rows))
     throw new Error("Expected a JSON array of findings");
   const findings = new Map();
   for (const row of rows) {
+    if (excludeCubeFSRS && row.metadata?.schema === "cubefsrs") continue;
     const { cache_key: key, name, level, detail, remediation } = row;
     if (
       ![key, name, level].every(
@@ -23,13 +24,16 @@ function loadExport(path) {
 }
 
 const paths = process.argv.slice(2);
-if (paths.length !== 2) {
+const excludeCubeFSRS = paths[0] === "--exclude-cubefsrs";
+if (excludeCubeFSRS) paths.shift();
+if (paths.length !== 2 || paths.some((path) => path.startsWith("--"))) {
   throw new Error(
-    "Usage: node scripts/compare-security-advisor.mjs baseline.json current.json"
+    "Usage: node scripts/compare-security-advisor.mjs [--exclude-cubefsrs] baseline.json current.json"
   );
 }
-const baseline = loadExport(paths[0]);
-const current = loadExport(paths[1]);
+const baseline = loadExport(paths[0], excludeCubeFSRS);
+const current = loadExport(paths[1], excludeCubeFSRS);
+if (excludeCubeFSRS) console.log("Excluding schema cubefsrs from both exports");
 let unchanged = 0;
 for (const [key, value] of current) {
   if (baseline.get(key) === value) {

@@ -8,6 +8,16 @@ Run this after promoting migrations and refreshing the hosted Advisor.
 node scripts/compare-security-advisor.mjs _notes/supabase_security_adviser_warnings.json _notes/current.json
 ```
 
+To exclude CubeFSRS from both exports, use the following command. It keeps
+Storage and project-wide Auth findings, including rows without a schema.
+
+```sh
+node scripts/compare-security-advisor.mjs --exclude-cubefsrs _notes/_archive/phase_g_production.json _notes/supabase_security_adviser_warnings.json
+```
+
+Keep a copy of the first reviewed post-deployment export at the baseline path
+above. If you don't have that local file, substitute your own reviewed export.
+
 The script compares Advisor cache keys, rule names, severity, details and
 remediation text. It ignores observation times and row order. New or changed
 findings exit nonzero even when the total drops. Review removals too, since
@@ -47,6 +57,12 @@ an explicit `is_anonymous: false` JWT claim. Guest reads still use existing
 visibility filters. The Worker already rejects guest uploads. The restriction
 does not change the separate rhythm pattern, goal settings or avatar write
 policies.
+
+Follow-up migration `20261230010000` requires the same explicit claim for
+avatar listing, uploads, replacements and deletion within the caller's folder.
+Public URLs and existing objects remain intact. Older clients may still show
+the upload option to guests until they update. Verify that guest uploads fail
+and registered uploads succeed before refreshing the hosted baseline.
 
 Supabase documents [anonymous and authenticated roles](https://supabase.com/docs/guides/database/postgres/row-level-security)
 and [Storage access policies](https://supabase.com/docs/guides/storage/security/access-control).
