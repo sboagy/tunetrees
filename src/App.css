@@ -846,3 +846,91 @@
     min-height: 44px;
   }
 }
+
+/* Keep the transport stable when More opens or Play changes to Pause. */
+@container (width < 43rem) {
+  .recording-toolbar .transport-buttons button {
+    position: relative;
+    width: 44px;
+    min-width: 44px;
+    padding-inline: 0;
+  }
+
+  .recording-toolbar .transport-buttons svg {
+    display: block;
+    width: 18px;
+    height: 18px;
+  }
+
+  .recording-toolbar .transport-label {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 10;
+    pointer-events: none;
+    border-radius: 4px;
+    padding: 4px 8px;
+    color: hsl(var(--background));
+    background: hsl(var(--foreground));
+  }
+
+  .recording-toolbar .transport-buttons button:focus-visible .transport-label {
+    display: block;
+  }
+
+  @media (hover: hover) {
+    .recording-toolbar .transport-buttons button:hover .transport-label {
+      display: block;
+    }
+  }
+}
+
+/* Recording players share the phone toolbar. More restores the full fields,
+   including limits, Reset and Fit, without remounting an in-progress edit. */
+@container (22rem <= width < 43rem) {
+  .recording-toolbar.is-condensed {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    column-gap: 4px;
+    padding: 4px;
+    font-size: 12px;
+  }
+
+  .recording-toolbar.is-condensed .transport-buttons {
+    gap: 4px;
+  }
+
+  .recording-toolbar.is-condensed .playback-more {
+    grid-column: 3;
+    gap: 0;
+    min-width: 44px;
+    padding-inline: 2px;
+    font-size: 11px;
+  }
+
+  .recording-toolbar.is-condensed .playback-more svg:first-child,
+  .recording-toolbar.is-condensed .playback-settings button,
+  .recording-toolbar.is-condensed .playback-range {
+    display: none;
+  }
+
+  .recording-toolbar.is-condensed .playback-settings {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    gap: 0 4px;
+    margin-top: 0;
+    width: 100%;
+    max-width: 11rem;
+    justify-self: end;
+  }
+
+  .recording-toolbar.is-condensed .playback-settings > div {
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  .recording-toolbar.is-condensed .playback-summary {
+    margin-top: 4px;
+    font-size: 11px;
+  }
+}

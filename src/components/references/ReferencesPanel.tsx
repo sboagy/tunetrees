@@ -54,6 +54,7 @@ import {
   updateReference,
   updateReferenceOrder,
 } from "@/lib/db/queries/references";
+import { droppedYouTubeTitle } from "@/lib/media/youtube-title";
 import { generateId } from "@/lib/utils/uuid";
 import { defaultAudioTitle, useReferences } from "./ReferenceContext";
 import { ReferenceForm, type ReferenceFormData } from "./ReferenceForm";
@@ -549,10 +550,13 @@ export const ReferencesPanel: Component = () => {
     }
 
     const droppedUrl = getDroppedUrl(event.dataTransfer);
-    if (droppedUrl) {
+    if (droppedUrl && event.dataTransfer) {
+      // Drag data is only readable during the drop, before any discard prompt.
+      const title = droppedYouTubeTitle(droppedUrl, event.dataTransfer);
       requestExit(() =>
         openAddForm({
           url: droppedUrl,
+          title,
           sourceMode: "url",
         })
       );

@@ -1,11 +1,12 @@
 /** Shared resizable player surface (L2, R1). The enclosing dialog owns dismissal and focus. */
 import { Maximize2, Minimize2, X } from "lucide-solid";
 import { createSignal, type JSX, Show } from "solid-js";
+import { PlayerHelp } from "@/components/audio/PlayerHelp";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 interface PlayerWindowProps {
-  player: "audio" | "rhythm";
+  player: "audio" | "rhythm" | "youtube";
   title: string;
   class?: string;
   onClose?: () => void;
@@ -15,7 +16,12 @@ interface PlayerWindowProps {
 
 export function PlayerWindow(props: PlayerWindowProps) {
   const [expanded, setExpanded] = createSignal(false);
-  const name = props.player === "audio" ? "Audio Player" : "Rhythm Player";
+  const name = {
+    audio: "Audio Player",
+    rhythm: "Rhythm Player",
+    youtube: "YouTube Practice Player",
+  }[props.player];
+  const recording = props.player !== "rhythm";
   const id = `${props.player}-player`;
 
   return (
@@ -33,7 +39,10 @@ export function PlayerWindow(props: PlayerWindowProps) {
         "h-dvh! w-screen!": expanded(),
       }}
     >
-      <header class="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-3 sm:px-4">
+      <header
+        classList={{ "max-sm:py-1": recording }}
+        class="flex shrink-0 items-center justify-between gap-2 border-b border-border px-3 py-3 sm:px-4"
+      >
         <h2 class="min-w-0" data-testid={`${id}-title`}>
           <span class="block text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
             {name}
@@ -47,7 +56,7 @@ export function PlayerWindow(props: PlayerWindowProps) {
           </span>
         </h2>
         <Show when={props.onClose}>
-          <div class="flex shrink-0 items-center gap-2">
+          <div class="flex shrink-0 items-center gap-1 sm:gap-2">
             <Button
               type="button"
               variant="ghost"
@@ -63,6 +72,9 @@ export function PlayerWindow(props: PlayerWindowProps) {
               </Show>
               {expanded() ? "Restore" : "Expand"}
             </Button>
+            <Show when={recording}>
+              <PlayerHelp video={props.player === "youtube"} />
+            </Show>
             <Button
               type="button"
               variant="ghost"
@@ -77,7 +89,10 @@ export function PlayerWindow(props: PlayerWindowProps) {
           </div>
         </Show>
       </header>
-      <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 sm:p-4 [@media(max-height:24rem)]:flex-none [@media(max-height:24rem)]:overflow-visible">
+      <div
+        classList={{ "max-sm:p-2": recording }}
+        class="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3 sm:p-4 [@media(max-height:24rem)]:flex-none [@media(max-height:24rem)]:overflow-visible"
+      >
         {props.children}
       </div>
     </div>

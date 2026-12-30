@@ -8,7 +8,14 @@
  */
 
 import { Save } from "lucide-solid";
-import { type Component, createEffect, createSignal, Show } from "solid-js";
+import {
+  type Component,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { toast } from "solid-sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -31,6 +38,8 @@ import {
   extractTitleFromUrl,
   isValidUrl,
 } from "@/lib/db/queries/references";
+import { youtubeReference } from "@/lib/media/youtube-reference";
+import { lookupYouTubeTitle } from "@/lib/media/youtube-title";
 
 interface ReferenceFormProps {
   storageConfigured?: boolean;
@@ -100,6 +109,14 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
   const [title, setTitle] = createSignal(
     props.reference?.title || props.initialData?.title || ""
   );
+  const [titleEdited, setTitleEdited] = createSignal(false);
+  const [lookingUpTitle, setLookingUpTitle] = createSignal(false);
+  // Copies and restored drafts supply their own type and title.
+  const droppedVideo = () => {
+    const draft = props.initialData;
+    if (props.reference || draft?.refType || !draft?.url) return;
+    return youtubeReference(draft.url);
+  };
   const [refType, setRefType] = createSignal(
     props.reference?.refType || props.initialData?.refType || "other"
   );
@@ -137,10 +154,11 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
   // Validation state
   const [urlError, setUrlError] = createSignal<string | null>(null);
   const fontClasses = () => getSidebarFontClasses(sidebarFontSize());
-  const isAudioUploadMode = () =>
-    !props.reference && refType() === "audio" && sourceMode() === "upload";
+  const isAudioUploadMode = createMemo(
+    () => !props.reference && refType() === "audio" && sourceMode() === "upload"
+  );
   const canSubmit = () => {
-    if (props.saving) return false;
+    if (props.saving || lookingUpTitle()) return false;
     if (isAudioUploadMode()) {
       return selectedFile() !== null && props.storageConfigured === true;
     }
@@ -169,6 +187,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
     }
 
     setUrl(initialData.url || "");
+    setTitleEdited(false);
     setTitle(initialData.title || "");
     setRefType(initialData.refType || "other");
     setComment(initialData.comment || "");
@@ -277,6 +296,44 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
     audioFileInputRef?.click();
   };
 
+  createEffect(() => {
+    setLookingUpTitle(false);
+    const dropped = droppedVideo();
+    if (!dropped || titleEdited() || isAudioUploadMode()) return;
+    const video = youtubeReference(url().trim());
+    if (!video) {
+      setTitle(url() && isValidUrl(url()) ? extractTitleFromUrl(url()) : "");
+      return;
+    }
+    if (video.id === dropped.id && props.initialData?.title) {
+      setTitle(props.initialData.title);
+      return;
+    }
+    const fallback = `YouTube Video (${video.id})`;
+    if (!navigator.onLine) {
+      setTitle(fallback);
+      return;
+    }
+    setTitle("");
+    setLookingUpTitle(true);
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => {
+      controller.abort();
+      setTitle(fallback);
+      setLookingUpTitle(false);
+    }, 3000);
+    onCleanup(() => {
+      globalThis.clearTimeout(timer);
+      controller.abort();
+    });
+    void lookupYouTubeTitle(video.id, controller.signal).then((result) => {
+      if (controller.signal.aborted) return;
+      globalThis.clearTimeout(timer);
+      setTitle(result || fallback);
+      setLookingUpTitle(false);
+    });
+  });
+
   // Auto-detect reference type and suggest title when URL changes
   createEffect(() => {
     if (isAudioUploadMode()) {
@@ -297,6 +354,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
 
       // Auto-suggest title if empty
       if (
+        !droppedVideo() &&
         !title() &&
         currentUrl !== (props.reference?.url ?? props.initialData?.url)
       ) {
@@ -315,7 +373,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
   // Handle form submission
   const handleSubmit = async (e: Event) => {
     e.preventDefault();
-    if (props.saving) return;
+    if (props.saving || lookingUpTitle()) return;
 
     if (isAudioUploadMode()) {
       if (!props.storageConfigured) return;
@@ -641,7 +699,10 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
             id="ref-title"
             type="text"
             value={title()}
-            onInput={(e) => setTitle(e.currentTarget.value)}
+            onInput={(e) => {
+              setTitleEdited(true);
+              setTitle(e.currentTarget.value);
+            }}
             placeholder={
               isAudioUploadMode()
                 ? "Auto-detected from filename"
@@ -651,6 +712,11 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
             data-testid="reference-title-input"
           />
         </label>
+        <Show when={lookingUpTitle()}>
+          <output class="text-sm text-muted-foreground">
+            Looking up the YouTube title…
+          </output>
+        </Show>
         <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
           {isAudioUploadMode()
             ? "Optional - auto-filled from filename if left blank"

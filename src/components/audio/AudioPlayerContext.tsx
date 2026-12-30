@@ -1,3 +1,4 @@
+/** Owns the active recording or embedded video and restores focus on dismissal. */
 import {
   createContext,
   createEffect,
@@ -12,6 +13,7 @@ import type { AudioPositions } from "@/lib/media/audio-player-state";
 
 export interface AudioPlayerTrack {
   referenceId: string;
+  video?: { id: string; start: number };
   listenerId?: string;
   assetId?: string;
   referenceTitle: string;

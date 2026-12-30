@@ -23,6 +23,7 @@ import {
   type FavoriteReference,
   getFavoriteReferences,
 } from "@/lib/db/queries/references";
+import { youtubeReference } from "@/lib/media/youtube-reference";
 import {
   type AudioSaveState,
   defaultAudioTitle,
@@ -150,7 +151,11 @@ export const ReferenceProvider: ParentComponent = (props) => {
     invoker: HTMLButtonElement,
     sidebar?: { asset?: MediaAsset }
   ) => {
-    if (reference.refType !== "audio") {
+    const video =
+      reference.refType === "audio"
+        ? undefined
+        : youtubeReference(reference.url);
+    if (!video && reference.refType !== "audio") {
       globalThis.open(reference.url, "_blank", "noopener,noreferrer");
       return;
     }
@@ -170,6 +175,20 @@ export const ReferenceProvider: ParentComponent = (props) => {
       await prepareTrackChange();
     } catch {
       if (ownsDb()) setAudioSaveState(key, previous);
+      return;
+    }
+    if (video) {
+      if (isCurrentOpen())
+        openTrack(
+          {
+            referenceId: reference.id,
+            listenerId,
+            referenceTitle: reference.title || "YouTube video",
+            url: reference.url,
+            video,
+          },
+          invoker
+        );
       return;
     }
     if (!ownsDb()) return;
