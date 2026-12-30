@@ -394,7 +394,7 @@ test.describe("REFS-003: Audio Reference Waveform Persistence", () => {
     await expect(ttPage.audioPlayerPlayToggle).toHaveText("Play (,)");
 
     // A passage in the middle of the recording must leave visible space on both sides.
-    await ttPage.audioPlayerZoomFit.click();
+    await ttPage.fitAudioWaveform();
     await page.waitForLoadState("networkidle", { timeout: 15000 });
     // Wait for the fit redraw before seeking at the center of the full recording.
     await expect

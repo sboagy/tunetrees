@@ -4854,6 +4854,17 @@ export class TuneTreesPage {
     });
   }
 
+  async fitAudioWaveform() {
+    // Compact toolbars disclose Fit and Reset together under More.
+    if (!(await this.audioPlayerZoomFit.isVisible())) {
+      const more = this.page.getByTestId("audio-player-overflow-button");
+      await expect(more).toHaveAttribute("aria-expanded", "false");
+      await more.click();
+      await expect(more).toHaveAttribute("aria-expanded", "true");
+    }
+    await this.audioPlayerZoomFit.click();
+  }
+
   async closeAudioPlayer() {
     // Upload notifications can cover the mobile player's close button.
     await this.clickWithToastRecovery(

@@ -93,8 +93,9 @@ export function PlayerHelp(props: { video: boolean }) {
         </details>
         <Show when={props.video}>
           <p class="mt-2 text-muted-foreground">
-            Collapsing the video pauses playback. Play shows it again. Video
-            settings and marks are stored only in this browser.
+            Mini Player keeps the video playing beside the timeline. Choose
+            Restore Video to return to the previous size. Video settings and
+            marks are stored only in this browser.
           </p>
         </Show>
       </dialog>

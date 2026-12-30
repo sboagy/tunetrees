@@ -35,7 +35,7 @@ afterEach(() => {
   localStorage.removeItem(key);
 });
 
-it("pauses on collapse, keeps marks and shows the same video on Play", async () => {
+it("keeps playing in mini mode and preserves the iframe and marks on resume", async () => {
   const pause = vi.fn();
   const destroy = vi.fn();
   class Player {
@@ -55,18 +55,26 @@ it("pauses on collapse, keeps marks and shows the same video on Play", async () 
   }
   vi.stubGlobal("YT", { Player });
   render(() => <YouTubePracticePlayer track={track} video={video} />);
-  const toggle = screen.getByText("Collapse Video");
+  const toggle = screen.getByText("Mini Player");
   await waitFor(() => expect(toggle.hasAttribute("disabled")).toBe(false));
   const host = document.getElementById("youtube-video");
   const play = screen.getByTestId("audio-player-play-toggle");
   fireEvent.click(play);
   pause.mockClear();
   fireEvent.click(toggle);
-  expect(pause).toHaveBeenCalled();
-  expect(host?.hidden).toBe(true);
+  expect(pause).not.toHaveBeenCalled();
+  expect(host?.hidden).toBe(false);
+  expect(play.textContent).toContain("Pause");
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
   fireEvent.click(screen.getByRole("button", { name: "Add Section Mark" }));
   fireEvent.click(play);
-  expect(host?.hidden).toBe(false);
+  expect(pause).toHaveBeenCalledOnce();
+  fireEvent.click(play);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  expect(play.textContent).toContain("Pause");
+  fireEvent.click(screen.getByText("Restore Video"));
+  expect(document.getElementById("youtube-video")).toBe(host);
+  expect(pause).toHaveBeenCalledOnce();
   expect(screen.getByText("Section 1")).toBeTruthy();
   expect(destroy).not.toHaveBeenCalled();
 });

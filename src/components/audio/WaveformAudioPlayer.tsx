@@ -1823,8 +1823,9 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         class="min-w-0 shrink-0"
         classList={{
           "grid gap-1 sm:gap-3 items-start": Boolean(video),
+          "youtube-mini": Boolean(video?.mini() && !video.error()),
           "@[48rem]:grid-cols-[22.25rem_minmax(0,1fr)]": Boolean(
-            video && !video.large() && !video.collapsed()
+            video && !video.large() && !video.mini()
           ),
         }}
       >

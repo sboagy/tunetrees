@@ -1,6 +1,6 @@
 /** Online playback adapter for the shared recording editor. Only the visible
  * iframe plays media. WaveSurfer renders a time ruler and editable regions. */
-import { ChevronDown, ChevronUp, ExternalLink } from "lucide-solid";
+import { ExternalLink, Maximize2, Minimize2 } from "lucide-solid";
 import { createSignal, For, onCleanup, Show } from "solid-js";
 
 import { PlayerSelectCaret } from "@/components/player/PlayerNumberField";
@@ -27,7 +27,7 @@ export function createVideo(
   retry: () => void
 ) {
   const [sample, setSample] = createSignal(0);
-  const [collapsed, setCollapsed] = createSignal(false);
+  const [mini, setMini] = createSignal(false);
   const [large, setLarge] = createSignal(false);
   const [error, setError] = createSignal("");
   const [rates, setRates] = createSignal([1]);
@@ -84,7 +84,7 @@ export function createVideo(
   function clock() {
     const time = read();
     if (!running && cue !== undefined) {
-      if (collapsed() || !available() || time === previewTime) return cue;
+      if (!available() || time === previewTime) return cue;
       // A seek can settle on a nearby keyframe after pauseVideo returns.
       // Accept that first preview, then treat subsequent scrubs as native.
       if (
@@ -116,7 +116,7 @@ export function createVideo(
   }
   function followIframe() {
     if (!available() || !running) return;
-    if (collapsed() || document.visibilityState === "hidden") {
+    if (document.visibilityState === "hidden") {
       source.pause();
       return;
     }
@@ -137,8 +137,8 @@ export function createVideo(
       if (time === length && transport.mode() === "completed") return;
       // A seek from YouTube's cued state starts playback. Restoring the
       // timeline must not start and immediately pause the thumbnail.
-      if (!available() || collapsed()) {
-        if (collapsed() || time !== video.start) deferredStart = time;
+      if (!available()) {
+        if (time !== video.start) deferredStart = time;
         return;
       }
       seek(time);
@@ -148,10 +148,6 @@ export function createVideo(
       if (!running) player?.pauseVideo();
     },
     async play(time) {
-      if (collapsed()) {
-        setCollapsed(false);
-        host.scrollIntoView?.({ block: "nearest" });
-      }
       cue = undefined;
       const restoring = deferredStart !== undefined;
       deferredStart = undefined;
@@ -214,12 +210,7 @@ export function createVideo(
         const t = clock();
         setSample(t);
         if (!running) {
-          if (
-            !pending &&
-            cue === undefined &&
-            t !== transport.head() &&
-            !collapsed()
-          )
+          if (!pending && cue === undefined && t !== transport.head())
             transport.followPausedSeek(t);
           return;
         }
@@ -255,7 +246,6 @@ export function createVideo(
             if (disposed || !player || error()) return;
             if (data === 1) {
               if (
-                collapsed() ||
                 document.visibilityState === "hidden" ||
                 transport.mode() === "counting"
               ) {
@@ -309,7 +299,7 @@ export function createVideo(
     clock,
     sample,
     large,
-    collapsed,
+    mini,
     error,
     connect,
     // Each canvas covers a slice of the zoomed timeline. Derive all ticks from
@@ -404,15 +394,17 @@ export function createVideo(
       </div>
     ),
     display: () => (
-      <div class="min-w-0" data-testid="youtube-practice-player">
+      <div
+        class="youtube-surface min-w-0"
+        data-testid="youtube-practice-player"
+      >
         <div
           ref={host}
           id="youtube-video"
-          hidden={collapsed()}
           class="relative mx-auto aspect-video min-h-[200px] min-w-[200px] w-full bg-muted [&_iframe]:absolute [&_iframe]:inset-0 [&_iframe]:size-full"
           classList={{ "max-w-3xl": large(), "max-w-[22.25rem]": !large() }}
         />
-        <div class="flex items-center justify-between gap-1 text-xs">
+        <div class="video-actions flex items-center justify-between gap-1 text-xs">
           <a
             href={track.url}
             target="_blank"
@@ -426,7 +418,7 @@ export function createVideo(
             size="sm"
             variant="ghost"
             class="hidden min-h-11 px-0 @[32rem]:inline-flex"
-            classList={{ "hidden!": collapsed() }}
+            classList={{ "hidden!": mini() }}
             onClick={() => setLarge(!large())}
           >
             {large() ? "Compact Video" : "Enlarge Video"}
@@ -437,23 +429,17 @@ export function createVideo(
             size="sm"
             class="min-h-11 gap-1 px-1"
             aria-controls="youtube-video"
-            aria-expanded={!collapsed()}
+            aria-pressed={mini()}
             disabled={!available()}
-            onClick={() => {
-              if (!collapsed()) {
-                if (transport.running()) transport.pause();
-                else source.pause();
-              }
-              setCollapsed(!collapsed());
-            }}
+            onClick={() => setMini(!mini())}
           >
             <Show
-              when={collapsed()}
-              fallback={<ChevronUp aria-hidden="true" class="size-4" />}
+              when={mini()}
+              fallback={<Minimize2 aria-hidden="true" class="size-4" />}
             >
-              <ChevronDown aria-hidden="true" class="size-4" />
+              <Maximize2 aria-hidden="true" class="size-4" />
             </Show>
-            {collapsed() ? "Show Video" : "Collapse Video"}
+            {mini() ? "Restore Video" : "Mini Player"}
           </Button>
         </div>
         <Show when={!available() && !error()}>
