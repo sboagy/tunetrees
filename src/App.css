@@ -886,29 +886,43 @@
   }
 }
 
+/* Leave room for five digits alongside a separate 44px preset target. */
+@media (any-pointer: coarse) {
+  @container (43rem <= width < 61rem) {
+    .recording-toolbar {
+      grid-template-columns: 1fr 18rem auto;
+    }
+  }
+  @container (width >= 61rem) {
+    .recording-toolbar {
+      grid-template-columns: auto 1fr 18rem;
+    }
+  }
+}
+
 /* Recording players share the phone toolbar. More restores the full fields,
    including limits, Reset and Fit, without remounting an in-progress edit. */
-@container (22rem <= width < 43rem) {
+@container (23.25rem <= width < 43rem) {
   .recording-toolbar.is-condensed {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    column-gap: 4px;
-    padding: 4px;
+    grid-template-columns: auto minmax(0, 1fr) 44px;
+    column-gap: 2px;
+    padding: 4px 1px;
     font-size: 12px;
   }
 
   .recording-toolbar.is-condensed .transport-buttons {
-    gap: 4px;
+    gap: 2px;
   }
 
   .recording-toolbar.is-condensed .playback-more {
     grid-column: 3;
     gap: 0;
     min-width: 44px;
-    padding-inline: 2px;
+    padding-inline: 0;
     font-size: 11px;
   }
 
-  .recording-toolbar.is-condensed .playback-more svg:first-child,
+  .recording-toolbar.is-condensed .playback-more svg,
   .recording-toolbar.is-condensed .playback-settings button,
   .recording-toolbar.is-condensed .playback-range {
     display: none;
@@ -920,7 +934,7 @@
     gap: 0 4px;
     margin-top: 0;
     width: 100%;
-    max-width: 11rem;
+    max-width: 11.5rem;
     justify-self: end;
   }
 

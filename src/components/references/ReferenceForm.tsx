@@ -48,9 +48,13 @@ interface ReferenceFormProps {
   reference?: Reference; // If editing existing reference
   onSubmit: (data: ReferenceFormData) => Promise<void> | void;
   onCancel: () => void;
-  initialData?: Partial<ReferenceFormData>;
+  initialData?: ReferenceFormSeed;
   autoOpenTypeSelect?: boolean;
 }
+
+export type ReferenceFormSeed = Partial<ReferenceFormData> & {
+  droppedTitle?: Promise<string | undefined>;
+};
 
 export interface ReferenceFormData {
   url: string;
@@ -310,7 +314,9 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
       return;
     }
     const fallback = `YouTube Video (${video.id})`;
-    if (!navigator.onLine) {
+    const pendingTitle =
+      video.id === dropped.id ? props.initialData?.droppedTitle : undefined;
+    if (!pendingTitle && !navigator.onLine) {
       setTitle(fallback);
       return;
     }
@@ -326,7 +332,12 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
       globalThis.clearTimeout(timer);
       controller.abort();
     });
-    void lookupYouTubeTitle(video.id, controller.signal).then((result) => {
+    async function resolveTitle(id: string) {
+      const local = pendingTitle && (await pendingTitle);
+      if (local || controller.signal.aborted || !navigator.onLine) return local;
+      return lookupYouTubeTitle(id, controller.signal);
+    }
+    void resolveTitle(video.id).then((result) => {
       if (controller.signal.aborted) return;
       globalThis.clearTimeout(timer);
       setTitle(result || fallback);

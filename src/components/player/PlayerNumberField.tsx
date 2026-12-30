@@ -81,7 +81,7 @@ export function PlayerNumberField(props: PlayerNumberFieldProps) {
           <div
             class={
               props.presets
-                ? "relative flex min-w-0 flex-1 rounded-md has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-ring"
+                ? "relative flex min-w-0 flex-1 rounded-md outline outline-1 -outline-offset-1 outline-muted-foreground bg-background hover:outline-foreground has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-ring"
                 : "contents"
             }
           >
@@ -95,7 +95,7 @@ export function PlayerNumberField(props: PlayerNumberFieldProps) {
               step="1"
               inputMode="numeric"
               disabled={props.disabled}
-              classList={{ "pl-1! pr-6!": Boolean(props.presets) }}
+              classList={{ "px-0.5! border-0!": Boolean(props.presets) }}
               class="h-[var(--control-height)] min-w-0 flex-1 [appearance:textfield] rounded-md border border-muted-foreground bg-background px-2 text-right tabular-nums hover:border-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 aria-invalid:border-destructive [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
               data-testid={`${props.id}-input`}
               aria-invalid={invalid()}
@@ -131,7 +131,7 @@ export function PlayerNumberField(props: PlayerNumberFieldProps) {
                     aria-label={`${props.label} presets`}
                     data-testid={`${props.id}-presets`}
                     disabled={props.disabled}
-                    class="absolute inset-y-0 right-0 w-6 cursor-pointer opacity-0"
+                    class="w-6 shrink-0 cursor-pointer opacity-0 [@media(any-pointer:coarse)]:w-11"
                     onChange={(event) => {
                       const value = Number(event.currentTarget.value);
                       reset(value);

@@ -57,7 +57,11 @@ import {
 import { droppedYouTubeTitle } from "@/lib/media/youtube-title";
 import { generateId } from "@/lib/utils/uuid";
 import { defaultAudioTitle, useReferences } from "./ReferenceContext";
-import { ReferenceForm, type ReferenceFormData } from "./ReferenceForm";
+import {
+  ReferenceForm,
+  type ReferenceFormData,
+  type ReferenceFormSeed,
+} from "./ReferenceForm";
 import { ReferenceList } from "./ReferenceList";
 
 export const ReferencesPanel: Component = () => {
@@ -76,9 +80,7 @@ export const ReferencesPanel: Component = () => {
   const [editingReference, setEditingReference] =
     createSignal<Reference | null>(null);
   const [isPanelDragActive, setIsPanelDragActive] = createSignal(false);
-  const [addDraft, setAddDraft] = createSignal<
-    Partial<ReferenceFormData> | undefined
-  >();
+  const [addDraft, setAddDraft] = createSignal<ReferenceFormSeed | undefined>();
   let liveDraft: ReferenceFormData | undefined;
   let initialDraft: ReferenceFormData | undefined;
   const trackDraft = (data: ReferenceFormData) => {
@@ -173,7 +175,7 @@ export const ReferencesPanel: Component = () => {
   });
   const INTERNAL_REFERENCE_DRAG_TYPE = "application/x-tunetrees-reference-id";
 
-  const openAddForm = (initialData?: Partial<ReferenceFormData>) => {
+  const openAddForm = (initialData?: ReferenceFormSeed) => {
     draftTuneId = currentTuneId();
     clearDraft();
     setAddDraft(initialData);
@@ -552,11 +554,11 @@ export const ReferencesPanel: Component = () => {
     const droppedUrl = getDroppedUrl(event.dataTransfer);
     if (droppedUrl && event.dataTransfer) {
       // Drag data is only readable during the drop, before any discard prompt.
-      const title = droppedYouTubeTitle(droppedUrl, event.dataTransfer);
+      const droppedTitle = droppedYouTubeTitle(droppedUrl, event.dataTransfer);
       requestExit(() =>
         openAddForm({
           url: droppedUrl,
-          title,
+          droppedTitle,
           sourceMode: "url",
         })
       );

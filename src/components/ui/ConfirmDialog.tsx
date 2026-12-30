@@ -17,6 +17,7 @@
 import type { Component } from "solid-js";
 import {
   AlertDialog,
+  AlertDialogCloseButton,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
@@ -28,6 +29,8 @@ import { Button } from "./button";
 interface ConfirmDialogProps {
   /** Whether the dialog is open */
   isOpen: boolean;
+  /** Keep confirmations inside an enclosing native modal. */
+  mount?: HTMLElement;
   /** Dialog title */
   title: string;
   /** Dialog message/content */
@@ -61,6 +64,7 @@ interface ConfirmDialogProps {
  * ```
  */
 export const ConfirmDialog: Component<ConfirmDialogProps> = (props) => {
+  let cancel!: HTMLButtonElement;
   return (
     <AlertDialog
       open={props.isOpen}
@@ -70,22 +74,43 @@ export const ConfirmDialog: Component<ConfirmDialogProps> = (props) => {
         }
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent
+        mount={props.mount}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          cancel.focus();
+        }}
+        onInteractOutside={(event) => event.preventDefault()}
+        class="w-[calc(100%-2rem)]"
+      >
         <AlertDialogHeader>
-          <AlertDialogTitle>{props.title}</AlertDialogTitle>
-          <AlertDialogDescription>{props.message}</AlertDialogDescription>
+          <AlertDialogTitle class="pr-10">{props.title}</AlertDialogTitle>
+          <AlertDialogDescription class="break-words">
+            {props.message}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <Button variant="outline" onClick={props.onCancel}>
+          <Button
+            ref={cancel}
+            type="button"
+            class="min-h-11"
+            variant="outline"
+            onClick={props.onCancel}
+          >
             {props.cancelText || "Cancel"}
           </Button>
           <Button
-            variant={props.variant === "primary" ? "default" : "destructive"}
+            type="button"
+            class="min-h-11"
+            variant={
+              props.variant === "primary" ? "default" : "destructive-ghost"
+            }
             onClick={props.onConfirm}
           >
             {props.confirmText || "Confirm"}
           </Button>
         </AlertDialogFooter>
+        <AlertDialogCloseButton class="size-11" />
       </AlertDialogContent>
     </AlertDialog>
   );

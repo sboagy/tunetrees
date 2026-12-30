@@ -66,11 +66,11 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-it("takes plain text from the matching link without a network request", () => {
+it("takes plain text from the matching link without a network request", async () => {
   const title = drop(
     '<a href="https://youtu.be/abcdefghijk">Other</a><a href="/watch?v=123456789ab"><b>Matt &amp; Shannon</b></a>'
   );
-  expect(title.value).toBe("Matt & Shannon");
+  await waitFor(() => expect(title.value).toBe("Matt & Shannon"));
   expect(fetchTitle).not.toHaveBeenCalled();
 });
 

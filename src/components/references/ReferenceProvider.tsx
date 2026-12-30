@@ -164,8 +164,9 @@ export const ReferenceProvider: ParentComponent = (props) => {
     const listenerId = user()?.id;
     const key = failureKey(reference.id, listenerId);
     const previous = audioSaveStates().get(key);
-    if (previous === "retrying") return;
-    if (previous === "failed") setAudioSaveState(key, "retrying");
+    if (!video && previous === "retrying") return;
+    const retryingAudio = !video && previous === "failed";
+    if (retryingAudio) setAudioSaveState(key, "retrying");
     const request = ++openRequest;
     const tuneId = currentTuneId();
     const ownsDb = () => user()?.id === listenerId && localDb() === db;
@@ -174,7 +175,7 @@ export const ReferenceProvider: ParentComponent = (props) => {
     try {
       await prepareTrackChange();
     } catch {
-      if (ownsDb()) setAudioSaveState(key, previous);
+      if (retryingAudio && ownsDb()) setAudioSaveState(key, previous);
       return;
     }
     if (video) {

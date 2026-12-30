@@ -310,6 +310,12 @@ export function createAudioTransport(
       setMode("playing");
       timeUpdate(time);
     },
+    followPausedSeek(time: number) {
+      if (disposed || running() || !Number.isFinite(time)) return;
+      setMode("paused");
+      setHead(Math.max(0, Math.min(duration(), time)));
+      checkpoint();
+    },
     passageEnd() {
       const region = loop();
       if (!disposed && region && mode() === "playing") complete(region.end);

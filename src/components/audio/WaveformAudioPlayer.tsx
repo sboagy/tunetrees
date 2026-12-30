@@ -29,6 +29,7 @@ import { attachMediaAuthTokenToUrl } from "@/components/notes/media-auth";
 import { PlayerToggle, PlayerToolbar } from "@/components/player/PlayerToolbar";
 import { PlayerDisplay } from "@/components/player/PlayerWindow";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { persistDb } from "@/lib/db/client-sqlite";
 import { updateAudioAssetState } from "@/lib/db/queries/media-assets";
@@ -760,7 +761,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     positions,
     regions: nextRegions,
     settings: {
-      playbackRate: video?.rate() ?? playbackRate(),
+      playbackRate: video?.requestedRate() ?? playbackRate(),
       zoomLevel: legacyZoom,
       zoomPercent: zoomPercent(),
       loopEnabled: loopEnabled(),
@@ -799,6 +800,12 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     schedulePersist();
   }
 
+  // Never write the temporary empty timeline over saved marks while loading.
+  let pendingVideoSettings = false;
+  function settingsChanged() {
+    if (video && !timelineReady()) pendingVideoSettings = true;
+    else schedulePersist();
+  }
   const schedulePersist = () => {
     if (video) {
       if (timelineReady() && !isDisposing && !isRestoringRegions)
@@ -903,7 +910,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   }
 
   function backgroundCheckpoint() {
-    if (video && transport.running()) transport.pause();
+    if (video) {
+      if (transport.running()) transport.pause();
+      else if (video.source.isPlaying()) video.source.pause();
+    }
     if (frozen() || !registration || !isReady()) return;
     if (transport.mode() === "playing" && waveSurfer)
       recordPosition(waveSurfer.getCurrentTime());
@@ -1022,30 +1032,28 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     }
   };
 
-  const removeRegionById = (regionId: string) => {
-    const region =
-      regionsPlugin
-        ?.getRegions()
-        .find((candidate) => candidate.id === regionId) || null;
-    if (!region) {
-      return;
+  const [deletion, setDeletion] = createSignal<StoredAudioRegion[]>([]);
+  function requestRemoval(ids: readonly string[]) {
+    if (frozen() || deletion().length) return;
+    const selected = new Set(ids);
+    setDeletion(regions().filter((item) => selected.has(item.id)));
+  }
+  const removeSelectedRegions = () => requestRemoval([...selectedRegionIds()]);
+  function removalMessage() {
+    const names = deletion()
+      .map((item) => `“${getRegionDisplayLabel(item)}”`)
+      .join(", ");
+    const scope = video ? " in this browser" : "";
+    return `This permanently removes ${names} from ${props.track.referenceTitle}${scope}. This cannot be undone.`;
+  }
+  function confirmRemoval() {
+    if (frozen()) return;
+    const ids = new Set(deletion().map((item) => item.id));
+    setDeletion([]);
+    for (const region of regionsPlugin?.getRegions() ?? []) {
+      if (ids.has(region.id)) region.remove();
     }
-
-    region.remove();
-  };
-
-  const removeSelectedRegions = () => {
-    const regionIds = [...selectedRegionIds()];
-    if (regionIds.length === 0) {
-      return;
-    }
-
-    for (const regionId of regionIds) {
-      removeRegionById(regionId);
-    }
-
-    clearSelection();
-  };
+  }
 
   const handlePlayPause = () => {
     if (isPlaying()) transport.pause();
@@ -1222,7 +1230,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const handleAnnotationHotkeys = (event: KeyboardEvent) => {
-    if (frozen()) return;
+    if (frozen() || deletion().length) return;
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -1294,7 +1302,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const handleTransportHotkeys = (event: KeyboardEvent) => {
-    if (frozen()) return;
+    if (frozen() || deletion().length) return;
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -1415,7 +1423,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           transport,
           () => activeLoop()?.end,
           playbackRate(),
-          schedulePersist
+          settingsChanged
         );
       } else {
         const accessToken = session()?.access_token;
@@ -1530,6 +1538,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           settings: { ...accepted.settings, loopEnabled: false },
         };
         video?.loaded();
+        if (pendingVideoSettings) {
+          pendingVideoSettings = false;
+          schedulePersist();
+        }
       });
 
       if (!video) {
@@ -1696,6 +1708,19 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       inert={frozen()}
       data-testid="audio-player-panel"
     >
+      <Show when={deletion().length > 0}>
+        <ConfirmDialog
+          isOpen
+          mount={waveformContainerRef?.closest("dialog") ?? undefined}
+          title={`Delete ${deletion().length} saved ${deletion().length === 1 ? "annotation" : "annotations"}?`}
+          message={removalMessage()}
+          confirmText={
+            deletion().length === 1 ? "Delete annotation" : "Delete annotations"
+          }
+          onCancel={() => setDeletion([])}
+          onConfirm={confirmRemoval}
+        />
+      </Show>
       <PlayerToolbar
         player="audio"
         playing={isPlaying()}
@@ -1745,7 +1770,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
               onCommit={(percent) => {
                 setZoomPercent(percent);
                 applyZoom();
-                schedulePersist();
+                settingsChanged();
               }}
             />
           </>
@@ -2205,7 +2230,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => {
                               event.stopPropagation();
-                              removeRegionById(region.id);
+                              requestRemoval([region.id]);
                             }}
                             class="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
                             data-testid={`audio-player-region-remove-${region.id}`}

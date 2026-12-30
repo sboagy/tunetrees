@@ -75,13 +75,31 @@ export function createVideo(
   let deferredStart: number | undefined;
   let pending: { from: number; to: number; until: number } | undefined;
   let requestedRate = 1;
+  let notifySettings: () => void;
+  let previewTime = 0;
 
   const read = () => player?.getCurrentTime() ?? 0;
   // seekTo is asynchronous. Ignore stale samples at the previous loop end,
   // but let the actual player clock take over as soon as the seek lands.
   function clock() {
-    if (!running && cue !== undefined) return cue;
     const time = read();
+    if (!running && cue !== undefined) {
+      if (collapsed() || !available() || time === previewTime) return cue;
+      // A seek can settle on a nearby keyframe after pauseVideo returns.
+      // Accept that first preview, then treat subsequent scrubs as native.
+      if (
+        pending &&
+        performance.now() < pending.until &&
+        Math.abs(time - cue) <= 2
+      ) {
+        pending = undefined;
+        previewTime = time;
+        return cue;
+      }
+      cue = undefined;
+      pending = undefined;
+      deferredStart = undefined;
+    }
     if (
       pending &&
       performance.now() < pending.until &&
@@ -98,6 +116,10 @@ export function createVideo(
   }
   function followIframe() {
     if (!available() || !running) return;
+    if (collapsed() || document.visibilityState === "hidden") {
+      source.pause();
+      return;
+    }
     const start = deferredStart;
     deferredStart = undefined;
     cue = undefined;
@@ -108,6 +130,8 @@ export function createVideo(
     getCurrentTime: clock,
     isPlaying: () => running,
     setTime(time) {
+      previewTime = read();
+      pending = undefined;
       cue = available() || time > 0 ? time : undefined;
       deferredStart = undefined;
       if (time === length && transport.mode() === "completed") return;
@@ -118,6 +142,9 @@ export function createVideo(
         return;
       }
       seek(time);
+      const preview = read();
+      if (preview !== previewTime || preview === time) pending = undefined;
+      previewTime = preview;
       if (!running) player?.pauseVideo();
     },
     async play(time) {
@@ -146,6 +173,7 @@ export function createVideo(
   }
   function changeRate(speed: number) {
     requestedRate = speed;
+    notifySettings();
     player?.setPlaybackRate(speed);
   }
   function refreshRates() {
@@ -156,7 +184,7 @@ export function createVideo(
       list.includes(requestedRate) &&
       player.getPlaybackRate() !== requestedRate
     )
-      changeRate(requestedRate);
+      player.setPlaybackRate(requestedRate);
   }
 
   async function connect(
@@ -167,6 +195,7 @@ export function createVideo(
   ) {
     transport = controls;
     requestedRate = speed;
+    notifySettings = changed;
 
     const api = await loadYouTubeApi();
     if (disposed) return;
@@ -184,7 +213,16 @@ export function createVideo(
         if (!available()) return;
         const t = clock();
         setSample(t);
-        if (!running) return;
+        if (!running) {
+          if (
+            !pending &&
+            cue === undefined &&
+            t !== transport.head() &&
+            !collapsed()
+          )
+            transport.followPausedSeek(t);
+          return;
+        }
         const stop = end();
         if (stop !== undefined && t >= stop) transport.passageEnd();
         else transport.timeUpdate(t);
@@ -267,7 +305,7 @@ export function createVideo(
     initial,
     save,
     source,
-    rate,
+    requestedRate: () => requestedRate,
     clock,
     sample,
     large,

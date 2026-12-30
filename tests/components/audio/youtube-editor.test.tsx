@@ -212,6 +212,10 @@ it("preserves the prototype's browser marks and supports multi-delete", async ()
     shiftKey: true,
   });
   click("remove-region-button");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(snapshot().regions).toHaveLength(2);
+  click("remove-region-button");
+  fireEvent.click(screen.getByRole("button", { name: "Delete annotations" }));
   expect(snapshot().regions).toEqual([]);
 });
 

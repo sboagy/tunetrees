@@ -1292,6 +1292,10 @@ describe("WaveformAudioPlayer persistence", () => {
     ).toContain("border-blue-500");
 
     fireEvent.click(screen.getByTestId("audio-player-remove-region-button"));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByTestId("audio-player-region-beat-1")).toBeDefined();
+    fireEvent.click(screen.getByTestId("audio-player-remove-region-button"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete annotations" }));
 
     await waitFor(() => {
       expect(screen.queryByTestId("audio-player-region-beat-1")).toBeNull();

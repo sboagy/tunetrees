@@ -32,6 +32,7 @@ it.each([
     expect(menu.value).toBe(String(typed));
     expect(menu.selectedOptions[0].textContent).toBe(`${typed}%`);
     fireEvent.change(menu, { target: { value: String(preset) } });
+    expect(value()).toBe(preset);
     expect(input.valueAsNumber).toBe(preset);
     expect(menu.value).toBe(String(preset));
     fireEvent.click(screen.getByRole("button"));
