@@ -13,11 +13,13 @@ import {
   SCHEDULER_STATE_BYTES,
   serializeEvaluationSnapshot,
 } from "./config";
-import { calculateFsrs, effectiveFsrsMaximum } from "./fsrs";
+import { calculateFsrs, effectiveFsrsMaximum, fsrsCardId } from "./fsrs";
 import { calculateLadder } from "./ladder";
 import { type PracticeStateRecord, readPracticeState } from "./practice-state";
 
 export interface GoalPracticeInput {
+  repertoireId: string;
+  tuneId: string;
   goalId: string;
   goalLabel: string;
   config: GoalConfig;
@@ -148,6 +150,7 @@ export async function calculateGoalPractice(input: GoalPracticeInput) {
   const continued = previous?.kind === "fsrs6";
   const result = await calculateFsrs({
     config: config.scheduler,
+    cardId: fsrsCardId(input.repertoireId, input.tuneId),
     maximumInterval: effectiveFsrsMaximum(config, input.goalTuneCount),
     rating: evaluation.action.rating,
     practiced,

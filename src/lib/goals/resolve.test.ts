@@ -8,9 +8,11 @@ import {
   newQuickJSAsyncWASMModule,
   type QuickJSAsyncRuntime,
 } from "quickjs-emscripten";
+import { createRoot } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import codegenConfig from "../../../oosync.codegen.config.json";
 import { expectSqliteTriggerFailure } from "../../../tests/helpers/expected-console";
+import { usePracticeSubmit } from "../../routes/practice/usePracticeSubmit";
 import { persistDb } from "../db/client-sqlite";
 import {
   getFsrsRetentionCurve,
@@ -33,6 +35,7 @@ import {
 } from "../db/schema";
 import { executePlugin } from "../plugins/quickjs-core";
 import * as pluginRuntime from "../plugins/runtime";
+import type { QueueWindow } from "../utils/practice-day";
 import {
   normalizePracticeTimestamp,
   orderPracticeHistory,
@@ -46,7 +49,8 @@ import {
   GoalPracticePersistenceError,
   readGoalCommitItems,
 } from "./commit";
-import { canonicalJson } from "./config";
+import { canonicalJson, hashCanonicalJson } from "./config";
+import * as fsrs from "./fsrs";
 import {
   ManualPracticePersistenceError,
   ManualPracticeRemovedError,
@@ -69,6 +73,7 @@ import {
 } from "./staging";
 
 vi.mock("../db/client-sqlite", () => ({ persistDb: vi.fn() }));
+vi.mock("solid-sonner", () => ({ toast: { success: vi.fn() } }));
 
 let raw: ReturnType<typeof createSqliteWasmDatabase>;
 let db: ReturnType<typeof drizzle>;
@@ -102,12 +107,18 @@ function assign(goalId: string | null, key = "recall") {
     [goalId, key]
   );
 }
-function event(id: string, practiced: string | null = stamp, modified = stamp) {
+function event(
+  id: string,
+  practiced: string | null = stamp,
+  modified = stamp,
+  tuneRef = "tune",
+  repertoireRef = "rep"
+) {
   db.insert(practiceRecord)
     .values({
       id,
-      repertoireRef: "rep",
-      tuneRef: "tune",
+      repertoireRef,
+      tuneRef,
       practiced,
       lastModifiedAt: modified,
       goal: "recall",
@@ -1054,17 +1065,21 @@ describe("atomic goal practice submission", () => {
     expect(drafts()).toEqual([]);
   });
 
+  function enableFuzz(fuzz = true) {
+    const config = structuredClone(recall.config);
+    if (config.scheduler.id !== "builtin:fsrs6")
+      throw new Error("Expected FSRS");
+    config.scheduler.fuzz = fuzz;
+    raw.run("UPDATE goal SET default_config=? WHERE id=?", [
+      canonicalJson(config),
+      recall.id,
+    ]);
+  }
+
   it.each(["hard", "good", "easy"])(
     "commits the same fuzzed %s result shown in repeated previews",
     async (evaluationId) => {
-      const config = structuredClone(recall.config);
-      if (config.scheduler.id !== "builtin:fsrs6")
-        throw new Error("Expected FSRS");
-      config.scheduler.fuzz = true;
-      raw.run("UPDATE goal SET default_config=? WHERE id=?", [
-        canonicalJson(config),
-        recall.id,
-      ]);
+      enableFuzz();
       event("older", "2026-11-01T12:00:00Z");
       const input = {
         userId: "owner",
@@ -1091,6 +1106,161 @@ describe("atomic goal practice submission", () => {
       expect(
         JSON.parse(preview.schedulerState).scheduledDays
       ).toBeLessThanOrEqual(15);
+    }
+  );
+
+  // The former shared seed scheduled all three of these identical histories
+  // 13 days out, so each expected value depends on the right identity.
+  it.each([
+    ["rep", "tune", 13],
+    ["rep", "second", 15],
+    ["rep3", "tune", 15],
+  ])(
+    "keeps the %s/%s fuzz seed from preview to Submit",
+    async (repertoireId, tuneId, scheduledDays) => {
+      enableFuzz();
+      raw.run(
+        "INSERT INTO repertoire (repertoire_id,user_ref,last_modified_at) VALUES ('rep3','owner',?)",
+        [stamp]
+      );
+      db.insert(repertoireTune)
+        .values(
+          [
+            { repertoireRef: "rep", tuneRef: "second" },
+            { repertoireRef: "rep3", tuneRef: "tune" },
+          ].map((row) => ({ ...row, goal: "recall", lastModifiedAt: stamp }))
+        )
+        .run();
+      event("older", "2026-11-01T12:00:00Z", stamp, tuneId, repertoireId);
+      const input = {
+        userId: "owner",
+        repertoireId,
+        tuneId,
+        evaluationId: "good",
+        practiced: new Date(stamp),
+      };
+      const preview = await prepareGoalPracticePreview(db, input);
+      expect(JSON.parse(preview.schedulerState).scheduledDays).toBe(
+        scheduledDays
+      );
+      const result = {
+        due: preview.due,
+        schedulerState: preview.schedulerState,
+      };
+      const manual = await prepareManualPractice(db, {
+        ...input,
+        goalId: recall.id,
+      });
+      expect(manual.record).toMatchObject(result);
+      db.insert(dailyPracticeQueue)
+        .values({
+          id: "queued",
+          userRef: "owner",
+          repertoireRef: repertoireId,
+          tuneRef: tuneId,
+          windowStartUtc: stamp,
+          windowEndUtc: "2026-11-17T12:00:00Z",
+          bucket: 1,
+          orderIndex: 0,
+          snapshotCoalescedTs: stamp,
+          generatedAt: stamp,
+          lastModifiedAt: stamp,
+        })
+        .run();
+      const staged = await stageGoalPracticeEvaluation(
+        db,
+        { ...input, queueEntryId: "queued" },
+        () => true
+      );
+      expect(staged).toMatchObject({ status: "staged", draft: result });
+      // A reload or another device has only the persisted, synced rows.
+      const reopened = createSqliteWasmDatabase(
+        await initSqliteWasm(),
+        raw.export()
+      );
+      try {
+        const other = drizzle(reopened as never);
+        expect(await prepareGoalPracticePreview(other, input)).toEqual(preview);
+        const items = readGoalCommitItems(other, {
+          userId: "owner",
+          repertoireId,
+          windowStart: stamp,
+        });
+        expect(
+          await commitGoalPracticeEvaluations(
+            other,
+            { userId: "owner", repertoireId, items },
+            () => true
+          )
+        ).toMatchObject({ status: "committed" });
+        expect(
+          other
+            .select()
+            .from(practiceRecord)
+            .all()
+            .find((row) => row.id === items[0].draft.practiceRecordId)
+        ).toMatchObject(result);
+      } finally {
+        reopened.close();
+      }
+    }
+  );
+
+  /** Exactly the configuration fingerprinted by the previous release. */
+  function previousReleaseHash(tuneId = "tune") {
+    const current = readGoalPracticeContext(db, "owner", "rep", tuneId);
+    return hashCanonicalJson(
+      {
+        version: 1,
+        evaluationId: "good",
+        userId: current.userId,
+        repertoireId: current.repertoireId,
+        tuneId: current.tuneId,
+        goalId: current.goalId,
+        goalKey: current.goalKey,
+        displayName: current.displayName,
+        config: current.config,
+        goalTuneCount: current.goalTuneCount,
+        plugin: current.plugin,
+      },
+      2 * 1024 * 1024
+    );
+  }
+
+  it.each([false, true])(
+    "handles a draft staged before per-tune seeds with fuzz=%s",
+    async (fuzz) => {
+      enableFuzz(fuzz);
+      event("older", "2026-11-01T12:00:00Z");
+      const history = events();
+      const receipt = await item();
+      const formerHash = await previousReleaseHash();
+      expect(receipt.draft.calculationConfigHash === formerHash).toBe(!fuzz);
+      raw.run("UPDATE table_transient_data SET calculation_config_hash=?", [
+        formerHash,
+      ]);
+      let result = await submit(capture());
+      if (fuzz) {
+        // Stale drafts are refreshed for review by the Submit UI.
+        expect(result).toEqual({ status: "stale" });
+        expect(events()).toEqual(history);
+        await stageGoalPracticeEvaluation(
+          db,
+          {
+            queueEntryId: receipt.queueRowId,
+            userId: "owner",
+            repertoireId: "rep",
+            tuneId: "tune",
+            evaluationId: "good",
+            practiced: new Date(stamp),
+          },
+          () => true
+        );
+        result = await submit(capture());
+      }
+      expect(result.status).toBe("committed");
+      expect(events()).toEqual(expect.arrayContaining(history));
+      expect(events()).toHaveLength(history.length + 1);
     }
   );
 
@@ -1399,6 +1569,115 @@ describe("atomic goal practice submission", () => {
       expect(await submit([receipt])).toMatchObject({ status: "committed" });
       expect(pluginRuntime.runPluginFunction).toHaveBeenCalledTimes(calls);
       expect(events()[0].schedulerState).toBe(receipt.draft.schedulerState);
+    });
+    it("recovers an old fuzzed draft without recalculating other reviewed drafts", async () => {
+      // Fluency runs a nondeterministic plugin; Recall keeps fuzzed FSRS.
+      raw.run("UPDATE goal_user_settings SET goal_id=?", [fluencyId]);
+      raw.run("UPDATE plugin SET script = script || ? WHERE id='selected'", [
+        `
+        function scheduleGoalV1(input) {
+          return { due: new Date(Date.parse(input.practiced) + 21600000).toISOString(),
+            state: { nonce: Math.random() } };
+        }
+      `,
+      ]);
+      enableFuzz();
+      assign(fluencyId, "fluency");
+      raw.run("INSERT INTO tune (id,last_modified_at) VALUES ('third',?)", [
+        stamp,
+      ]);
+      db.insert(repertoireTune)
+        .values(
+          [
+            { tuneRef: "second", goal: "recall" },
+            { tuneRef: "third", goal: "session_ready" },
+          ].map((row) => ({
+            ...row,
+            repertoireRef: "rep",
+            lastModifiedAt: stamp,
+          }))
+        )
+        .run();
+      event("older", "2026-11-01T12:00:00Z", stamp, "second");
+      const history = events();
+
+      // Stage with the former shared seed, as the previous release did.
+      const formerSeed = vi
+        .spyOn(fsrs, "fsrsCardId")
+        .mockReturnValue("goal-preview");
+      const legacy = await item("second", "good");
+      formerSeed.mockRestore();
+      raw.run(
+        "UPDATE table_transient_data SET calculation_config_hash=? WHERE tune_id='second'",
+        [await previousReleaseHash("second")]
+      );
+      const plugged = await item("tune", "smooth");
+      const ladder = await item("third", "keeps_up");
+      const calls = vi.mocked(pluginRuntime.runPluginFunction).mock.calls
+        .length;
+      const draftFor = (tuneId: string) =>
+        drafts().find((row) => row.tuneId === tuneId);
+      const queueRows = () => db.select().from(dailyPracticeQueue).all();
+      const schedules = () => db.select().from(repertoireTune).all();
+      const queuedBefore = queueRows();
+      const savedSchedules = schedules();
+
+      const clear = vi.fn();
+      const { hook, dispose } = createRoot((dispose) => ({
+        dispose,
+        hook: usePracticeSubmit({
+          localDb: () => db as never,
+          userId: () => "owner",
+          getUserId: async () => "owner",
+          currentRepertoireId: () => "rep",
+          selectedWindow: () => ({ windowStartUtc: stamp }) as QueueWindow,
+          destination: () => undefined,
+          captureQueueSelection: () => () => true,
+          evaluationsCount: () => 3,
+          isStaging: () => false,
+          hasEvaluationErrors: () => false,
+          onSubmittingChange: vi.fn(),
+          prepareClearEvaluations: () => clear,
+          incrementPracticeListStagedChanged: vi.fn(),
+          syncPracticeScope: vi.fn(),
+        }),
+      }));
+      try {
+        await hook.handleSubmitEvaluations();
+        expect(hook.submitError()).toContain("Submit again");
+        expect(clear).not.toHaveBeenCalled();
+        expect(events()).toEqual(history);
+        expect(queueRows()).toEqual(queuedBefore);
+        expect(schedules()).toEqual(savedSchedules);
+        expect(draftFor("tune")).toEqual(plugged.draft);
+        expect(draftFor("third")).toEqual(ladder.draft);
+        const refreshed = draftFor("second");
+        expect(refreshed).toMatchObject({
+          practiced: legacy.draft.practiced,
+          practiceRecordId: legacy.draft.practiceRecordId,
+        });
+        expect(refreshed?.due).not.toBe(legacy.draft.due);
+        expect(refreshed?.schedulerState).not.toBe(legacy.draft.schedulerState);
+
+        const reviewed = drafts();
+        await hook.handleSubmitEvaluations();
+        expect(hook.submitError()).toBe("");
+        expect(events()).toEqual(expect.arrayContaining(history));
+        expect(events()).toHaveLength(history.length + 3);
+        for (const draft of reviewed)
+          expect(
+            events().find((row) => row.id === draft.practiceRecordId)
+          ).toMatchObject({
+            practiced: draft.practiced,
+            due: draft.due,
+            schedulerState: draft.schedulerState,
+          });
+        await hook.handleSubmitEvaluations();
+        expect(events()).toHaveLength(history.length + 3);
+        expect(pluginRuntime.runPluginFunction).toHaveBeenCalledTimes(calls);
+      } finally {
+        dispose();
+      }
     });
     it("rejects changed staged plugin state even when the caller reloads the changed draft", async () => {
       const receipt = await item("tune", "smooth");

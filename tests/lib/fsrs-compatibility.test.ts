@@ -41,6 +41,9 @@ function scheduler(
       throw new Error("Invalid persisted FSRS state");
     const result = await calculateFsrs({
       config,
+      // The fuzzed expectations below were captured with this seed. Production
+      // derives one per tune; keeping it here isolates package-version drift.
+      cardId: "goal-preview",
       maximumInterval: Math.round(
         (3 * (options?.repertoireTuneCount ?? 400)) /
           (daily.maxReviewsPerDay ?? 10)

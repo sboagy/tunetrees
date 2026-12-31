@@ -402,6 +402,8 @@ try {
   // download it and prove it can continue using only the JSON contract.
   const recall = getBuiltInGoals()[0];
   const fsrsInput = {
+    repertoireId,
+    tuneId,
     goalId: recall.id,
     goalLabel: recall.displayName,
     config: recall.config,

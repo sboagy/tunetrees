@@ -7,6 +7,7 @@ import {
   type GoalCommitItem,
   GoalPracticePersistenceError,
   GoalPracticeRecoveryError,
+  isGoalDraftCurrent,
   readGoalCommitItems,
 } from "../../lib/goals/commit";
 import { runGoalQueueCommand } from "../../lib/goals/queue-commands";
@@ -66,6 +67,10 @@ async function refreshStaleEvaluations(
 ) {
   await runInOrder(items, async ({ draft, queueRowId }) => {
     if (!current()) return;
+    // Check this first: nothing may be awaited between the replaced-draft check
+    // below and staging, which captures the draft it is allowed to overwrite.
+    const unaffected = await isGoalDraftCurrent(db, draft);
+    if (!current()) return;
     // A stale configuration may be recalculated, but a replaced or cleared
     // draft belongs to newer work and must never be resurrected here.
     const latest = readGoalCommitItems(db, {
@@ -77,6 +82,7 @@ async function refreshStaleEvaluations(
       throw new Error(
         "An evaluation changed during Submit. Review the current choices and submit again."
       );
+    if (unaffected) return;
     if (!draft.evaluationId || !draft.practiced)
       throw new Error(
         "Choose the evaluation again to replace an incomplete preview."
