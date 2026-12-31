@@ -10,7 +10,7 @@ import {
 import { drizzle } from "drizzle-orm/sql-js";
 import type { SqliteRawDatabase } from "oosync/runtime/browser-sqlite";
 import { createResource, createSignal } from "solid-js";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { initializeViews } from "@/lib/db/init-views";
 import {
   dailyPracticeQueue,
@@ -28,6 +28,7 @@ import {
 } from "@/lib/goals/combined-queue";
 import { canonicalJson } from "@/lib/goals/config";
 import { setPracticePin } from "@/lib/goals/practice-pins";
+import { runGoalQueueCommand } from "@/lib/goals/queue-commands";
 import config from "../../../oosync.codegen.config.json";
 import { TestPracticeWorkspace } from "../../helpers/practice-workspace";
 import { getTestSqlite } from "./sqlite-wasm-test-utils";
@@ -465,4 +466,143 @@ it("keeps a pending rating visible in combined Add More after practice today", a
     })
     .run();
   expect((await addMore(session, 2)).plan.has(hidden.tuneRef)).toBe(true);
+});
+it("skips an automatic entry in combined Add More when another instrument played it today", async () => {
+  add("Kept", ["f"]);
+  add("Shared", ["b", "f"]);
+  await start(2);
+  const session = await start(1);
+  practice("Shared", "f");
+  add("Due", ["b"], thursday);
+  expect([...(await addMore(session, 9)).plan.keys()]).toEqual(["Kept", "Due"]);
+});
+it.each(["f", "b"])(
+  "keeps an Add to Review choice on %s available after flute practice today",
+  async (repertoireId) => {
+    add("Kept", ["f"]);
+    const session = await start(1);
+    add("Shared", ["f", "b"], thursday);
+    add("Due", ["b"], thursday);
+    practice("Shared", "f");
+    await runGoalQueueCommand(
+      db,
+      {
+        userId: owner,
+        repertoireId,
+        practiceDate: new Date(thursday),
+        timeZone: "UTC",
+        window: session.queues.find((q) => q.repertoireId === repertoireId)
+          ?.window,
+        now: new Date("2026-11-19T13:00:00Z"),
+      },
+      { kind: "manual", tuneIds: ["Shared"] },
+      () => true
+    );
+    const { plan } = await addMore(
+      {
+        ...session,
+        queues: session.queues.map((q) => ({
+          ...q,
+          unstarted: q.unstarted && q.repertoireId !== repertoireId,
+        })),
+      },
+      9
+    );
+    expect(plan.get("Shared")).toBe(repertoireId);
+    expect(plan.has("Due")).toBe(true);
+  }
+);
+it("does not treat an earlier Add to Review choice as an override of later practice", async () => {
+  add("Kept", ["f"]);
+  add("Shared", ["f", "b"], "2028-01-01T12:00:00Z");
+  const session = await start(1);
+  await runGoalQueueCommand(
+    db,
+    {
+      userId: owner,
+      repertoireId: "f",
+      practiceDate: new Date(thursday),
+      timeZone: "UTC",
+      window: session.queues[0].window,
+      now: new Date("2026-11-19T11:00:00Z"),
+    },
+    { kind: "manual", tuneIds: ["Shared"] },
+    () => true
+  );
+  practice("Shared", "b");
+  expect([...(await addMore(session, 9)).plan.keys()]).toEqual(["Kept"]);
+});
+it("adds only unplayed tunes through the combined toolbar and still offers Practice Again", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.setSystemTime(new Date(stamp));
+  add("Bells", ["b", "f"]);
+  await display();
+  const rateBells = async () => {
+    await waitFor(() =>
+      expect(
+        screen.getByTestId("recall-eval-Bells").hasAttribute("disabled")
+      ).toBe(false)
+    );
+    fireEvent.keyDown(screen.getByTestId("recall-eval-Bells"), {
+      key: "Enter",
+    });
+    fireEvent.keyDown(await screen.findByTestId("recall-eval-option-good"), {
+      key: "Enter",
+    });
+    await waitFor(() => {
+      const submit = screen.getByTestId("submit-evaluations-button");
+      expect(submit.textContent).toBe("Submit1");
+      expect(submit.hasAttribute("disabled")).toBe(false);
+    });
+    fireEvent.click(screen.getByTestId("submit-evaluations-button"));
+  };
+  await rateBells();
+  await screen.findByText("1 of 1 tunes practiced · 1 evaluation submitted");
+  add("Due", ["f"]);
+
+  // jsdom has no modal dialogs.
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true;
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false;
+    },
+  });
+  onTestFinished(() => {
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
+    Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
+  });
+  fireEvent.keyDown(screen.getByTestId("practice-columns-button"), {
+    key: "Enter",
+  });
+  fireEvent.click(await screen.findByText("Add More"));
+  fireEvent.submit(
+    await waitFor(() => {
+      const form = document.querySelector("dialog[open] form");
+      expect(form).not.toBeNull();
+      return form as HTMLFormElement;
+    })
+  );
+  await screen.findByText("1 of 2 tunes practiced · 1 evaluation submitted");
+  expect(
+    entries().map((e) => [e.repertoireRef, e.tuneRef, !!e.completedAt])
+  ).toEqual([
+    ["b", "Bells", true],
+    ["f", "Due", false],
+  ]);
+
+  vi.setSystemTime(new Date("2026-11-16T13:00:00Z"));
+  fireEvent.keyDown(await screen.findByTestId("practice-again-Bells"), {
+    key: "Enter",
+  });
+  fireEvent.keyDown(await screen.findByTestId("practice-again-action"), {
+    key: "Enter",
+  });
+  await rateBells();
+  await waitFor(() =>
+    expect(db.select().from(practiceRecord).all()).toHaveLength(2)
+  );
+  expect(entries()).toHaveLength(2);
 });

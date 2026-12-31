@@ -713,7 +713,8 @@ candidates and then top-ups. Pending ratings can exceed the requested count.
 A saved entry takes precedence over creating a duplicate. Current Repertoire
 breaks scheduling ties. Add More also skips a tune that any participating repertoire
 has practiced today, completed or removed. Pending ratings stay, as do entries still
-saved on another instrument after a removal. The last tune limit, repertoire short names and up to 20
+saved on another instrument after a removal and manual entries written after the
+practice, so Add to Review overrides the exclusion. The last tune limit, repertoire short names and up to 20
 recent combined lists are device preferences scoped to the user. `utils/combined-queue-storage.ts`
 stores the ordered plan, active instrument choices and window references.
 The picker can reopen these lists and Practice restores the active one on reload

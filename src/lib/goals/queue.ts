@@ -199,21 +199,24 @@ function readCandidates(
   return { candidates, snapshot };
 }
 
+/** Latest practice time per tune within the window. */
 function practicedInWindow(
   db: SqliteDatabase,
   request: GoalQueueRequest,
   windows: SchedulingWindows
 ) {
   const normalized = sql.raw(practiceTimestampSql("pr.practiced"));
-  return new Set(
+  return new Map(
     db
-      .all<{ tune: string }>(sql`
-    SELECT DISTINCT pr.tune_ref AS tune FROM practice_record pr
+      .all<{ tune: string; practiced: string }>(sql`
+    SELECT pr.tune_ref AS tune, MAX(${normalized}) AS practiced
+    FROM practice_record pr
     WHERE pr.repertoire_ref = ${request.repertoireId}
       AND ${normalized} >= ${normalizePracticeTimestamp(windows.startTs)}
       AND ${normalized} < ${normalizePracticeTimestamp(windows.endTs)}
+    GROUP BY pr.tune_ref
   `)
-      .map((row) => row.tune)
+      .map((row) => [row.tune, row.practiced])
   );
 }
 
@@ -465,13 +468,14 @@ function readQueueInputs(
   );
   const finished = practicedInWindow(db, request, windows);
   for (const row of windowRows)
-    if (row.completedAt !== null) finished.add(row.tuneRef);
+    if (row.completedAt !== null && !finished.has(row.tuneRef))
+      finished.set(row.tuneRef, normalizePracticeTimestamp(row.completedAt));
   const removed = new Set(
     windowRows
       .filter((row) => !row.active && row.outcome === "skip")
       .map((row) => row.tuneRef)
   );
-  const excluded = new Set([...finished, ...drafts]);
+  const excluded = new Set([...finished.keys(), ...drafts]);
   if (addsMore(action)) for (const tuneId of removed) excluded.add(tuneId);
   const existing = new Set(active.map((row) => row.tuneRef));
   const siblings = new Set(
@@ -575,6 +579,11 @@ function combinedOptions(
         pinned: pins.has(c.tuneId),
         completed: !!row?.completedAt,
         draft: !!row && inputs.ratings.has(row.id),
+        // When an unplayed entry was last chosen by hand, pinned or added.
+        manualAt:
+          row?.selectionReason === "manual" && !row.completedAt
+            ? normalizePracticeTimestamp(row.lastModifiedAt)
+            : null,
       };
     }),
   };

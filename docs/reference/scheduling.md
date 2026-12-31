@@ -85,7 +85,8 @@ user requests handled by the same queue service, rather than silently increasing
 automatic minima. Add More ranks candidates by the device's current local day and
 skips tunes already practiced that day, then writes to the selected queue without
 changing its date, time zone or existing rows. Load and Refresh rank by the queue's
-own day. Manual additions can include a tune practiced today. Changing a goal preserves history and due dates and does not
+own day. Manual additions can include a tune practiced today,
+and combined Add More keeps one that was added after that practice. Changing a goal preserves history and due dates and does not
 add an absent tune to the queue; incompatible drafts are cleared.
 
 Sources: [`queue-allocation.ts`](../../src/lib/goals/queue-allocation.ts),

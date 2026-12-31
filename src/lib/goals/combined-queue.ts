@@ -132,18 +132,25 @@ export function allocateCombinedTunes(
 
 /** The list shows a tune once. If any instrument finished or removed it, Add More
  * must not bring it back under another. Pending ratings and entries still saved
- * on another instrument stay available. */
+ * on another instrument after a removal stay available. So does an entry added by
+ * hand after the practice, because Add to Review overrides the exclusion. */
 function addMoreSources(
   sources: (Source &
     Pick<ReturnType<typeof previewInstrumentQueue>, "finished" | "removed">)[]
 ): Source[] {
-  const finished = new Set(sources.flatMap((s) => [...s.finished]));
+  const finished = new Map<string, string>();
+  for (const [id, at] of sources.flatMap((s) => [...s.finished]))
+    if (at > (finished.get(id) ?? "")) finished.set(id, at);
   const removed = new Set(sources.flatMap((s) => [...s.removed]));
+  const available = (o: Option) => {
+    if (o.draft) return true;
+    const at = finished.get(o.id);
+    if (at) return o.manualAt !== null && o.manualAt > at;
+    return o.saved || !removed.has(o.id);
+  };
   return sources.map(({ repertoireId, options }) => ({
     repertoireId,
-    options: options.filter(
-      (o) => o.draft || (!finished.has(o.id) && (o.saved || !removed.has(o.id)))
-    ),
+    options: options.filter(available),
   }));
 }
 
