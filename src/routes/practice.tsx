@@ -136,8 +136,9 @@ const PracticePage: Component = () => {
     canStart,
     waitingForSync,
     setManualDate,
+    guardPreviewStart,
     selectStarted,
-    openStartedPreview,
+    leavePreviewForCombined,
     captureQueueSelection,
     selectLatestQueueDate,
     refetchQueueWindows,
@@ -528,6 +529,7 @@ const PracticePage: Component = () => {
     prepareClearEvaluations()();
     setCombined({ owner, db, session: opened });
     remember(owner, opened);
+    leavePreviewForCombined();
   }
   // Restore at most once per signed-in database. A change to Current Repertoire
   // must not replace the active combined view or reopen a view the user left.
@@ -570,11 +572,26 @@ const PracticePage: Component = () => {
       onSelect: reopen,
     };
   }
+  // A missing date temporarily hides the combined list. Keep its reload
+  // preference until the musician opens a real queue or sync promotes the date.
+  let previewOwner: string | undefined;
+  createEffect(() => {
+    const current = selection();
+    if (!previewOwner || current.kind === "preview") return;
+    if ("window" in current && previewOwner === userId() && !session()) {
+      leaveCombinedSession(previewOwner);
+      bumpHistory((n) => n + 1);
+    }
+    previewOwner = undefined;
+  });
   function closeCombined() {
     const view = session();
     if (!view) return;
-    leaveCombinedSession(view.owner);
-    bumpHistory((n) => n + 1);
+    if (selection().kind === "preview") previewOwner = view.owner;
+    else {
+      leaveCombinedSession(view.owner);
+      bumpHistory((n) => n + 1);
+    }
     setCombined(undefined);
     incrementPracticeListStagedChanged();
     refreshSavedQueues();
@@ -638,7 +655,7 @@ const PracticePage: Component = () => {
     if (!matchesReview()) throw changed();
     return {
       ...work,
-      proceed: async () => {
+      proceed: guardPreviewStart(label, async () => {
         if (!matchesReview()) throw changed();
         if (picked) {
           const valid = () =>
@@ -668,7 +685,11 @@ const PracticePage: Component = () => {
             }
             setCombined({ db, owner, session: opened });
             remember(owner, opened);
-            openStartedPreview();
+            leavePreviewForCombined(
+              opened.queues.find(
+                (q) => q.repertoireId === repertoire && !q.unstarted
+              )?.window
+            );
             refreshSavedQueues();
           } catch (error) {
             refreshAfterStartError();
@@ -710,7 +731,7 @@ const PracticePage: Component = () => {
           refreshAfterStartError();
           throw error;
         }
-      },
+      }),
     };
   }
 

@@ -26,9 +26,11 @@ Choose **Start New Queue**. TuneTrees picks from your repertoire using due dates
 <details>
 <summary>What if I pick a date with no queue?</summary>
 
-Looking is safe. TuneTrees shows **No practice queue for this date** and saves nothing. **Submit**, **Add More** and **Refresh Queue** stay off until you open a queue. **Add to Review** in **Repertoire** still adds to your saved queue, not the date you picked.
+TuneTrees shows **No practice queue for this date**. Looking leaves your queues, ratings and notes unchanged. You need an open queue to rate tunes, **Submit**, **Add More** or **Refresh Queue**.
 
-To go back, open **Select Practice Queue** and choose **Most Recent Queue** or another saved queue. Reloading also takes you back. **Start New Queue** and **Open Today’s Queue** always use today, never the date you picked.
+To go back, open **Select Practice Queue** and choose **Most Recent Queue** or another saved queue. Reloading resumes your previous saved queue, including a combined list. **Start New Queue** and **Open Today’s Queue** use today on this device.
+
+In **Repertoire**, check the date on **Add to Review**. Browsing a missing date leaves that destination unchanged. If the repertoire has no saved queue, **Start New Queue and Add to Review** starts one for today.
 
 If a queue for that date syncs from another device while you’re still looking, TuneTrees opens it and tells you.
 
@@ -86,7 +88,7 @@ Open **Select Practice Queue**. Check the tunes, then choose **⋮ → Delete Qu
 
 You’ll lose that queue’s unsubmitted ratings. Your repertoire, saved notes, submitted practice and other queues stay. If you use two devices, sync both before deleting.
 
-Older versions could save a queue when you only browsed a future date. It may show as your **Most Recent Queue**. TuneTrees keeps it because it may hold real practice. If you didn’t mean to start it, delete it here.
+Older versions could save a queue when you browsed a future date. It may show as your **Most Recent Queue**. A queue can also look ahead of today after you travel. TuneTrees keeps both kinds. Check the tunes and pending ratings before deleting one.
 
 </details>
 

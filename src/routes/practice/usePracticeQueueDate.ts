@@ -96,7 +96,21 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     if (context?.owner && context.repertoire)
       saveSelection(context.owner, context.repertoire, window, manual);
   }
-  // announceArrival is false when this user's own Start created the queue.
+  // SQLite exposes a new queue before its device save finishes. A sync refresh
+  // in that gap must not promote the preview and invalidate the Start command.
+  let startingPreview: Selection | undefined;
+  function guardPreviewStart<T>(date: string, start: () => Promise<T>) {
+    return async () => {
+      const current = selection();
+      if (current.kind !== "preview" || current.date !== date) return start();
+      startingPreview = current;
+      try {
+        return await start();
+      } finally {
+        startingPreview = undefined;
+      }
+    };
+  }
   function refreshQueueWindowState(announceArrival = true) {
     const db = props.localDb(),
       owner = props.userId(),
@@ -120,6 +134,7 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       setWindows(all);
       const s = selection();
       if (!changed && s.kind === "preview") {
+        if (announceArrival && s === startingPreview) return;
         const arrived = defaultQueueForDate(all, s.date);
         if (arrived) {
           version++;
@@ -183,9 +198,15 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       setManual(true);
     }
   }
-  /** Open a previewed date that the user has just started. */
-  function openStartedPreview() {
-    if (selection().kind === "preview") refreshQueueWindowState(false);
+  /** A combined view replaces the preview. Only a matching Start opens its date. */
+  function leavePreviewForCombined(started?: QueueWindow) {
+    const current = selection();
+    if (current.kind !== "preview") return;
+    beginNavigation();
+    batch(() => {
+      if (current.date !== started?.queueDate) setSelection({ kind: "none" });
+      refreshQueueWindowState(false);
+    });
   }
   function selectStarted(window: QueueWindow) {
     refreshQueueWindowState(false);
@@ -251,8 +272,9 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     // The resource owns summary-read errors and exposes them to the Latest recovery UI.
     refetchQueueWindows: refetch,
     setManualDate,
+    guardPreviewStart,
     selectStarted,
-    openStartedPreview,
+    leavePreviewForCombined,
     captureQueueSelection,
     selectLatestQueueDate,
     refreshQueueWindowState,

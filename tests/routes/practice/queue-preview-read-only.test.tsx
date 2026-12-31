@@ -23,6 +23,7 @@ import {
   useMobileControlBar,
 } from "@/components/layout/MobileControlBarContext";
 import { RepertoireToolbar } from "@/components/repertoire/RepertoireToolbar";
+import { persistDb } from "@/lib/db/client-sqlite";
 import { initializeViews } from "@/lib/db/init-views";
 import {
   enableSyncTriggers,
@@ -41,6 +42,10 @@ import { getBuiltInGoals } from "@/lib/goals/builtins";
 import { canonicalJson } from "@/lib/goals/config";
 import { runGoalQueueCommand } from "@/lib/goals/queue-commands";
 import { readPreferredQueue } from "@/lib/services/practice-queue";
+import {
+  combinedHistory,
+  saveCombinedSession,
+} from "@/lib/utils/combined-queue-storage";
 import { createQueueWindow } from "@/lib/utils/practice-day";
 import { queueSelectionKey } from "@/lib/utils/queue-date-storage";
 import PracticePage from "@/routes/practice";
@@ -330,6 +335,118 @@ async function addMore() {
 const preferred = () => readPreferredQueue(db as never, userId, "flute");
 const storedSelection = () =>
   localStorage.getItem(queueSelectionKey(userId, "flute"));
+
+it("does not treat a local Start as an arrival when sync finishes during persistence", async () => {
+  show();
+  await screen.findByTestId("practice-no-queue");
+  await preview(TODAY);
+  openPicker();
+  // SQLite already contains the new row when the IndexedDB save begins.
+  vi.mocked(persistDb).mockImplementationOnce(async () => {
+    setSyncVersion((n) => n + 1);
+  });
+  expectConsole(
+    "warn",
+    "computations created outside a `createRoot` or `render` will never be disposed"
+  );
+  fireEvent.click(await screen.findByTestId("practice-start-queue"));
+  await waitForRows();
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", { name: "Close dialog" }).matches(":disabled")
+    ).toBe(false)
+  );
+  expect(toast.info).not.toHaveBeenCalled();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(queueDates()).toEqual([TODAY]);
+});
+
+it("keeps a failed Submit with its original queue through preview and promotion", async () => {
+  const {
+    rows: [entry],
+  } = await start();
+  addWork(entry.id);
+  show();
+  await waitForRows();
+  const before = snapshot();
+  // The legacy draft lacks the scheduling receipt required for Submit.
+  fireEvent.click(submit());
+  await screen.findByTestId("practice-submit-error");
+  await preview("2026-11-20");
+  expect(screen.queryByText("Retry Submit")).toBeNull();
+  expect(snapshot()).toEqual(before);
+  pull("2026-11-20");
+  await waitForRows();
+  expect(screen.queryByText("Retry Submit")).toBeNull();
+  await chooseDate(TODAY);
+  await waitForRows();
+  closePicker();
+  expect(screen.getByText("Retry Submit")).toBeTruthy();
+});
+
+it("explains why Refresh is disabled inside the picker for a missing date", async () => {
+  await start();
+  show();
+  await waitForRows();
+  await chooseDate("2026-11-20");
+  const refresh = screen.getByRole("button", {
+    name: "Refresh Queue",
+    description: /open a queue to refresh/i,
+  });
+  expect(refresh.matches(":disabled")).toBe(true);
+});
+
+const instruments = [
+  { repertoireId: "flute", label: "Flute" },
+  { repertoireId: "banjo", label: "Banjo" },
+];
+async function showCombined() {
+  const { window } = await start();
+  saveCombinedSession(userId, {
+    queues: instruments.map((instrument) => ({
+      ...instrument,
+      window,
+      unstarted: instrument.repertoireId === "banjo",
+    })),
+    plan: new Map([["a", "flute"]]),
+    preferred: "flute",
+    limit: 10,
+  });
+  const view = show();
+  await screen.findByText(/^Instruments ·/);
+  await waitForRows();
+  return view;
+}
+
+it("resumes the combined queue after browsing a missing date until a real single queue opens", async () => {
+  const view = await showCombined();
+  const before = snapshot();
+  await preview("2026-11-20");
+  view.unmount();
+  show();
+  await waitForRows();
+  expect(screen.queryByText(/^Instruments ·/)).toBeTruthy();
+  expect(snapshot()).toEqual(before);
+  await preview("2026-11-20");
+  pull("2026-11-20");
+  await waitForRows();
+  expect(combinedHistory(userId, instruments).active).toBeUndefined();
+  expect(preferred().destination?.queueDate).toBe("2026-11-20");
+});
+
+it("stops watching a missing date when a saved combined queue is reopened", async () => {
+  await showCombined();
+  const selection = storedSelection();
+  await preview("2026-11-20");
+  openPicker();
+  fireEvent.click(await screen.findByRole("button", { name: /1 tune.*Banjo/ }));
+  await screen.findByText(/^Instruments ·/);
+  closePicker();
+  pull("2026-11-20");
+  await waitForRows();
+  expect(storedSelection()).toBe(selection);
+  expect(toast.info).not.toHaveBeenCalled();
+});
 
 it.each(["desktop", "mobile"])(
   "keeps every record unchanged while previewing on %s, through reload, reconnect and a second device",
