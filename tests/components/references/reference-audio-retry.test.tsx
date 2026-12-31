@@ -1,6 +1,8 @@
+/** Verifies that delayed audio saves stay with their recording when the sidebar changes. */
 import { render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { expect, it, vi } from "vitest";
+import { ReferenceProvider } from "@/components/references/ReferenceProvider";
 import { ReferencesPanel } from "@/components/references/ReferencesPanel";
 
 const db = {};
@@ -42,6 +44,7 @@ vi.mock("@/lib/db/queries/media-assets", () => ({
   getMediaAssetByReferenceId: async () => undefined,
 }));
 vi.mock("@/lib/db/queries/references", () => ({
+  getFavoriteReferences: () => new Map(),
   getReferencesByTune: async (_db: unknown, tune: string) => [
     {
       id: tune,
@@ -62,7 +65,11 @@ it("keeps a pending Retry on its recording and clears it when the save finishes 
     .mockRejectedValueOnce(new Error("disk unavailable"))
     .mockReturnValueOnce(pending)
     .mockResolvedValue(undefined);
-  render(() => <ReferencesPanel />);
+  render(() => (
+    <ReferenceProvider>
+      <ReferencesPanel />
+    </ReferenceProvider>
+  ));
   (await screen.findByTestId("reference-link-a")).click();
   const retry = await screen.findByRole<HTMLButtonElement>("button", {
     name: "Retry",

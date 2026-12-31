@@ -5,7 +5,7 @@ This document defines the supported workflow for developing TuneTrees and `oosyn
 ## Goals
 
 - Treat `oosync` as a real external dependency in TuneTrees.
-- Keep CI deterministic with no branch-resolution or checkout hacks.
+- Use the locked commits for releases and allow coordinated PR testing.
 - Preserve an efficient local multi-repo development loop.
 
 ## Current dependency model
@@ -22,7 +22,18 @@ Why this is used:
 
 ## CI behavior
 
-Release installs use `npm ci` with the lockfile. The integration workflow also resolves and links sibling checkouts for coordinated branch testing. Check `.github/workflows/ci.yml` for the selected refs.
+On pushes to `main`, manual runs and pull requests from forks, browser tests
+use the Rhizome and oosync commits in TuneTrees’ `package-lock.json`.
+
+For a pull request from a branch in TuneTrees itself, CI also checks for work
+in progress in the two shared repositories. For example, for `tt-search` it
+looks for `tt-search` in each repository first, then `rz-search` in Rhizome
+and `os-search` in oosync. Each repository without a match uses its locked
+commit. A failed Git lookup stops the run.
+
+The quality job selects the exact commits once. All browser jobs use the
+same pair even if a branch moves during the run. Deployments always install
+from the lockfile, so update the pins before merging coordinated changes.
 
 ## Updating TuneTrees to a new oosync ref
 

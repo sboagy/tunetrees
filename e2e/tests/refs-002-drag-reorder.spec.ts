@@ -1,10 +1,3 @@
-// spec: e2e/tests/notes-references-test-plan.md
-
-import { expect } from "@playwright/test";
-import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
-import { test } from "../helpers/test-fixture";
-import { TuneTreesPage } from "../page-objects/TuneTreesPage";
-
 /**
  * REFS-002: References Drag-and-Drop Reordering
  * Priority: High
@@ -12,6 +5,12 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
  * Tests for drag-and-drop reordering of references.
  * Requires creating at least 2 references first.
  */
+// spec: e2e/tests/notes-references-test-plan.md
+
+import { expect } from "@playwright/test";
+import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
+import { test } from "../helpers/test-fixture";
+import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
 let ttPage: TuneTreesPage;
 
@@ -39,7 +38,7 @@ test.describe("REFS-002: References Drag Reorder", () => {
 
     const tuneRow = ttPage.getRows("catalog").first();
     await expect(tuneRow).toBeVisible({ timeout: 5000 });
-    await tuneRow.click();
+    await ttPage.selectGridRow(tuneRow, { timeout: 10_000 });
 
     // On mobile, expand the sidebar (collapsed by default)
     await ttPage.ensureSidebarExpanded();

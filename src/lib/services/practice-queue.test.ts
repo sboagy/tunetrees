@@ -26,6 +26,7 @@ import { CATALOG_TUNE_ID_MAP } from "../db/catalog-tune-ids";
 import {
   getLatestActiveQueueWindow,
   getRecentActiveQueueWindows,
+  readUnfinishedPractice,
 } from "./practice-queue";
 import {
   applyMigrations,
@@ -465,4 +466,33 @@ describe("getRecentActiveQueueWindows", () => {
       ["2026-03-07", "2026-03-07 00:00:00", 1],
     ]);
   });
+});
+
+it("counts unrated entries and pending repeats independently within an exact queue window", () => {
+  const start = "2026-11-16T00:00:00",
+    other = "2026-11-16T05:00:00";
+  for (const id of [tuneId(1), tuneId(2)])
+    db.run(
+      sql`INSERT INTO tune(id,title,last_modified_at) VALUES(${id},'Test tune',${start})`
+    );
+  insertQueueRow("unrated", tuneId(1), start);
+  insertQueueRow("repeat", tuneId(2), start, start);
+  insertQueueRow("sibling", tuneId(2), other);
+  insertQueueRow("retired", tuneId(3), start, null, 0);
+  for (const [entry, tune, rating] of [
+    ["unrated", tuneId(1), null],
+    ["repeat", tuneId(2), "again"],
+    ["sibling", tuneId(2), "good"],
+  ]) {
+    db.run(sql`INSERT INTO table_transient_data(queue_entry_id,tune_id,user_id,repertoire_id,note_private,recall_eval,last_modified_at)
+      VALUES(${entry},${tune},${TEST_USER_UUID},${TEST_REPERTOIRE_UUID},'draft text',${rating},${start})`);
+  }
+  expect(
+    readUnfinishedPractice(
+      db,
+      TEST_USER_UUID,
+      TEST_REPERTOIRE_UUID,
+      start.replace("T", " ")
+    )
+  ).toEqual({ unrated: 1, ratings: 1 });
 });

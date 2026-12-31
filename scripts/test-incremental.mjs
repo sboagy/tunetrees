@@ -17,6 +17,8 @@ import {
   preRestoreSql,
   verifyRestoredSyncSql,
 } from "./lib/incremental-restore.mjs";
+import { databaseEnv } from "./lib/postgres-tools.mjs";
+import { resolveExecutable } from "./resolve-executable.mjs";
 
 const local = "postgresql://postgres:postgres@127.0.0.1:54322/";
 const connect = (url) =>
@@ -116,6 +118,8 @@ async function checkpoint(db) {
   return cp;
 }
 async function restore() {
+  const pgDump = resolveExecutable("pg_dump", process.env.PG_DUMP_EXECUTABLE);
+  const psql = resolveExecutable("psql", process.env.PSQL_EXECUTABLE);
   const source = await fixture(),
     { db, url } = await fixture();
   await source.db`insert into daily_practice_queue(id,user_ref) values(gen_random_uuid(),${owner})`;
@@ -123,7 +127,7 @@ async function restore() {
   await db`insert into daily_practice_queue(id,user_ref) values(gen_random_uuid(),${owner})`;
   const before = await checkpoint(db);
   const dump = execFileSync(
-    "pg_dump",
+    pgDump,
     [
       "--data-only",
       "--no-owner",
@@ -131,15 +135,16 @@ async function restore() {
       "-n",
       "public",
       "--exclude-table=public.sync_change_log",
-      source.url,
+      "--no-password",
     ],
-    { encoding: "utf8" }
+    { encoding: "utf8", env: databaseEnv(source.url), stdio: "pipe" }
   );
   const load = (extra = "") =>
     execFileSync(
-      "psql",
-      ["-X", "-v", "ON_ERROR_STOP=1", "-1", "-f", "-", url],
+      psql,
+      ["-X", "-v", "ON_ERROR_STOP=1", "-1", "-f", "-", "--no-password"],
       {
+        env: databaseEnv(url),
         input: [preRestoreSql(), dump, extra, verifyRestoredSyncSql()].join(
           "\n"
         ),

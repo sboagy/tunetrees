@@ -11,8 +11,6 @@
     "outDir": "./dist",
     "allowImportingTsExtensions": true,
     "noEmit": true,
-    "ignoreDeprecations": "6.0",
-    "baseUrl": ".",
     "paths": {
       "@oosync/*": ["../node_modules/oosync/src/*"],
       "@oosync-worker/*": ["../node_modules/oosync/worker/src/*"],

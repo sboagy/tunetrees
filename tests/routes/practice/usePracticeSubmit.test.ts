@@ -1,3 +1,4 @@
+/** Check practice submission recovery, draft validation and ownership of queued refreshes. */
 import { createRoot } from "solid-js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
@@ -5,7 +6,7 @@ import {
   type GoalCommitItem,
   GoalPracticePersistenceError,
 } from "@/lib/goals/commit";
-import { createQueueWindow } from "@/lib/utils/practice-day";
+import { createQueueWindow, type QueueWindow } from "@/lib/utils/practice-day";
 import { usePracticeSubmit } from "@/routes/practice/usePracticeSubmit";
 
 const mocks = vi.hoisted(() => ({
@@ -32,8 +33,7 @@ const receipt = {
     practiced: "2026-11-18T12:00:00Z",
   },
 } as GoalCommitItem;
-function setup() {
-  const db = {} as SqliteDatabase;
+function setup(db = {} as SqliteDatabase, destination?: QueueWindow) {
   const clear = vi.fn();
   const refresh = vi.fn();
   const state = createRoot((cleanup) => {
@@ -44,7 +44,7 @@ function setup() {
       getUserId: async () => "owner",
       currentRepertoireId: () => "rep",
       selectedWindow: () => createQueueWindow("2026-11-18", "UTC", new Date()),
-      destination: () => undefined,
+      destination: () => destination,
       captureQueueSelection: () => () => true,
       evaluationsCount: () => 1,
       isStaging: () => false,
@@ -132,4 +132,53 @@ it("refreshes visible previews when restaging fails after partial progress", asy
   expect(state.refresh).toHaveBeenCalledOnce();
   expect(state.clear).not.toHaveBeenCalled();
   expect(state.submitError()).toBe("Plugin unavailable");
+});
+
+it.each([
+  ["recall", true],
+  ["custom", false],
+])(
+  "only explains a successfully committed Recall Again (%s)",
+  async (goal, expected) => {
+    const state = setup();
+    mocks.capture.mockReturnValue([
+      { ...receipt, draft: { ...receipt.draft, goal, evaluationId: "again" } },
+    ]);
+    mocks.commit.mockRejectedValueOnce(new Error("Save failed"));
+    await state.handleSubmitEvaluations();
+    expect(state.againNotice()).toBe("");
+    await state.handleSubmitEvaluations();
+    expect(Boolean(state.againNotice())).toBe(expected);
+  }
+);
+
+it("refuses Refresh if another same-date queue became the default before execution", async () => {
+  const day = "2026-11-18";
+  const original = createQueueWindow(
+    day,
+    "UTC",
+    new Date("2026-11-18T08:00:00Z")
+  );
+  const sibling = createQueueWindow(
+    day,
+    "Europe/Paris",
+    new Date("2026-11-18T09:00:00Z")
+  );
+  const transaction = vi.fn();
+  const db = {
+    transaction,
+    all: () =>
+      [original, sibling].map((w) => ({
+        ...w,
+        active: 1,
+        id: w.windowStartUtc,
+        generatedAt: w.createdAt,
+        completedAt: null,
+      })),
+  } as unknown as SqliteDatabase;
+  const state = setup(db, original);
+  await expect(state.handleQueueReset()).rejects.toThrow(
+    "Practice queue selection changed"
+  );
+  expect(transaction).not.toHaveBeenCalled();
 });

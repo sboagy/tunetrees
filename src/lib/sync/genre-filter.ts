@@ -411,7 +411,8 @@ function ensurePendingOutboxEntry(
 }
 
 export function repairPendingSetlistSyncStateInSqlite(
-  sqliteDb: SqliteRawDatabase
+  sqliteDb: SqliteRawDatabase,
+  userId?: string
 ): {
   requeuedSetlistCount: number;
   requeuedTuneSetCount: number;
@@ -439,6 +440,18 @@ export function repairPendingSetlistSyncStateInSqlite(
 
   for (const [tuneSetId, requiredChangedAt] of tuneSetRequiredAt.entries()) {
     if (
+      userId &&
+      !readCount(
+        sqliteDb,
+        `SELECT COUNT(*) FROM tune_set t
+      WHERE t.id=${quoteSqlString(tuneSetId)} AND (t.owner_user_ref=${quoteSqlString(userId)}
+        OR t.group_ref IN (SELECT id FROM user_group WHERE owner_user_ref=${quoteSqlString(userId)}
+          UNION SELECT group_ref FROM group_member WHERE user_ref=${quoteSqlString(userId)}
+          AND role='admin' AND deleted=0))`
+      )
+    )
+      continue;
+    if (
       ensurePendingOutboxEntry(
         sqliteDb,
         "tune_set",
@@ -451,6 +464,15 @@ export function repairPendingSetlistSyncStateInSqlite(
   }
 
   for (const [groupId, requiredChangedAt] of groupRequiredAt.entries()) {
+    if (
+      userId &&
+      !readCount(
+        sqliteDb,
+        `SELECT COUNT(*) FROM user_group
+      WHERE id=${quoteSqlString(groupId)} AND owner_user_ref=${quoteSqlString(userId)}`
+      )
+    )
+      continue;
     if (
       ensurePendingOutboxEntry(
         sqliteDb,
@@ -470,7 +492,7 @@ export function repairPendingSetlistSyncStateInSqlite(
   };
 }
 
-export async function repairPendingSetlistSyncState(): Promise<{
+export async function repairPendingSetlistSyncState(userId: string): Promise<{
   requeuedSetlistCount: number;
   requeuedTuneSetCount: number;
   requeuedGroupCount: number;
@@ -483,7 +505,7 @@ export async function repairPendingSetlistSyncState(): Promise<{
     throw new Error("SQLite instance not available");
   }
 
-  const result = repairPendingSetlistSyncStateInSqlite(sqliteDb);
+  const result = repairPendingSetlistSyncStateInSqlite(sqliteDb, userId);
   if (
     result.requeuedSetlistCount > 0 ||
     result.requeuedTuneSetCount > 0 ||

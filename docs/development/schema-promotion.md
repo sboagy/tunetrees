@@ -59,30 +59,83 @@ Shared-branch integration tests do not replace this pinned staging validation.
 Staging proofs made before deployment dependency parity was enforced should be
 regenerated with the corrected workflow before promotion.
 
-Existing staging proofs created before the staging migration gate was added are valid only for app-only releases with no Supabase migrations.
+All releases require the `verify-staging-refresh` deployment task linked to a
+successful main CI run for the same SHA. Manual pre-merge deployments reuse
+existing staging data and cannot create this proof.
 
 ## Required Commands
 
 TuneTrees owns the app-level commands.
 
-Production schema push:
+For a read-only check, use the command for the selected environment.
 
-```json
-"db:production:schema:push": "FORCE_COLOR=1 op run --env-file=\".env.prod.template\" -- node scripts/run-supabase-schema-push.mjs --env production"
+```sh
+npm run db:staging:schema:preflight
+npm run db:production:schema:preflight
 ```
 
-Staging schema push:
+For manual staging, trusted main resolves the staging template before checking
+out the requested revision. The selected revision receives staging settings
+and must support scoped deployment commands before migrations run. Production
+checks the selected main revision's dispatcher before loading deployment secrets.
 
-```json
-"db:staging:schema:push": "FORCE_COLOR=1 op run --env-file=\".env.staging.template\" -- node scripts/run-supabase-schema-push.mjs --env staging"
-```
+The deploy jobs apply migrations with `npm run db:staging:schema:push` or `npm run db:production:schema:push`. Use the separate `:preflight` commands above when inspecting the database.
 
 `DATABASE_URL` must come from:
 
-- production: `op://rhizome/shared-production/Supabase/DATABASE_URL`
-- staging: `op://rhizome/shared-staging/Supabase/DATABASE_URL`
+- production: `op://TuneTrees-Production/shared-production/Supabase/DATABASE_URL`
+- staging: `op://TuneTrees-Staging/shared-staging/Supabase/DATABASE_URL`
 
-Remote schema pushes must use `scripts/run-supabase-schema-push.mjs`, which masks `DATABASE_URL`, checks the target environment, runs Supabase CLI migration-list preflight, applies pending migrations with `postgres` using prepared statements disabled for Supabase pooler URLs, and records migration status in the GitHub job summary. The wrapper intentionally does not use `supabase db push` for remote apply because Supabase CLI can fail through the pooler with `prepared statement "lrupsc_*" already exists`.
+The staging template supplies only the staging connection. The isolated
+[refresh job](staging-refresh.md) reads its own template with separate source
+and target connections. Keep production access out of the staging service
+account. Review grants for each new public table or sequence before promotion.
+
+`scripts/run-supabase-schema-push.mjs` verifies the project and compares local migration versions to the remote history in process. It reports pending and remote-only versions and returns before creating any objects in read-only mode. Apply uses the same connection with prepared statements disabled for the Supabase pooler. CI registers the database URL for masking during bootstrap. Keep it out of command arguments and job summaries.
+
+## Worker role rollout for #331
+
+The migration creates a non-login role. The new Worker always assumes
+`tunetrees_sync` before sync. **Provision and verify the database connection
+before deploying that Worker.** A missing grant stops all sync. Coordinate the
+first migration and binding switch ahead of automatic deployment. Test staging
+first and obtain separate approval for production.
+
+1. Record the current Worker release and Hyperdrive binding. Apply the migration
+   while the old Worker is still running. Verify the existing login can still
+   pull its own profile and shared setlists. The profile RPC retains its signature
+   and the legacy postgres path. Old directory searches no longer return email.
+2. Use a separate password-managed login in each database. Keep its password
+   in the provisioning vault and Hyperdrive, outside routine deployment jobs.
+   Give it no ownership, administrative
+   privileges, role inheritance, RLS bypass or membership in other application
+   roles. On PostgreSQL 17 grant only
+   `GRANT tunetrees_sync TO tunetrees_worker WITH INHERIT FALSE, SET TRUE`.
+   Keep the migration and refresh connections separate.
+3. Through the proposed connection, verify `session_user` is the dedicated
+   login and `SET LOCAL ROLE tunetrees_sync` succeeds in a transaction. Confirm
+   RLS is active on `public.practice_record`, no public tables allow TRUNCATE,
+   and the role cannot use CubeFSRS or practice cleanup functions. Roll back.
+4. Switch the binding and Worker together. Staging uses `tunetrees-staging-sync`.
+   Retain `tunetrees-staging-db` for rollback. Check two accounts over pooled
+   connections, anonymous catalog, personal practice, shared lists and removal.
+   Verify old browser uploads use tokens with an explicit false anonymous claim.
+5. On failure restore the previous Worker and connection pairing. Preserve
+   pending device data. No device reset or schema rollback is needed.
+
+The automated and manual staging workflows and production promotion check the
+resolved Wrangler binding before migrations. The production binding must match
+`tunetrees-production-sync` in both `scripts/lib/worker-target.mjs` and
+`worker/wrangler.toml`. Keep `tunetrees-hyperdrive` for rollback with the
+previous Worker. See the [preflight and cutover checks](../../scripts/331/README.md).
+
+After migrations, the real Worker npm deploy commands run
+`worker/scripts/prepare-role.mjs` under the schema scope before uploading
+secrets. The [transactional check](../../scripts/lib/worker-grant.sql) verifies
+the role attributes, grants, RLS flags, sync functions and triggers. It creates
+the membership if missing and rejects unsafe existing grants. Dry runs skip
+database changes. Use the npm commands rather than invoking Wrangler directly.
+The administrative check cannot establish the live Hyperdrive session identity.
 
 ## Workflow Requirements
 
@@ -97,14 +150,37 @@ The staging deploy job must run `npm run db:staging:schema:push` before:
 
 The `staging` Deployment proof means this exact SHA passed against the migrated staging database.
 
-Minimum contract validation after staging migration:
+Automatic main deployments check the staging migration history during read-only
+validation, before applying migrations and again under a lock before clearing
+data. Active TuneTrees migrations match by version, including the checked-in
+`20260217000000` baseline. Staging also recognizes three historical records
+by exact version and name in `scripts/run-supabase-schema-push.mjs`.
+
+| Version | Name | Reason |
+| --- | --- | --- |
+| `20260315000001` | `cubefsrs_schema` | CubeFSRS shares the staging database. |
+| `20260323000002` | `enable_incremental_sync` | CubeFSRS introduced shared sync objects. |
+| `20260707120000` | `enable_anonymous_sign_ins` | TuneTrees retired this migration in `3e5b099d`. Supabase Auth settings control anonymous sign-in. |
+
+These entries are optional. The check neither applies their SQL nor edits the
+ledger. A missing or different name on one of these versions blocks automatic
+deployment, as does any other unknown version. Run
+`npm run db:staging:schema:preflight` to distinguish reviewed history from
+unexpected remote-only versions. For an unexpected version, compare the branch SQL
+and the actual staging objects with main. Land the reviewed migration or have
+the database owner reconcile its effects and history before retrying all jobs.
+Never erase staging or blindly delete history to clear this check. Unrecorded
+changes to triggers and functions still require review.
+
+Validate the migrated staging database with the staging template. The scope passes its database URL to codegen as `OOSYNC_DATABASE_URL` and fails if the URL is missing.
+Run the check through npm so the generator can find the project's Biome executable.
+The `--ignore-scripts` flag skips pre- and post-check hooks in this environment.
 
 ```sh
-npm run codegen:schema:check
+PGMAX_PIPELINE=1 node scripts/run-with-env.mjs ".env.staging.template" --scope=stagingCodegen -- \
+  npm --ignore-scripts run codegen:schema:check
 npm run typecheck
 ```
-
-If `codegen:schema:check` cannot target staging directly, add an equivalent check that runs codegen against the migrated staging `DATABASE_URL` and fails on generated diff.
 
 ### Production
 
@@ -115,7 +191,7 @@ Production migration steps must:
 - mask `DATABASE_URL` before any command can log it;
 - assert the target environment by parsing the resolved host/dbname;
 - write only redacted or hashed target details to the job summary;
-- run `supabase migration list --db-url "$DATABASE_URL"` before apply;
+- check remote migration history in process before applying pending migrations;
 - apply migrations with `db:production:schema:push`;
 - record whether migrations were applied, skipped, or failed;
 - use `timeout-minutes: 30`;
@@ -132,7 +208,7 @@ Use:
 - GitHub Environment `production`
 - secret `OP_SERVICE_ACCOUNT_TOKEN`
 - `.env.prod.template`
-- 1Password paths under `op://rhizome/shared-production/...`
+- 1Password paths under `op://TuneTrees-Production/shared-production/...`
 
 The 1Password service account token exposed to GitHub should be scoped to the minimum vault/items needed for production deployment.
 
@@ -310,11 +386,7 @@ If production migration fails or times out:
 2. Inspect applied state:
 
 ```sh
-case "$DATABASE_URL" in
-  *\?*) DB_URL="${DATABASE_URL}&default_query_exec_mode=describe_exec" ;;
-  *) DB_URL="${DATABASE_URL}?default_query_exec_mode=describe_exec" ;;
-esac
-npx supabase@2.98.2 migration list --db-url "$DB_URL"
+npm run db:production:schema:preflight
 ```
 
 3. Inspect affected database objects directly if needed.

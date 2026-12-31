@@ -1,3 +1,4 @@
+/** Verify authenticated uploads, single-vault reads and audio range handling. */
 const { createRemoteJWKSetMock, decodeProtectedHeaderMock, jwtVerifyMock } =
   vi.hoisted(() => ({
     createRemoteJWKSetMock: vi.fn(() => ({ kind: "jwks" })),
@@ -354,45 +355,44 @@ describe("worker media routes", () => {
     expect(forbiddenResponse?.status).toBe(403);
   });
 
-  it("uses the staging production-vault fallback only when staging media is absent", async () => {
-    const stagingVault = createVault();
-    const productionVault = createVault();
-    const key = "users/user-1/audio/example.mp3";
-    productionVault.objects.set(key, {
-      body: "production-audio",
-      contentType: "audio/mpeg",
-    });
-    const env: MediaWorkerEnv = {
-      SUPABASE_URL: "https://example.supabase.co",
-      SUPABASE_SERVICE_ROLE_KEY: "service-role-key",
-      TUNETREES_VAULT: stagingVault.bucket as unknown as R2Bucket,
-      TUNETREES_PRODUCTION_VAULT: productionVault.bucket as unknown as R2Bucket,
+  it.each([
+    ["GET", ""],
+    ["HEAD", ""],
+    ["GET", "bytes=0-9"],
+  ])("keeps a staging %s miss local (range %s)", async (method, range) => {
+    const vault = {
+      get: vi.fn().mockResolvedValue(null),
+      head: vi.fn().mockResolvedValue(null),
     };
-
-    Object.defineProperty(globalThis, "fetch", {
-      configurable: true,
-      writable: true,
-      value: vi.fn(
-        async () =>
-          new Response(JSON.stringify({ id: "user-1" }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          })
-      ),
-    });
-
+    const production = { get: vi.fn(), head: vi.fn(), put: vi.fn() };
+    // A stale deployment binding must remain unused even during rollout.
+    const env = {
+      SUPABASE_URL: "https://stage.invalid",
+      MEDIA_ENVIRONMENT: "staging",
+      TUNETREES_VAULT: vault as unknown as R2Bucket,
+      TUNETREES_PRODUCTION_VAULT: production,
+    };
+    const key = "users/user-1/audio/example.mp3";
+    const headers = new Headers({ Authorization: "Bearer local-rs-token" });
+    if (range) headers.set("Range", range);
     const response = await handleMediaRequest(
-      new Request(
-        `https://worker.example.com/api/media/view?key=${encodeURIComponent(key)}&token=view-token`
-      ),
+      new Request(`https://worker.example.com/api/media/view?key=${key}`, {
+        method,
+        headers,
+      }),
       env
     );
-
-    expect(response?.status).toBe(200);
-    expect(await response?.text()).toBe("production-audio");
-    expect(stagingVault.bucket.get).toHaveBeenCalledWith(key);
-    expect(productionVault.bucket.get).toHaveBeenCalledWith(key);
-    expect(productionVault.bucket.put).not.toHaveBeenCalled();
+    expect(response?.status).toBe(404);
+    expect(response?.headers.get("X-TuneTrees-Media")).toBe("staging");
+    expect(response?.headers.get("Access-Control-Expose-Headers")).toContain(
+      "X-TuneTrees-Media"
+    );
+    expect(vault.get).toHaveBeenCalledTimes(method === "GET" ? 1 : 0);
+    expect(vault.head).toHaveBeenCalledTimes(method === "HEAD" ? 1 : 0);
+    expect(response?.body === null).toBe(method === "HEAD");
+    expect(production.get).not.toHaveBeenCalled();
+    expect(production.head).not.toHaveBeenCalled();
+    expect(production.put).not.toHaveBeenCalled();
   });
 
   it("supports ranged media responses for authenticated audio playback", async () => {

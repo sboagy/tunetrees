@@ -169,6 +169,16 @@ export const OnboardingOverlay: Component = () => {
     }
   });
 
+  // Anonymous startup publishes SQLite before it creates the local profile.
+  // A starter's preselected genres alone cannot make Continue actionable.
+  const genreSaveTarget = () => {
+    const db = localDb();
+    const userId = user()?.id;
+    const userIntId = userIdInt();
+    if (!db || !userId || !userIntId) return undefined;
+    return { db, userId, userIntId };
+  };
+
   const handleSaveGenres = async () => {
     // Snapshot the effective selection NOW — before any signal mutations.
     // effectiveSelectedGenreIds() merges selectedGenreIds with the locked
@@ -176,14 +186,9 @@ export const OnboardingOverlay: Component = () => {
     // chosenStarterTemplateId later in Step A would drop those locked genres
     // from a reactive re-call, causing an empty genre save and empty sync.
     const genreIdsToSave = effectiveSelectedGenreIds();
-    if (genreIdsToSave.length === 0) return;
-
-    const db = localDb();
-    const userId = user()?.id;
-    // userIdInt is the UUID from user_profile.id (matched against authUserId),
-    // used for DB ownership checks. Falls back to the auth user id.
-    const userIntId = userIdInt() ?? userId;
-    if (!db || !userId) return;
+    const target = genreSaveTarget();
+    if (!target || isSavingGenres() || genreIdsToSave.length === 0) return;
+    const { db, userId, userIntId } = target;
 
     setCreationError(null);
     setIsSavingGenres(true);
@@ -194,7 +199,7 @@ export const OnboardingOverlay: Component = () => {
       const templateId = chosenStarterTemplateId();
       if (templateId && !pendingStarterRepertoireId()) {
         const template = getStarterTemplateById(templateId);
-        if (!template || !userIntId) {
+        if (!template) {
           setCreationError(
             "Could not find starter template. Please try again."
           );
@@ -411,6 +416,11 @@ export const OnboardingOverlay: Component = () => {
                 </div>
 
                 <div class="shrink-0 border-t border-gray-200 bg-white px-6 py-4 dark:border-gray-700 dark:bg-gray-800">
+                  <Show when={!genreSaveTarget()}>
+                    <output class="mb-3 block text-sm text-gray-600 dark:text-gray-300">
+                      Preparing your profile on this device…
+                    </output>
+                  </Show>
                   <Show
                     when={
                       chosenStarterTemplateId() || pendingStarterTemplateId()
@@ -437,6 +447,7 @@ export const OnboardingOverlay: Component = () => {
                       onClick={handleSaveGenres}
                       disabled={
                         isSavingGenres() ||
+                        !genreSaveTarget() ||
                         effectiveSelectedGenreIds().length === 0
                       }
                       variant="default"

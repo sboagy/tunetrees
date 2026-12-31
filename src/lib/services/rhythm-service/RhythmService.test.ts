@@ -1,3 +1,4 @@
+/** Local rhythm pattern, preference, timing and Web Audio service tests with deterministic playback doubles. */
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -1813,8 +1814,7 @@ K:clef=perc
     expect(secondService.tempoQpm()).toBe(115);
   });
 
-  it("plays a one-bar count-in before playback when starting from the beginning", async () => {
-    const db = createFallbackRhythmDb();
+  async function countInFixture(db = createFallbackRhythmDb()) {
     const fetchMock = vi.fn();
     const waitMock = vi.fn(async (_milliseconds: number) => {});
 
@@ -1822,6 +1822,7 @@ K:clef=perc
       buffer: AudioBuffer | null;
       connect: ReturnType<typeof vi.fn>;
       start: ReturnType<typeof vi.fn>;
+      stop: ReturnType<typeof vi.fn>;
     }> = [];
 
     class FakeAudioContext {
@@ -1855,6 +1856,7 @@ K:clef=perc
           buffer: null as AudioBuffer | null,
           connect: vi.fn(),
           start: vi.fn(),
+          stop: vi.fn(),
         };
         bufferSources.push(source);
         return source as unknown as AudioBufferSourceNode;
@@ -1937,6 +1939,115 @@ K:clef=perc
     });
 
     await service.loadPattern({ tuneTypeName: "Reel" });
+    return { service, waitMock, fetchMock, bufferSources, fakeAbcjs, dispose };
+  }
+
+  it("keeps the active click kit when a canceled bodhran download finishes", async () => {
+    const { service, fetchMock, bufferSources, fakeAbcjs, dispose } =
+      await countInFixture(createHierarchicalRhythmDb());
+    const reel = { genreName: "Irish Traditional", tuneTypeName: "Reel" };
+    let finishDownload!: () => void;
+    const download = new Promise<void>((resolve) => {
+      finishDownload = resolve;
+    });
+    fetchMock.mockImplementation(async () => {
+      await download;
+      return { ok: true, arrayBuffer: async () => new ArrayBuffer(1) };
+    });
+    vi.spyOn(
+      fakeAbcjs.TimingCallbacks.prototype,
+      "currentMillisecond"
+    ).mockReturnValue(600);
+
+    try {
+      await service.loadPattern(reel);
+      const first = service.play({ useCountIn: false });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await service.loadPattern({ ...reel, userId: "user-1" });
+      expect(service.metadata()?.sampleKit).toBe("generic_click");
+      await service.play({ useCountIn: false });
+      finishDownload();
+      await first;
+
+      // Resume emits another beat without reloading the kit.
+      service.pause();
+      await service.resume();
+      expect(bufferSources).toHaveLength(2);
+      expect(bufferSources[1].buffer).toBe(bufferSources[0].buffer);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("pauses a count-in and resumes the selected section with a fresh bar", async () => {
+    const { service, waitMock, bufferSources, fakeAbcjs, dispose } =
+      await countInFixture();
+    const abc = "X:1\nM:4/4\nK:C\nCDEF|";
+    waitMock.mockImplementationOnce(async () => service.pause());
+    await service.play({ playbackRhythmAbc: abc, startBeatIndex: 4 });
+    expect(service.isPaused()).toBe(true);
+    expect(service.isCountIn()).toBe(false);
+    expect(bufferSources[0].stop).toHaveBeenCalledOnce();
+    expect(fakeAbcjs.renderAbc).not.toHaveBeenCalled();
+    await service.resume();
+    expect(waitMock).toHaveBeenCalledTimes(5);
+    expect(fakeAbcjs.renderAbc).toHaveBeenCalledWith(
+      expect.anything(),
+      abc,
+      expect.anything()
+    );
+    expect(service.isPlaying()).toBe(true);
+    dispose();
+  });
+
+  it("resumes the new section after abandoning a paused count-in", async () => {
+    const { service, waitMock, fakeAbcjs, dispose } = await countInFixture();
+    vi.spyOn(
+      fakeAbcjs.TimingCallbacks.prototype,
+      "currentMillisecond"
+    ).mockReturnValue(600);
+    waitMock.mockImplementationOnce(async () => service.pause());
+
+    try {
+      await service.play({ startBeatIndex: 0 });
+      expect(service.isPaused()).toBe(true);
+      await service.play({ startBeatIndex: 4, useCountIn: false });
+      service.pause();
+      expect(service.isPaused()).toBe(true);
+      await service.resume();
+
+      expect(service.isPlaying()).toBe(true);
+      expect(fakeAbcjs.renderAbc).toHaveBeenCalledOnce();
+      expect(waitMock).toHaveBeenCalledOnce();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("drops a stopped count-in even if its wait finishes after a new start", async () => {
+    const { service, waitMock, fakeAbcjs, dispose } = await countInFixture();
+    let finishBeat!: () => void;
+    const beat = new Promise<void>((resolve) => {
+      finishBeat = resolve;
+    });
+    waitMock.mockImplementationOnce(() => beat);
+    const first = service.play();
+    await vi.waitFor(() => expect(service.countInPulse()).toBe(1));
+    expect(service.isPlaying()).toBe(true);
+    service.stop();
+    expect(service.isCountIn()).toBe(false);
+    expect(service.isPlaying()).toBe(false);
+    await service.play();
+    finishBeat();
+    await first;
+    expect(fakeAbcjs.renderAbc).toHaveBeenCalledOnce();
+    expect(service.isPlaying()).toBe(true);
+    dispose();
+  });
+
+  it("plays a one-bar count-in before playback when starting from the beginning", async () => {
+    const { service, waitMock, bufferSources, dispose } =
+      await countInFixture();
     const countInSnapshots: Array<{
       isCountIn: boolean;
       pulse: number;

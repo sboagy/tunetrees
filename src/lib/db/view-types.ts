@@ -62,6 +62,7 @@ export interface ITuneOverview {
   recall_eval: string | null;
 
   // Queue data (from daily_practice_queue)
+  queue_entry_id?: string; // Exact identity when read from practice_queue_staged.
   bucket?: number | null; // Queue bucket (1=Due Today, 2=Lapsed, 3=New, 4=Old Lapsed)
   order_index?: number | null; // Position in queue
   completed_at?: string | null; // Timestamp when evaluation was submitted

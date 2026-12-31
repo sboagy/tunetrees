@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import type { SqliteDatabase } from "../db/client-sqlite";
+import { practiceTimestampSql } from "../db/practice-history-sql";
 import {
   dayLabel,
   type QueueWindow,
@@ -115,6 +116,25 @@ export function visibleQueueWindows(
 }
 
 type Database = SqliteDatabase | BetterSQLite3Database;
+/** Count the exact window, including hidden rows and repeat ratings on completed entries. */
+export function readUnfinishedPractice(
+  db: Database,
+  owner: string,
+  repertoire: string,
+  start: string
+) {
+  const timestamp = sql.raw(practiceTimestampSql("q.window_start_utc"));
+  const [work] = db.all<{ unrated: number; ratings: number }>(sql`
+    SELECT count(CASE WHEN q.completed_at IS NULL AND d.queue_entry_id IS NULL THEN 1 END) AS unrated,
+           count(d.queue_entry_id) AS ratings
+    FROM daily_practice_queue q LEFT JOIN table_transient_data d
+      ON d.queue_entry_id=q.id AND d.user_id=q.user_ref AND d.repertoire_id=q.repertoire_ref
+      AND d.tune_id=q.tune_ref AND coalesce(d.evaluation_id,d.recall_eval,d.practiced) IS NOT NULL
+    WHERE q.active=1 AND q.user_ref=${owner} AND q.repertoire_ref=${repertoire}
+      AND ${timestamp}=${utc(start)}`);
+  return work;
+}
+
 export function readQueueInventory(
   db: Database,
   owner: string,

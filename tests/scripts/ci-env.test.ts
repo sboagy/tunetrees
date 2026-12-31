@@ -1,3 +1,4 @@
+/** Verify CI vault reads, masking and child environments using synthetic credentials. */
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
@@ -48,8 +49,13 @@ function fakeOp() {
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const args = process.argv.slice(2);
-fs.appendFileSync(process.env.OP_TEST_CALLS, args[0] + '\\n');
-if (args[0] === 'read') { process.stdout.write('fixture-password\\n'); }
+// The CI reader deliberately filters out OP_TEST_CALLS.
+const calls = require('node:path').join(__dirname, 'calls');
+fs.appendFileSync(calls, (args[0] === 'read' ? args.join(' ') : args[0]) + '\\n');
+if (args[0] === 'read') {
+  if (process.env.OP_SERVICE_ACCOUNT_TOKEN !== 'fixture-token') process.exit(99);
+  process.stdout.write(args[1] === '${workerRef}' ? 'http://localhost:8787\\n' : 'fixture-password\\n');
+}
 else {
   const separator = args.indexOf('--');
   const child = spawnSync(args[separator + 1], args.slice(separator + 2), {
@@ -61,6 +67,28 @@ else {
     { mode: 0o755 }
   );
 }
+const workerRef =
+  "op://TuneTrees-CI/shared-local/Vite/VITE_WORKER_URL_TUNETREES";
+const passwordRef = "op://TuneTrees-CI/shared-local/Test/ALICE_TEST_PASSWORD";
+const expectedReads = `read ${workerRef}\nread ${passwordRef}\n`;
+
+function bootstrapCi(extra = "", pythonPath = ".") {
+  fakeOp();
+  env.OP_SERVICE_ACCOUNT_TOKEN = "fixture-token";
+  writeFileSync(
+    join(directory, ".env.ci.template"),
+    [
+      `ALICE_TEST_PASSWORD="${passwordRef}"`,
+      `VITE_WORKER_URL="${workerRef}"`,
+      `PYTHONPATH=${pythonPath}`,
+      "GITHUB_REPO=fixture/repo",
+      "VITE_R2_AUDIO_BASE_URL=https://audio.invalid",
+      extra,
+    ].join("\n")
+  );
+  return run(bootstrap, [".env.ci.template"]);
+}
+
 function exportedEnv(): Record<string, string> {
   const output = readFileSync(env.GITHUB_ENV as string, "utf8");
   return Object.fromEntries(
@@ -143,20 +171,19 @@ describe("CI secret boundary", () => {
       ]).status
     ).toBe(7);
   });
-  it("reads one password and preserves runtime Supabase credentials", () => {
-    fakeOp();
-    writeFileSync(
-      join(directory, ".env.local.template"),
-      'ALICE_TEST_PASSWORD="op://fixture/test/password"\nSUPABASE_URL="op://fixture/db/url"\nPYTHONPATH=.\n'
-    );
+  it("reads only the CI Worker URL and password, preserving runtime Supabase credentials", () => {
     env.SUPABASE_URL = "http://127.0.0.1:54321";
-    const result = run(bootstrap, [".env.local.template"]);
+    const result = bootstrapCi('SUPABASE_URL="op://fixture/db/url"');
     expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(env.OP_TEST_CALLS as string, "utf8")).toBe("read\n");
+    expect(readFileSync(env.OP_TEST_CALLS as string, "utf8")).toBe(
+      expectedReads
+    );
     expect(exportedEnv()).toEqual({
       ALICE_TEST_PASSWORD: "fixture-password",
       TEST_USER_PASSWORD: "fixture-password",
       PYTHONPATH: ".",
+      GITHUB_REPO: "fixture/repo",
+      VITE_R2_AUDIO_BASE_URL: "https://audio.invalid",
       VITE_WORKER_URL: "http://localhost:8787",
       TUNETREES_LOADED_ENV: join(directory, ".env.local.template"),
     });
@@ -182,25 +209,25 @@ describe("CI secret boundary", () => {
       expect(result.stdout).toContain("::add-mask::fixture-secret");
     }
   );
-  it("exports quoted and multiline local values while preserving inherited overrides", () => {
-    fakeOp();
+  it("exports quoted multiline CI settings and excludes unrelated overrides", () => {
     env.PUBLIC = "inherited";
-    writeFileSync(
-      join(directory, ".env.local.template"),
-      'ALICE_TEST_PASSWORD="op://fixture/test/password"\nPUBLIC=file\nQUOTED="literal # value"\nMULTILINE="first\\nsecond"\nEMPTY=\nMISSING\n'
+    const result = bootstrapCi(
+      'PUBLIC=file\nQUOTED="literal # value"\nMULTILINE="first\\nsecond"\nEMPTY=\nMISSING\n',
+      '"literal # value\\nsecond"'
     );
-    const result = run(bootstrap, [".env.local.template"]);
     expect(result.status, result.stderr).toBe(0);
     expect(exportedEnv()).toEqual({
       ALICE_TEST_PASSWORD: "fixture-password",
       TEST_USER_PASSWORD: "fixture-password",
-      PUBLIC: "inherited",
-      QUOTED: "literal # value",
-      MULTILINE: "first\nsecond",
+      PYTHONPATH: "literal # value\nsecond",
+      GITHUB_REPO: "fixture/repo",
+      VITE_R2_AUDIO_BASE_URL: "https://audio.invalid",
       VITE_WORKER_URL: "http://localhost:8787",
       TUNETREES_LOADED_ENV: join(directory, ".env.local.template"),
     });
-    expect(readFileSync(env.OP_TEST_CALLS as string, "utf8")).toBe("read\n");
+    expect(readFileSync(env.OP_TEST_CALLS as string, "utf8")).toBe(
+      expectedReads
+    );
   });
   it.each([undefined, "", "op://fixture/item/secret"])(
     "rejects unresolved deployment values (%s) without fetching secrets again",
@@ -233,14 +260,10 @@ describe("CI secret boundary", () => {
     expect(result.status, result.stderr).toBe(0);
   });
   it("blocks direct op calls in later CI steps", () => {
-    fakeOp();
     env.GITHUB_PATH = join(directory, "github-path");
     env.RUNNER_TEMP = directory;
-    writeFileSync(
-      join(directory, ".env.local.template"),
-      'ALICE_TEST_PASSWORD="op://fixture/test/password"\n'
-    );
-    expect(run(bootstrap, [".env.local.template"]).status).toBe(0);
+    const setup = bootstrapCi();
+    expect(setup.status, setup.stderr).toBe(0);
     const guardDirectory = readFileSync(env.GITHUB_PATH, "utf8").trim();
     const result = spawnSync("op", ["read", "op://fixture/test/password"], {
       env: { ...env, PATH: `${guardDirectory}:${env.PATH}` },
@@ -248,6 +271,8 @@ describe("CI secret boundary", () => {
     });
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("forbidden after CI bootstrap");
-    expect(readFileSync(env.OP_TEST_CALLS as string, "utf8")).toBe("read\n");
+    expect(readFileSync(env.OP_TEST_CALLS as string, "utf8")).toBe(
+      expectedReads
+    );
   });
 });

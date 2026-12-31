@@ -1,5 +1,7 @@
-import { and, eq, inArray, or } from "drizzle-orm";
+/** Manage local groups, memberships and the profiles needed to display a roster. */
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
+import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { supabase } from "@/lib/supabase/client";
 import { generateId } from "@/lib/utils/uuid";
 import type { SqliteDatabase } from "../client-sqlite";
@@ -218,38 +220,6 @@ function mergeGroupMemberSearchProfile(
   };
 }
 
-async function upsertLocalGroupMemberProfile(
-  db: AnyDatabase,
-  userId: string,
-  profile: GroupMemberProfileSeed
-): Promise<void> {
-  if (!profile.profileName && !profile.profileEmail) {
-    return;
-  }
-
-  const existing = await getUserProfileRecord(db, userId);
-  const now = nowIso();
-
-  if (existing) {
-    await db
-      .update(userProfile)
-      .set({
-        name: existing.name ?? profile.profileName ?? undefined,
-        email: existing.email ?? profile.profileEmail ?? undefined,
-        lastModifiedAt: now,
-      })
-      .where(eq(userProfile.id, userId));
-    return;
-  }
-
-  await db.insert(userProfile).values({
-    id: userId,
-    name: profile.profileName ?? undefined,
-    email: profile.profileEmail ?? undefined,
-    lastModifiedAt: now,
-  });
-}
-
 function toGroupMemberCandidate(
   profile: GroupMemberSearchProfile,
   context: GroupMemberSearchContext
@@ -260,7 +230,7 @@ function toGroupMemberCandidate(
   return {
     userRef: profile.userRef,
     profileName: profile.profileName,
-    profileEmail: profile.profileEmail,
+    profileEmail: null,
     membershipId: membership?.id ?? null,
     effectiveRole: isOwner
       ? "owner"
@@ -294,11 +264,7 @@ function filterAndSortGroupMemberCandidates(
 
   return Array.from(mergedProfiles.values())
     .filter((profile) => {
-      const haystack = [
-        profile.userRef,
-        profile.profileName ?? "",
-        profile.profileEmail ?? "",
-      ]
+      const haystack = [profile.userRef, profile.profileName ?? ""]
         .join(" ")
         .toLowerCase();
       return haystack.includes(normalizedTerm);
@@ -347,17 +313,18 @@ async function getGroupMemberSearchContext(
 }
 
 async function getLocalGroupMemberSearchProfiles(
-  db: AnyDatabase
+  db: Pick<BaseSQLiteDatabase<"sync", unknown>, "select">
 ): Promise<GroupMemberSearchProfile[]> {
-  const profiles = await db
-    .select()
+  const profiles = db
+    .select({ id: userProfile.id, name: userProfile.name })
     .from(userProfile)
-    .where(eq(userProfile.deleted, 0));
+    .where(eq(userProfile.deleted, 0))
+    .all();
 
   return profiles.map((profile) => ({
     userRef: profile.id,
     profileName: profile.name ?? null,
-    profileEmail: profile.email ?? null,
+    profileEmail: null,
   }));
 }
 
@@ -388,7 +355,7 @@ async function searchRemoteGroupMemberProfiles(
   return data.filter(isRemoteGroupMemberProfileRow).map((profile) => ({
     userRef: profile.id,
     profileName: profile.name,
-    profileEmail: profile.email,
+    profileEmail: null,
   }));
 }
 
@@ -872,8 +839,14 @@ export async function searchGroupMemberCandidates(
     limit
   );
 
+  // A cached public author alone is not proof of a registered account.
+  const knownMembers = localProfiles.filter(
+    (profile) =>
+      profile.userRef === context.ownerUserRef ||
+      context.membershipsByUserRef.has(profile.userRef)
+  );
   return filterAndSortGroupMemberCandidates(
-    [...localProfiles, ...remoteProfiles],
+    [...knownMembers, ...remoteProfiles],
     searchTerm,
     context,
     limit
@@ -921,7 +894,6 @@ export async function addGroupMember(
       })
       .where(eq(groupMember.id, current.id))
       .returning();
-    await upsertLocalGroupMemberProfile(db, memberUserId, profile ?? {});
     await persistDb();
     return result[0];
   }
@@ -938,10 +910,39 @@ export async function addGroupMember(
     deviceId: getBrowserDeviceId(),
   };
 
-  const result = await db.insert(groupMember).values(newMembership).returning();
-  await upsertLocalGroupMemberProfile(db, memberUserId, profile ?? {});
+  const result = db.transaction((tx) => {
+    const known = tx
+      .select()
+      .from(userProfile)
+      .where(eq(userProfile.id, memberUserId))
+      .get();
+    if (!known) {
+      // A directory result is a foreign-key parent, never an edit to the
+      // caller's profile. Keep suppression synchronous and transaction-local.
+      const control = tx.get<{ disabled: number }>(
+        sql`SELECT disabled FROM sync_trigger_control WHERE id = 1`
+      );
+      if (control?.disabled !== 0 && control?.disabled !== 1) {
+        throw new Error("Missing sync trigger state for group membership");
+      }
+      if (control.disabled === 0) {
+        tx.run(sql`UPDATE sync_trigger_control SET disabled = 1 WHERE id = 1`);
+      }
+      tx.insert(userProfile)
+        .values({
+          id: memberUserId,
+          name: profile?.profileName ?? null,
+          lastModifiedAt: new Date(0).toISOString(),
+        })
+        .run();
+      if (control.disabled === 0) {
+        tx.run(sql`UPDATE sync_trigger_control SET disabled = 0 WHERE id = 1`);
+      }
+    }
+    return tx.insert(groupMember).values(newMembership).returning().get();
+  });
   await persistDb();
-  return result[0];
+  return result;
 }
 
 export async function updateGroupMemberRole(

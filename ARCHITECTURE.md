@@ -325,7 +325,33 @@ no sync service without an authenticated identity. Real sign-in waits for pendin
 injected initialization to settle before requesting another user's database, because
 the runtime shares an in-flight initialization promise. Explicit reset rechecks its
 session/lifetime after service teardown before clearing storage, and after clearing
-before starting a replacement.
+before starting a replacement. For a confirmed reset, outstanding uploads may
+finish during teardown. Any new outbox ID requires another review. Clearing the
+database removes its sync timestamp, so the replacement worker starts a full
+download. Reset waits for that exchange and checks readiness before reporting success.
+
+On first sign-in and after reset, `sync/profile-bootstrap.ts` creates a local
+`user_profile` for foreign keys with capture suppressed and an epoch timestamp.
+That lets even an old server profile restore the saved storage destination.
+Before gathering uploads, the first authenticated sync checks the Worker for
+the owner when it sees this placeholder or pending dependent edits without a
+profile edit. Only a completed lookup with no owner queues a profile for
+creation. Failed lookups retry with sync. Ordinary profile edits still use the
+outbox. As with other concurrent edits, the lookup and upload are separate
+requests, so two devices creating the same new account profile can race.
+
+When a group owner adds a directory match, SQLite needs the member's profile
+before it can insert the membership. In one transaction, cache only a missing
+ID and display name at the epoch with capture suppressed, then restore the
+previous capture state before writing the membership. Never overwrite an
+existing profile from a directory result. Setlist edits only update the parent
+group's metadata for its owner and only update a linked tune set when the
+editor can manage that set.
+
+The browser database ready hook upgrades old group-only setlists in place
+before sync triggers are installed. This also covers fresh databases replaying
+migration 0018. It preserves list IDs and pending work and stops on ambiguous
+ownership. The database version stays unchanged to avoid a cache rebuild.
 
 ### Table Metadata Overrides
 
@@ -337,6 +363,34 @@ TuneTrees uses `tableMeta` overrides to keep app-specific semantics out of oosyn
 - `tableToSchemaKeyOverrides`: preserves naming where default snake_case -> camelCase mapping is not enough.
 
 ### Worker Policy Overrides
+
+For `POST /api/sync`, the TuneTrees handler requires an explicit
+`is_anonymous: false` bearer claim for uploads. Anonymous and older tokens
+without that claim can request downloads with an empty changes array.
+This check can reject requests early. The generated Worker still authenticates
+forwarded requests. The handler fixes `OOSYNC_RLS_ROLE` to `tunetrees_sync`.
+oosync sets the role and verified claims inside each transaction before any
+sync queries. Failure to assume the role aborts the request. Direct Supabase
+clients continue to use their own policies.
+
+Hosted sync uses a dedicated Hyperdrive login, `tunetrees_worker`. The
+deployment workflows check the reviewed binding before migration. After
+migration, the Worker npm deployment command verifies the effective role and
+grants the login permission to assume it without inheriting its privileges.
+The schema connection is scoped to this preparation step. The Wrangler upload
+receives no database credentials. See the [rollout guide](docs/development/schema-promotion.md#worker-role-rollout-for-331).
+
+Only the owner receives a full profile. Shared profile rows keep the same
+shape, with private fields set to null. Public attribution uses ID and name.
+Active group members also receive avatar, phone and email under the controlled
+membership assumption pending #1079. Directory search excludes email.
+
+Before collecting uploads, registered clients with cached groups or contact
+data request `current_group_access()`. This returns a single caller-bound JSON
+snapshot. SQLite hides departed memberships, clears unauthorized contact fields
+and marks pending edits to departed groups as failed for manual recovery.
+An incomplete or failed response leaves local membership unchanged. Every
+server operation still checks access independently.
 
 TuneTrees uses `worker.config` to express pull/push behavior declaratively:
 
@@ -585,11 +639,11 @@ device-save retries idempotent. This is not a history replay or correction servi
 
 `queue-allocation.ts` owns shared goal-based date classification and allocation:
 due/recent/old backlog up to each maximum, then unscheduled/future top-ups only to
-the minimum. It does not impose a combined repertoire limit. `queue.ts` reads the
+the minimum. The combined grid applies its distinct tune limit after this step. `queue.ts` reads the
 same owner-scoped goal snapshot as practice previews, selects canonical latest
 due dates and applies queue mutations in one synchronous SQLite transaction.
 Frozen allocation goals account for retained completed/staged rows; evaluation
-continues to use the current goal. Refresh deactivates unselected rows and reuses
+continues to use the current goal. Single-queue Refresh deactivates unselected rows and reuses
 natural-key rows rather than deleting them. Explicit manual/add-more selections
 are budget exceptions and recorded as manual. Disk-save failures retain a result
 receipt for persistence-only retry without repeating selection. Runtime queue load,
@@ -648,6 +702,39 @@ by calendar label, then earliest row generation time descending, then start desc
 Reload restores the scoped exact selection. The same-date default receives additions
 and Refresh, while Submit operates on the displayed entry. Empty queues have device-local
 markers carrying the same metadata. Historical null-zone windows retain their original bounds.
+
+The combined Practice grid previews each selected repertoire's default window
+before writing. `goals/combined-queue.ts` chooses distinct tunes in rounds across
+repertoires, reserving pending ratings, completed tunes and pins ahead of due
+candidates and then top-ups. Pending ratings can exceed the requested count.
+A saved entry takes precedence over creating a duplicate. Current Repertoire
+breaks scheduling ties. The last tune limit, repertoire short names and up to 20
+recent combined lists are device preferences scoped to the user. `utils/combined-queue-storage.ts`
+stores the ordered plan, active instrument choices and window references.
+The picker can reopen these lists and Practice restores the active one on reload
+after checking window identities. A switch to a single queue clears the active
+marker. Reopening reads the existing queues without allocating entries. Combined
+Refresh changes the view without retiring unselected single-queue entries.
+
+`PracticeWorkspace` keeps the toolbar and queue picker mounted across queue
+changes. Combined practice supplies its preview and commands to the shared
+toolbar. The grid and flashcards use the same active instrument per tune.
+
+Each new tune initially has one queue entry. Switching to an unqueued member
+reads the repertoire view and its goal definition. Adding missing membership
+requires confirmation. A first rating on another instrument uses manual addition
+before staging. Submit checks the captured drafts and commits one repertoire at
+a time. A later failure leaves prior commits intact. Combined progress counts a
+tune once if any displayed repertoire has a completed entry. It never advances
+an unplayed instrument's schedule or marks its original queue entry complete.
+
+Removing selected entries retires the reviewed IDs in the displayed window. It
+preserves completion links and clears only reviewed evaluation drafts. Add More
+respects inactive skips. Manual addition can restore a completed entry without
+creating a second practice event. Practice pins are browser preferences scoped by
+user and repertoire. New allocation and Refresh reserve eligible pinned tunes
+before automatic allocation. Other devices receive queue entries through normal
+replication, while the pin preference stays on the originating device.
 
 Queue entries keep UUIDv7 IDs and sync on the logical user/repertoire/window/tune
 key. Independent creation on two devices can therefore produce a rejected draft
@@ -742,12 +829,43 @@ Do not treat generated files as the place where business logic lives. In TuneTre
 
 ## CI Secret Loading
 
-`scripts/bootstrap-ci-env.mjs` is the only CI secret-loading boundary. Each local
-E2E job reads the shared test password once and exports both password aliases;
-Supabase startup supplies the local database credentials. Unit tests require no
-1Password access. Each deployment job resolves its environment template once.
-Resolved values live in the job environment, with secret values registered for
-GitHub log masking; they are not cached or uploaded as artifacts.
+`scripts/bootstrap-ci-env.mjs` loads test and deployment settings. Browser
+jobs use `.env.ci.template`. Main and owner-triggered, owner-authored PRs in
+this repository read the local Worker URL and test password from the CI vault.
+Other PRs use a disposable password with the same local Worker. Both paths
+export both password aliases and mark the local stack ready for npm scripts
+without resolving the laptop template. Supabase startup supplies the local API
+keys. Unit tests require no 1Password access. Each deployment job resolves its
+environment template once. The separate staging verification job installs
+Chromium first, then resolves only the six settings in the staging smoke
+scope. It skips database connections and deployment credentials. The bootstrap
+registers secret values for GitHub log masking before exporting them to the
+job environment. Jobs keep these values out of caches and artifacts.
+Browser jobs publish only an allowlisted summary by default. Manual
+[diagnostics](docs/development/ci-diagnostics.md) use disposable logins,
+skip deployment, and encrypt each shard before upload for one day.
+
+Before staging deployment, CI on main runs the same read-only script as
+the manual **Validate staging refresh** workflow. It reads seven fields from the refresh vault, verifies
+both TLS connections, checks staging migration history and reader privileges,
+and matches invitations against active production profiles. A manual run ends after validation.
+Both the validation and restore jobs use the main-only `staging-refresh`
+environment. The restore uses `op run` directly for a
+single command. Neither the restricted production database login nor the
+invitation list is written to the job environment. For both projects the
+refresh passes the bundled public Supabase CA and `verify-full` directly
+to each PostgreSQL client so it checks the server certificate and hostname.
+The refresh exports
+application data only. It reconstructs staging users from profile and rhythm
+pattern owner UUIDs, cleans up profile data, synthesizes email identities and
+validates the result in the restore transaction. A separate staging job must
+pass smoke tests for the same revision and run attempt as deployment and
+refresh before it can issue promotion proof. Main rejects unrecognized
+staging history before applying migrations and checks again under a lock
+before restoring data. The [reviewed staging records](docs/development/schema-promotion.md#staging)
+match by version and name and are never replayed.
+The staging Worker requires live Supabase sessions for sync, Google token
+exchange and media, so a rebuilt user ID cannot revive an earlier login.
 
 Npm commands use `scripts/run-with-env.mjs`. It reuses an inherited environment
 identified by the absolute template path, including nested commands in `worker/`.
@@ -758,15 +876,29 @@ bootstrap also puts a failing `op` stub on PATH for subsequent steps. The
 service account token is available only during bootstrap, not during tests,
 server recovery, builds, or deployment commands.
 
+Scoped commands re-enter the dispatcher after template loading. The dispatcher
+selects environment variables for each tool from `scripts/lib/tool-env.mjs`.
+The bootstrap job and unscoped orchestrators still have broader access. Nested
+database and deployment clients get a separate environment for each operation.
+Staging codegen receives `OOSYNC_DATABASE_URL`. Migration preflight reads history
+using the same in-process client that applies migrations. Worker development
+declares supplied bindings by name and deployment sends secret values to
+Wrangler on stdin. The launcher filters raw output before it reaches CI logs.
+
 ## Deployment Dependency Parity
 
 Both staging deployment workflows and production install root and Worker
 packages with `npm ci --ignore-scripts` from the checked-out TuneTrees commit.
 They use the lockfile-pinned Rhizome and oosync packages without checking out or
-overlaying shared-repo branches. Shared-repo overlays in local integration-test
-jobs are not the dependency graph certified by staging deployment smoke tests.
+overlaying shared-repo branches.
 Deploy jobs log the locked shared dependency references and use the installed
 Playwright CLI for their browser setup.
+
+Browser CI needs full sibling checkouts for the Supabase configuration and
+scripts. The quality job selects both commits once for all shards and the offline
+PWA job. Pushes, manual runs and fork PRs use the root lockfile commits. Only
+same-repository PRs can test matching branches, as described in the
+[oosync workflow](docs/development/oosync-workflow.md#ci-behavior).
 
 To promote a shared-library change, publish/push it upstream, update TuneTrees'
 lockfile, and deploy that TuneTrees SHA to staging before promoting the same SHA
@@ -786,6 +918,6 @@ Imagine rating a tune on Android without a connection. The laptop checks for cha
 | Postgres `table_transient_data` | No new columns | When the counter changes, read the small set of current drafts. Identity includes tune, user, repertoire and queue entry. |
 | Browser SQLite `oosync_checkpoints` | User, table, contract, history UUID, `revision='45'` | Progress committed with local rows. The existing `sync_push_queue` still protects edits. |
 
-A new history identifies a reset of the counter. A history mismatch blocks the affected replicas. A manual full download retains that history. See the [device recovery procedure](docs/reference/sync.md#recovering-a-stale-or-incompatible-replica) before any destructive local reset. No per-deletion records accumulate. The new protocol is limited to these two complete signed-in replicas. Existing timestamp pulls and RPCs continue for other tables. A held draft does not force repeated downloads of the catalog. A pending edit on a legacy row takes precedence over a suppressed remote update or delete. Anonymous practice remains local. Genre selection refreshes the authorized catalog without resetting personal replicas. A tune referenced by a retained queue row or draft survives the purge. A server draft can bring in a public tune from an unselected genre. Other users' private tunes stay private.
+A new history identifies a reset of the counter. A history mismatch blocks the affected replicas. TuneTrees remembers an explicit practice `reconcile_required` in a per-account local storage flag so a later offline start can still show saved queues with edits paused. Only a complete, unscoped sync with tracked results clears the interruption. The flag carries no rows and never changes a checkpoint. A manual full download retains that history. See the [device recovery procedure](docs/reference/sync.md#recovering-a-stale-or-incompatible-replica) before any destructive local reset. No per-deletion records accumulate. The new protocol is limited to these two complete signed-in replicas. Existing timestamp pulls and RPCs continue for other tables. A held draft does not force repeated downloads of the catalog. A pending edit on a legacy row takes precedence over a suppressed remote update or delete. Anonymous practice remains local. Genre selection refreshes the authorized catalog without resetting personal replicas. A tune referenced by a retained queue row or draft survives the purge. A server draft can bring in a public tune from an unselected genre. Other users' private tunes stay private.
 
 See [delivery, recovery and diagnostics](docs/reference/sync.md#incremental-delivery) and the [two-stage generator workflow](docs/development/oosync-workflow.md#incremental-delivery-rollout).

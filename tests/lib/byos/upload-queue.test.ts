@@ -1,3 +1,4 @@
+/** Covers durable uploads, cancellation, private metadata and favorite selection on retry. */
 import Database from "better-sqlite3";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -191,6 +192,24 @@ describe("durable BYOS upload queue", () => {
       sqlite.prepare("SELECT count(*) AS count FROM reference").get()
     ).toEqual({ count: 0 });
   });
+  it("promotes a favorite upload once and preserves a newer choice on replay", async () => {
+    sqlite.exec(`INSERT INTO reference (id, tune_ref, user_ref, favorite, deleted, sync_version)
+      VALUES ('old','tune-1','alice',1,0,1), ('other-tune','tune-2','alice',1,0,1)`);
+    queue().fields.favorite = true;
+    mocks.persist.mockRejectedValueOnce(new Error("disk full"));
+    await replayAudioDrafts(db, options, () => true);
+    const favorites = sqlite.prepare(
+      "SELECT id FROM reference WHERE favorite = 1 ORDER BY id"
+    );
+    expect(favorites.all()).toEqual([{ id: "draft-1" }, { id: "other-tune" }]);
+    sqlite.exec(
+      "UPDATE reference SET favorite = (id = 'old') WHERE tune_ref = 'tune-1'"
+    );
+    await replayAudioDrafts(db, options, () => true);
+    expect(favorites.all()).toEqual([{ id: "old" }, { id: "other-tune" }]);
+    expect(mocks.drafts.size).toBe(0);
+  });
+
   it("retries persistence without a duplicate upload or reference", async () => {
     queue();
     mocks.persist.mockRejectedValueOnce(new Error("disk full"));

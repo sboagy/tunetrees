@@ -23,6 +23,7 @@ type TestUser = {
   user_metadata: Record<string, string>;
 };
 type Completion = {
+  scoped?: boolean;
   rowSync?: {
     held: string[];
     legacyComplete: boolean;
@@ -141,6 +142,7 @@ let service: {
   getLastSyncDownTimestamp: () => string | null;
   getLastSyncMode: () => string;
   destroy: typeof mocks.destroy;
+  startAutoSync: () => void;
   syncDown: typeof mocks.down;
   forceFullSyncDown: typeof mocks.down;
   syncUp: typeof mocks.up;
@@ -197,6 +199,7 @@ beforeEach(() => {
     getLastSyncDownTimestamp: () => null,
     getLastSyncMode: () => "full",
     destroy: mocks.destroy,
+    startAutoSync: vi.fn(),
     syncDown: mocks.down,
     forceFullSyncDown: mocks.down,
     syncUp: mocks.up,
@@ -676,6 +679,153 @@ describe("provider sync completion lifetime", () => {
     );
   });
 
+  it("reports a failed startup attempt but waits for recovery to reconcile the catalog", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mount();
+    await started();
+    const version = state.remoteSyncDownCompletionVersion();
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["Genre lookup: HTTP 502"],
+    });
+    expect(state.practiceStartupSync()).toBe("failed");
+    expect(state.initialSyncComplete()).toBe(false);
+    expect(state.remoteSyncDownCompletionVersion()).toBe(version);
+    expect(mocks.selected).not.toHaveBeenCalled();
+
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
+    await workerConfig.onSyncComplete(result);
+    expect(state.initialSyncComplete()).toBe(true);
+    expect(state.remoteSyncDownCompletionVersion()).toBe(version + 1);
+    expect(mocks.selected).toHaveBeenCalledOnce();
+    expect(state.practiceStartupSync()).toBe("ready");
+  });
+
+  it("releases cached anonymous data when startup retries defer until online", async () => {
+    setUser({ ...user, app_metadata: { is_anonymous: true } });
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
+    mount();
+    await started();
+    // The service waits for connectivity without notifying retry exhaustion.
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["Failed to fetch"],
+    });
+    expect(state.localDb()).toBe(db);
+    expect(state.initialSyncComplete()).toBe(true);
+    expect(state.practiceStartupSync()).toBe("failed");
+  });
+
+  it("ends loading after startup retries run out without reconciling an empty catalog", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mount();
+    await started();
+    const version = state.remoteSyncDownCompletionVersion();
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["Profile lookup timed out."],
+    });
+    workerConfig.notifyError("Failed to sync data from server on startup.");
+    expect(state.initialSyncComplete()).toBe(true);
+    expect(state.remoteSyncDownCompletionVersion()).toBe(version + 1);
+    expect(state.practiceStartupSync()).toBe("failed");
+    expect(mocks.selected).not.toHaveBeenCalled();
+  });
+
+  it("keeps practice edits locked until this database has a complete sync", async () => {
+    setUser({ ...user, email: "owner-a@example.test" });
+    mocks.selectRows.mockResolvedValue([{ id: user.id }]);
+    mount();
+    await started();
+    expect(state.practiceStartupSync()).toBe("pending");
+    await workerConfig.onSyncComplete({ ...result, scoped: true });
+    expect(state.practiceStartupSync()).toBe("pending");
+    const failed = {
+      ...result,
+      success: false,
+      errors: ["network unavailable"],
+    };
+    await workerConfig.onSyncComplete(failed);
+    expect(state.practiceStartupSync()).toBe("failed");
+    await workerConfig.onSyncComplete({
+      ...result,
+      rowSync: {
+        held: ["daily_practice_queue"],
+        legacyComplete: true,
+        incompleteBaseline: true,
+      },
+    });
+    expect(state.practiceStartupSync()).toBe("failed");
+    await workerConfig.onSyncComplete({
+      ...result,
+      rowSync: { held: [], legacyComplete: false, incompleteBaseline: false },
+    });
+    expect(state.practiceStartupSync()).toBe("failed");
+    await workerConfig.onSyncComplete(result);
+    expect(state.practiceStartupSync()).toBe("ready");
+    await workerConfig.onSyncComplete(failed);
+    expect(state.practiceStartupSync()).toBe("ready");
+  });
+
+  it("restores automatic sync on a successful startup retry for this database", async () => {
+    mount();
+    await started();
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["network unavailable"],
+    });
+    await state.forceSyncDown({ full: true, tables: ["genre"] });
+    expect(service.startAutoSync).not.toHaveBeenCalled();
+    mocks.down.mockImplementationOnce(async () => {
+      await workerConfig.onSyncComplete(result);
+      return result;
+    });
+    await state.forceSyncDown();
+    expect(state.practiceStartupSync()).toBe("ready");
+    expect(service.startAutoSync).toHaveBeenCalledOnce();
+    await state.forceSyncDown();
+    expect(service.startAutoSync).toHaveBeenCalledOnce();
+  });
+
+  it("does not restart automatic sync after the retry owner signs out", async () => {
+    mount();
+    await started();
+    await workerConfig.onSyncComplete({
+      ...result,
+      success: false,
+      errors: ["network unavailable"],
+    });
+    const gate = deferred<Completion>();
+    mocks.down.mockReturnValueOnce(gate.promise);
+    const pending = state.forceSyncDown();
+    setUser(null);
+    await waitFor(() => expect(state.localDb()).toBeNull());
+    gate.resolve(result);
+    await pending;
+    expect(service.startAutoSync).not.toHaveBeenCalled();
+  });
+
+  it("requires a new practice sync after changing database owners", async () => {
+    mount();
+    await started();
+    const previous = workerConfig;
+    await previous.onSyncComplete(result);
+    expect(state.practiceStartupSync()).toBe("ready");
+    setUser(null);
+    await waitFor(() => expect(mocks.close).toHaveBeenCalledOnce());
+    mocks.initialize.mockResolvedValue({ ...db });
+    setUser({ ...user, id: "owner-b" });
+    await waitFor(() => expect(mocks.start).toHaveBeenCalledTimes(2));
+    await previous.onSyncComplete(result);
+    expect(state.practiceStartupSync()).toBe("pending");
+    await workerConfig.onSyncComplete(result);
+    expect(state.practiceStartupSync()).toBe("ready");
+  });
+
   it("clears recovery after full upload/download followed by incremental download", async () => {
     setUser({ ...user, email: "owner-a@example.test" });
     mocks.selectRows.mockResolvedValue([{ id: user.id }]);
@@ -755,6 +905,7 @@ describe("provider sync completion lifetime", () => {
     expect(state.localDb()).toBe(db);
     expect(state.userIdInt()).toBe("injected-test-user");
     expect(state.initialSyncComplete()).toBe(true);
+    expect(state.practiceStartupSync()).toBe("ready");
     expect(mocks.start).not.toHaveBeenCalled();
   });
 

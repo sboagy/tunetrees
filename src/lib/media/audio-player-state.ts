@@ -1,3 +1,4 @@
+/** Recording snapshots and field-level merging of local player edits into the latest stored row. */
 export type AudioAnnotationKind =
   | "loop"
   | "marker"
@@ -23,7 +24,9 @@ export interface AudioSnapshot {
   regions: StoredAudioRegion[];
   settings: {
     playbackRate: number;
+    /** Legacy pixels per second, used until the musician edits zoom. */
     zoomLevel: number;
+    zoomPercent?: number;
     loopEnabled: boolean;
   };
   positions: AudioPositions;

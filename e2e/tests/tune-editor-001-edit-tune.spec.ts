@@ -1,9 +1,3 @@
-import { expect } from "@playwright/test";
-import { getPrivateTuneIds } from "../../tests/fixtures/test-data";
-import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
-import { test } from "../helpers/test-fixture";
-import { TuneTreesPage } from "../page-objects/TuneTreesPage";
-
 /**
  * TUNE-EDITOR-001: Edit Tune Workflow
  * Priority: Critical
@@ -16,6 +10,11 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
  * - Save workflow (changes persisted)
  * - Verification in grid after save
  */
+import { expect } from "@playwright/test";
+import { getPrivateTuneIds } from "../../tests/fixtures/test-data";
+import { setupDeterministicTestParallel } from "../helpers/practice-scenarios";
+import { test } from "../helpers/test-fixture";
+import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
 let ttPage: TuneTreesPage;
 
@@ -51,7 +50,7 @@ test.describe("TUNE-EDITOR-001: Edit Tune", () => {
       ttPage.catalogGrid
     );
     await expect(selectedTuneRow).toBeVisible({ timeout: 5000 });
-    await selectedTuneRow.click();
+    await ttPage.selectGridRow(selectedTuneRow, { timeout: 10_000 });
     await ttPage.ensureSidebarExpanded({ timeoutMs: 10000 });
     await page.waitForTimeout(500);
     await ttPage.ensureTuneInfoExpanded({ timeoutMs: 10000 });
@@ -111,7 +110,7 @@ test.describe("TUNE-EDITOR-001: Edit Tune", () => {
     // Click on the first tune row
     const firstRow = ttPage.getRows("catalog").first();
     await expect(firstRow).toBeVisible({ timeout: 5000 });
-    await firstRow.click();
+    await ttPage.selectGridRow(firstRow, { timeout: 10_000 });
     await page.waitForTimeout(500);
     await ttPage.ensureTuneInfoExpanded({ timeoutMs: 10000 });
 
@@ -168,7 +167,7 @@ test.describe("TUNE-EDITOR-001: Edit Tune", () => {
 
     const firstRow = ttPage.getRows("catalog").first();
     await expect(firstRow).toBeVisible({ timeout: 5000 });
-    await firstRow.click();
+    await ttPage.selectGridRow(firstRow, { timeout: 10_000 });
     await page.waitForTimeout(500);
     await ttPage.ensureTuneInfoExpanded({ timeoutMs: 10000 });
 
@@ -233,7 +232,7 @@ test.describe("TUNE-EDITOR-001: Edit Tune", () => {
 
     const firstRow = ttPage.getRows("catalog").first();
     await expect(firstRow).toBeVisible({ timeout: 5000 });
-    await firstRow.click();
+    await ttPage.selectGridRow(firstRow, { timeout: 10_000 });
     await page.waitForTimeout(500);
     await ttPage.ensureTuneInfoExpanded({ timeoutMs: 10000 });
 

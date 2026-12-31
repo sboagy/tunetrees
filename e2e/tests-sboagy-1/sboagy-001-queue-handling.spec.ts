@@ -1,3 +1,4 @@
+/** SBOAGY-001 (experimental) checks queue handling against a local snapshot. */
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -48,13 +49,16 @@ const resetSupabaseAndLoadSeed = (): void => {
   runCommand("supabase", ["stop"]);
   runCommand("supabase", ["start"]);
   runCommand("supabase", ["db", "reset", "--local", "--no-seed"]);
-  runCommand("psql", [
-    "postgresql://postgres:postgres@127.0.0.1:54322/postgres",
-    "-v",
-    "ON_ERROR_STOP=1",
-    "-f",
-    sqlFilePath,
-  ]);
+  execFileSync(
+    process.execPath,
+    [
+      resolve(currentDirPath, "../../scripts/lib/postgres-tools.mjs"),
+      "seed",
+      "-f",
+      sqlFilePath,
+    ],
+    { stdio: "inherit", env: { PATH: process.env.PATH } }
+  );
 };
 
 test.describe("SCHEDULING-004: Mixed Evaluation Patterns", () => {

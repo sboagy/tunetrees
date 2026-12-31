@@ -1,10 +1,11 @@
+/** Store exact queue selections and device-only empty windows per musician and repertoire. */
 import { type QueueWindow, storedDayLabel } from "./practice-day";
 import { normalizePracticeTimestamp as utc } from "./practice-history";
 
 // A preference failure must never replay a queue mutation that already reached SQLite.
 const pendingPreferences = new Map<string, string>();
 
-function writePreference(key: string, value: string) {
+export function writePreference(key: string, value: string) {
   try {
     globalThis.localStorage.setItem(key, value);
     pendingPreferences.delete(key);
@@ -28,7 +29,7 @@ function readPreference(key: string) {
     return null;
   }
 }
-function readJson(key: string): unknown {
+export function readJson(key: string): unknown {
   try {
     return JSON.parse(readPreference(key) ?? "null");
   } catch {
@@ -63,7 +64,7 @@ export function saveSelection(
     JSON.stringify({ start: utc(window.windowStartUtc), manual })
   );
 }
-function validWindow(value: unknown): value is QueueWindow {
+export function validWindow(value: unknown): value is QueueWindow {
   if (
     !value ||
     typeof value !== "object" ||
@@ -135,4 +136,31 @@ export function recordQueueResult(
     `TT_EMPTY_WINDOWS:${owner}:${repertoire}`,
     JSON.stringify(rest)
   );
+}
+
+/** An empty queue's marker is its only copy. A session-only preference write
+ * would incorrectly report success and bring the queue back on reload. */
+export function forgetQueue(owner: string, repertoire: string, start: string) {
+  const selection = readSelection(owner, repertoire);
+  const markers = readEmptyWindows(owner, repertoire);
+  const remaining = markers.filter((w) => utc(w.windowStartUtc) !== utc(start));
+  try {
+    if (remaining.length !== markers.length) {
+      // Keep [] to suppress the legacy single-window fallback.
+      const key = `TT_EMPTY_WINDOWS:${owner}:${repertoire}`;
+      globalThis.localStorage.setItem(key, JSON.stringify(remaining));
+      pendingPreferences.delete(key);
+    }
+    // Keep the user's selection intact if the marker write above fails.
+    if (selection?.start === utc(start)) {
+      const key = queueSelectionKey(owner, repertoire);
+      globalThis.localStorage.removeItem(key);
+      pendingPreferences.delete(key);
+    }
+  } catch (cause) {
+    throw new Error(
+      "Could not remove the saved queue from this device. Check browser storage and try again.",
+      { cause }
+    );
+  }
 }

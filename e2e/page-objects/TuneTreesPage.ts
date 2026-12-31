@@ -1,3 +1,4 @@
+/** Shared TuneTrees browser locators and workflows for navigation, practice, editing and references. */
 import { expect, type Locator, type Page } from "@playwright/test";
 import { trimTrailingSlashes } from "../../src/lib/utils/url";
 import { applyDeterministicFsrsConfig } from "../helpers/fsrs-test-config";
@@ -240,10 +241,9 @@ export class TuneTreesPage {
   readonly audioPlayerTitle: Locator;
   readonly audioPlayerCloseButton: Locator;
   readonly audioPlayerPlayToggle: Locator;
-  readonly audioPlayerTempoSlider: Locator;
-  readonly audioPlayerZoomSlider: Locator;
-  readonly audioPlayerZoomValue: Locator;
-  readonly audioPlayerLoopToggle: Locator;
+  readonly audioPlayerTempoInput: Locator;
+  readonly audioPlayerZoomInput: Locator;
+  readonly audioPlayerZoomFit: Locator;
   readonly audioPlayerWaveform: Locator;
   readonly audioPlayerStop: Locator;
   readonly audioPlayerCurrentTime: Locator;
@@ -270,9 +270,7 @@ export class TuneTreesPage {
   readonly anonymousBannerCreateAccountButton: Locator;
   readonly anonymousBannerDismissButton: Locator;
 
-  // Date Rollover Banner Elements
-  readonly dateRolloverBanner: Locator;
-  readonly dateRolloverRefreshButton: Locator;
+  readonly practiceQueuePicker: Locator;
 
   // Conversion UI Elements
   readonly conversionHeader: Locator;
@@ -614,10 +612,9 @@ export class TuneTreesPage {
     this.audioPlayerTitle = page.getByTestId("audio-player-title");
     this.audioPlayerCloseButton = page.getByTestId("audio-player-close-button");
     this.audioPlayerPlayToggle = page.getByTestId("audio-player-play-toggle");
-    this.audioPlayerTempoSlider = page.getByTestId("audio-player-tempo-slider");
-    this.audioPlayerZoomSlider = page.getByTestId("audio-player-zoom-slider");
-    this.audioPlayerZoomValue = page.getByTestId("audio-player-zoom-value");
-    this.audioPlayerLoopToggle = page.getByTestId("audio-player-loop-toggle");
+    this.audioPlayerTempoInput = page.getByTestId("audio-player-tempo-input");
+    this.audioPlayerZoomInput = page.getByTestId("audio-player-zoom-input");
+    this.audioPlayerZoomFit = page.getByTestId("audio-player-zoom-reset");
     this.audioPlayerWaveform = page.getByTestId("audio-player-waveform");
     this.audioPlayerStop = page.getByTestId("audio-player-stop-button");
     this.audioPlayerCurrentTime = page.getByTestId("audio-player-current-time");
@@ -664,11 +661,7 @@ export class TuneTreesPage {
       { name: /Dismiss/i }
     );
 
-    this.dateRolloverRefreshButton = page.getByTestId(
-      "date-rollover-refresh-button"
-    );
-    // Legacy property name retained for tests that only care about visibility.
-    this.dateRolloverBanner = this.dateRolloverRefreshButton;
+    this.practiceQueuePicker = page.getByTestId("practice-queue-picker");
 
     // Conversion UI Elements
     this.conversionHeader = page.getByRole("heading", {
@@ -1285,50 +1278,43 @@ export class TuneTreesPage {
     await this.anonymousBanner.waitFor({ state: "hidden", timeout: 5000 });
   }
 
-  /**
-   * Refresh the practice queue when the rollover action is visible.
-   * Returns true when a refresh was triggered.
-   *
-   * If we want the cleanest long-term shape, this helper should be split
-   * into a pure predicate plus an explicit refresh action, so tests have
-   * to decide which behavior they expect instead of letting the page object
-   * decide for them. For now, this is a single method for simplicity's sake
-   * is "good enough".
-   */
-  async refreshDateRolloverIfVisible(timeoutMs = 20000): Promise<boolean> {
-    // After reload + sync, the rollover refresh can appear slightly after the
-    // main practice chrome. Give it a short grace period before deciding there
-    // is nothing to refresh.
-    const appearanceTimeoutMs = Math.min(timeoutMs, 2500);
-    const appearanceDeadline = Date.now() + appearanceTimeoutMs;
-    let bannerVisible = await this.dateRolloverRefreshButton
-      .isVisible()
-      .catch(() => false);
+  async expectTodayAction(state: "current" | "start") {
+    await this.openPracticeQueuePicker();
+    const control =
+      state === "current"
+        ? this.page.getByTestId("practice-today-open")
+        : this.practiceStartQueue;
+    await expect(control).toBeVisible({ timeout: 10000 });
+    await this.page
+      .getByRole("button", { name: "Close dialog", exact: true })
+      .click();
+  }
 
-    while (!bannerVisible && Date.now() < appearanceDeadline) {
-      await this.page.waitForTimeout(100);
-      bannerVisible = await this.dateRolloverRefreshButton
-        .isVisible()
-        .catch(() => false);
-    }
-
-    if (!bannerVisible) {
+  /** Open today's queue, or start it when absent. Handle a retained unfinished queue. */
+  async openTodaysQueue(timeoutMs = 20000): Promise<boolean> {
+    await this.openPracticeQueuePicker();
+    const picker = this.page.getByRole("dialog", {
+      name: "Select Practice Queue",
+    });
+    const current = this.page.getByTestId("practice-today-open");
+    await expect(
+      current.or(this.practiceStartQueue.and(this.page.locator(":enabled")))
+    ).toBeVisible({ timeout: timeoutMs });
+    if (await current.isVisible()) {
+      await picker.getByRole("button", { name: "Close dialog" }).click();
       return false;
     }
-
-    await expect(this.dateRolloverRefreshButton).toBeVisible({
-      timeout: timeoutMs,
-    });
-    await expect(this.dateRolloverRefreshButton).toBeEnabled({
-      timeout: timeoutMs,
-    });
-    await this.dateRolloverRefreshButton.click();
-    // The refresh control stays visible until persistence completes. Wait for
-    // that final state directly: a separate isVisible/isEnabled poll races with
-    // removal and can wait for an already-completed refresh button to reappear.
-    await expect(this.dateRolloverRefreshButton).toBeHidden({
-      timeout: timeoutMs,
-    });
+    await this.practiceStartQueue.click();
+    const leave = this.page.getByRole("alertdialog");
+    await expect(leave.or(current)).toBeVisible({ timeout: timeoutMs });
+    if (await leave.isVisible())
+      await leave
+        .getByRole("button", { name: /^(Start New Queue|Open Today’s Queue)$/ })
+        .click();
+    await this.page.waitForLoadState("networkidle", { timeout: 15000 });
+    await expect(current).toBeVisible({ timeout: timeoutMs });
+    await picker.getByRole("button", { name: "Close dialog" }).click();
+    await expect(picker).toBeHidden({ timeout: timeoutMs });
     return true;
   }
 
@@ -2432,6 +2418,26 @@ export class TuneTreesPage {
         { timeout, intervals: [100, 250, 500, 1000] }
       )
       .toBe(true);
+  }
+
+  audioPlayerLoopToggle(label: string): Locator {
+    return this.audioPlayerRegionList.getByRole("switch", {
+      name: `Loop: ${label}`,
+      exact: true,
+    });
+  }
+
+  /** Double-click the row itself, leaving title links and inline controls alone. */
+  async doubleClickGridRow(row: Locator) {
+    const timeout = 10_000;
+    await expect(row).toBeVisible({ timeout });
+    const activator = row.locator('[data-testid^="stacked-row-activate-"]');
+    if (await activator.isVisible()) {
+      // The stacked row's padded gutter exposes the button behind the content.
+      await activator.dblclick({ position: { x: 8, y: 8 }, timeout });
+      return;
+    }
+    await row.dblclick({ timeout });
   }
 
   /**
@@ -3660,10 +3666,7 @@ export class TuneTreesPage {
   }
 
   async openPracticeQueuePicker() {
-    const picker = this.page
-      .getByTitle("Select practice queue date")
-      .or(this.page.getByRole("button", { name: /Select Practice Queue/ }));
-    await this.clickToolbarAction("practice", picker);
+    await this.practiceQueuePicker.click();
   }
 
   async openPracticeAddMore() {
@@ -4297,11 +4300,10 @@ export class TuneTreesPage {
     // - Stacked list: <li data-testid="stacked-item-*"> elements
     const items = grid.locator("td, li[data-testid^='stacked-item-']");
 
-    // Wait for at least one item to appear (30s timeout)
+    // A responsive grid can replace the stacked list with a table between
+    // reads. Retry the count across that redraw and verify visible content.
+    await expect(items).not.toHaveCount(0, { timeout: 30000 });
     await expect(items.first()).toBeVisible({ timeout: 30000 });
-
-    const itemCount = await items.count();
-    expect(itemCount).toBeGreaterThan(0);
   }
 
   /**
@@ -4852,6 +4854,21 @@ export class TuneTreesPage {
     });
   }
 
+  async fitAudioWaveform() {
+    // Compact toolbars disclose Fit and Reset together under More.
+    if (!(await this.audioPlayerZoomFit.isVisible())) {
+      const more = this.page.getByTestId("audio-player-overflow-button");
+      await expect(more).toHaveAttribute("aria-expanded", "false", {
+        timeout: 10_000,
+      });
+      await more.click();
+      await expect(more).toHaveAttribute("aria-expanded", "true", {
+        timeout: 10_000,
+      });
+    }
+    await this.audioPlayerZoomFit.click();
+  }
+
   async closeAudioPlayer() {
     // Upload notifications can cover the mobile player's close button.
     await this.clickWithToastRecovery(
@@ -4916,7 +4933,7 @@ export class TuneTreesPage {
     );
   }
 
-  private async clickWithToastRecovery(
+  async clickWithToastRecovery(
     target: Locator,
     options?: Parameters<Locator["click"]>[0],
     logContext: string = "clickWithToastRecovery"

@@ -1,0 +1,35 @@
+name: Set up PostgreSQL 17 clients
+description: Install and verify the clients used by staging validation, restore and CI tests.
+runs:
+  using: composite
+  steps:
+    - name: Install PostgreSQL 17 client
+      shell: bash
+      run: |
+        sudo install -d /usr/share/postgresql-common/pgdg
+        sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc \
+          https://www.postgresql.org/media/keys/ACCC4CF8.asc
+        echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] \
+          https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+          | sudo tee /etc/apt/sources.list.d/pgdg.list
+        sudo apt-get update -q
+        sudo apt-get install -y --no-install-recommends postgresql-client-17
+        echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+    # GITHUB_PATH takes effect in the next step. Use the same trusted path
+    # lookup as the refresh script before any step receives a vault token.
+    - name: Verify trusted client selection without a database connection
+      shell: bash
+      run: |
+        node --input-type=module <<'NODE'
+        import { execFileSync } from "node:child_process";
+        import { resolveExecutable } from "./scripts/resolve-executable.mjs";
+
+        for (const name of ["psql", "pg_dump"]) {
+          const file = resolveExecutable(name);
+          if (file !== `/usr/lib/postgresql/17/bin/${name}`) {
+            throw new Error(`Trusted lookup did not select PostgreSQL 17 for ${name}.`);
+          }
+          execFileSync(file, ["--version"], { env: {}, stdio: "inherit" });
+        }
+        NODE

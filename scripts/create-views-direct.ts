@@ -14,16 +14,9 @@ const connectionString = process.env.DATABASE_URL;
 
 if (!connectionString) {
   console.error("❌ Missing environment variable: DATABASE_URL");
-  console.error(
-    "   Add DATABASE_URL to .env.local with your Supabase connection string"
-  );
-  console.error(
-    "   Format: postgresql://postgres:[PASSWORD]@[HOST]:5432/postgres"
-  );
+  console.error("Use the local 1Password template to supply DATABASE_URL.");
   process.exit(1);
 }
-
-const sql = postgres(connectionString);
 
 const views = [
   {
@@ -215,7 +208,8 @@ WHERE
   },
 ];
 
-async function createViews() {
+async function createViews(connection: string) {
+  const sql = postgres(connection, { onnotice: () => {} });
   console.log("\n🔨 Creating Database Views in Supabase (Direct PostgreSQL)");
   console.log("=".repeat(60));
 
@@ -233,11 +227,8 @@ async function createViews() {
       await sql.unsafe(view.sql);
       console.log(`   ✅ Created view: ${view.name}`);
       created++;
-    } catch (error: any) {
-      console.error(
-        `   ❌ Error creating view ${view.name}:`,
-        error?.message || error
-      );
+    } catch {
+      console.error(`   ❌ Error creating view ${view.name}`);
       errors++;
     }
   }
@@ -257,8 +248,8 @@ async function createViews() {
     for (const row of result) {
       console.log(`   - ${row.table_name}`);
     }
-  } catch (error: any) {
-    console.error("   ⚠️  Could not verify views:", error?.message);
+  } catch {
+    console.error("   ⚠️  Could not verify views");
   }
 
   console.log(`\n${"=".repeat(60)}`);
@@ -269,8 +260,9 @@ async function createViews() {
   await sql.end();
 }
 
-createViews().catch(async (error) => {
-  console.error("\n❌ Fatal error:", error);
-  await sql.end();
-  process.exit(1);
-});
+try {
+  await createViews(connectionString);
+} catch {
+  console.error("Could not create database views.");
+  process.exitCode = 1;
+}

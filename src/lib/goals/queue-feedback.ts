@@ -3,19 +3,30 @@ import type { SqliteDatabase } from "../db/client-sqlite";
 import type { GoalQueueResult } from "./queue";
 import { hasPendingGoalQueueSave, retryGoalQueueSave } from "./queue-commands";
 
-/** Explain allocation exceptions without emitting a toast for each tune. */
-export function reportGoalQueueNotices(result: GoalQueueResult) {
-  const messages = [...new Set(result.notices.map((notice) => notice.message))];
-  if (messages.length) toast.warning(messages.join(" "), { duration: 10000 });
+function allocationNotices(result: GoalQueueResult) {
+  const warnings = [...new Set(result.notices.map((notice) => notice.message))];
   const missing = result.shortfalls.reduce(
     (sum, entry) => sum + entry.missing,
     0
   );
-  if (missing > 0)
-    toast.info(
-      `Daily goal minimums could not be filled: ${missing} more eligible tune${missing === 1 ? " is" : "s are"} needed.`,
-      { duration: 8000 }
-    );
+  const tuneCount = missing === 1 ? "tune is" : "tunes are";
+  const shortfall =
+    missing > 0
+      ? `Daily goal minimums could not be filled: ${missing} more eligible ${tuneCount} needed.`
+      : "";
+  return { warning: warnings.join(" "), shortfall };
+}
+
+/** Keep feedback in the picker while the rest of Practice is inert. */
+export function queueNoticeText(result: GoalQueueResult) {
+  const { warning, shortfall } = allocationNotices(result);
+  return [warning, shortfall].filter(Boolean).join(" ");
+}
+
+export function reportGoalQueueNotices(result: GoalQueueResult) {
+  const { warning, shortfall } = allocationNotices(result);
+  if (warning) toast.warning(warning, { duration: 10000 });
+  if (shortfall) toast.info(shortfall, { duration: 8000 });
 }
 
 /** Keep a save-only recovery available even when the original action/date is gone. */

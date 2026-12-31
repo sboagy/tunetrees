@@ -29,7 +29,6 @@ import { fileURLToPath } from "node:url";
 import { expect, test as setup } from "@playwright/test";
 import { createClient } from "@supabase/supabase-js";
 import { config, parse } from "dotenv";
-import postgres from "postgres";
 import { resolveExecutable } from "../../scripts/resolve-executable.mjs";
 import { runInOrder } from "../../src/lib/utils/run-in-order";
 import {
@@ -41,6 +40,11 @@ import {
   isAuthFileSessionValid,
   readStoredAuthStateMetadata,
 } from "../helpers/auth-state";
+import {
+  clearFixtureHistory,
+  guardProfileReset,
+  withFixtureTransaction,
+} from "../helpers/practice-cleanup";
 import { TEST_USERS } from "../helpers/test-users";
 import { BASE_URL } from "../test-config";
 
@@ -51,9 +55,6 @@ config({ path: ".env.local", quiet: true });
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(__dirname, "../..");
 const ENV_TEMPLATE_PATH = resolve(REPO_ROOT, ".env.local.template");
-const E2E_DATABASE_URL =
-  process.env.DATABASE_URL ||
-  "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
 
 /** Auth state files live in e2e/.auth/ (gitignored) */
 const AUTH_DIR = resolve(__dirname, "../.auth");
@@ -137,8 +138,14 @@ function getLocalSupabaseServiceRoleKey(): string {
       {
         cwd: REPO_ROOT,
         encoding: "utf8",
-        stdio: ["ignore", "pipe", "pipe"],
-        env: process.env,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          DOCKER_HOST: process.env.DOCKER_HOST,
+          DOCKER_CONTEXT: process.env.DOCKER_CONTEXT,
+          DOCKER_CONFIG: process.env.DOCKER_CONFIG,
+        },
       }
     );
     const status = JSON.parse(statusJson) as { SERVICE_ROLE_KEY?: string };
@@ -151,10 +158,10 @@ function getLocalSupabaseServiceRoleKey(): string {
     }
 
     return serviceRoleKey;
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+  } catch {
+    // Both CLI failures and JSON parse errors can include credential values.
     throw new Error(
-      `[auth.setup] Failed to get local Supabase service role key from \`supabase status\`: ${message}`
+      "[auth.setup] Could not read the local service role key from supabase status."
     );
   }
 }
@@ -185,33 +192,6 @@ function resolveResetServiceRoleKey(): string {
   );
 }
 
-async function clearPracticeRecordsForRepertoires(
-  repertoireIds: string[]
-): Promise<void> {
-  if (repertoireIds.length === 0) {
-    return;
-  }
-
-  const sql = postgres(E2E_DATABASE_URL, { max: 1 });
-
-  try {
-    await sql.begin(async (transaction) => {
-      await transaction.unsafe(
-        "SELECT set_config('app.allow_practice_record_delete', 'on', true)"
-      );
-      await transaction.unsafe(
-        `
-        DELETE FROM public.practice_record
-        WHERE repertoire_ref = ANY($1::uuid[])
-      `,
-        [repertoireIds]
-      );
-    });
-  } finally {
-    await sql.end({ timeout: 5 }).catch(() => undefined);
-  }
-}
-
 function resolveTemplateEnv(
   templateEnv: Record<string, string>
 ): Record<string, string> {
@@ -232,26 +212,38 @@ function resolveTemplateEnv(
     })
     .join("\n");
 
-  let injectedEnvFile: string;
   try {
-    injectedEnvFile = execFileSync(
+    const injectedEnvFile = execFileSync(
       resolveExecutable("op", process.env.OP_EXECUTABLE),
       ["inject"],
       {
         cwd: REPO_ROOT,
         encoding: "utf8",
         input: injectTemplate,
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio: ["pipe", "pipe", "ignore"],
+        env: {
+          PATH: process.env.PATH,
+          HOME: process.env.HOME,
+          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+          OP_ACCOUNT: process.env.OP_ACCOUNT,
+          OP_CONFIG_DIR: process.env.OP_CONFIG_DIR,
+          OP_SERVICE_ACCOUNT_TOKEN: process.env.OP_SERVICE_ACCOUNT_TOKEN,
+          OP_CONNECT_HOST: process.env.OP_CONNECT_HOST,
+          OP_CONNECT_TOKEN: process.env.OP_CONNECT_TOKEN,
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) =>
+              key.startsWith("OP_SESSION_")
+            )
+          ),
+        },
       }
     );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    return parse(injectedEnvFile);
+  } catch {
     throw new Error(
-      `[auth.setup] Failed to resolve env template via 1Password CLI: ${message}`
+      "[auth.setup] Could not resolve the environment template with 1Password."
     );
   }
-
-  return parse(injectedEnvFile);
 }
 
 /**
@@ -455,6 +447,7 @@ async function deleteAnonAuthUsers(
  * genre, etc.) or the sync_change_log system table.
  */
 async function resetTunetreesUserData(): Promise<void> {
+  await withFixtureTransaction(guardProfileReset);
   const supabaseUrl = process.env.VITE_SUPABASE_URL;
   const serviceRoleKey = resolveResetServiceRoleKey();
 
@@ -491,7 +484,7 @@ async function resetTunetreesUserData(): Promise<void> {
   if (repertoireIds.length > 0) {
     await runInOrder(TUNETREES_REPERTOIRE_CHILD_TABLES, async (table) => {
       if (table === "practice_record") {
-        await clearPracticeRecordsForRepertoires(repertoireIds);
+        await clearFixtureHistory({ kind: "setup", repertoireIds });
 
         console.log(
           `  ✅ Cleared public.practice_record for ${repertoireIds.length} repertoires`
@@ -580,13 +573,11 @@ async function resetTunetreesUserData(): Promise<void> {
   // TRUNCATE … CASCADE via a direct postgres connection sidesteps both
   // issues: it handles FK ordering automatically and bypasses row-level
   // triggers (including the practice_record delete-guard trigger).
-  const pgForTruncate = postgres(E2E_DATABASE_URL, { max: 1 });
-  try {
-    await pgForTruncate.unsafe("TRUNCATE public.user_profile CASCADE");
-    console.log("  ✅ Truncated public.user_profile CASCADE (all users)");
-  } finally {
-    await pgForTruncate.end({ timeout: 5 }).catch(() => undefined);
-  }
+  await withFixtureTransaction(async (tx) => {
+    await guardProfileReset(tx);
+    await tx`TRUNCATE public.user_profile CASCADE`;
+  });
+  console.log("  ✅ Truncated public.user_profile CASCADE (all users)");
 }
 
 /**

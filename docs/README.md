@@ -33,7 +33,7 @@ docs/
 
 ### For Users
 - [Getting Started](user/getting-started.md) - Install and start using TuneTrees
-- [Practice Workflows — Draft](user/practice-workflows.md) - Daily and multi-day practice instructions under review
+- [Practice at your own pace](user/practice-workflows.md) - Start or resume a queue and practice across instruments
 - [Features](user/features.md) - Learn what TuneTrees can do
 - [FAQ](user/faq.md) - Common questions answered
 

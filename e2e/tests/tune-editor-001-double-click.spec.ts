@@ -78,7 +78,7 @@ test.describe("TUNE-EDITOR-001: Double-Click to Edit and Full Workflow", () => {
     const tuneId = CATALOG_TUNE_A_FIG_FOR_A_KISS;
 
     // ACT: Double-click the tune row
-    await tuneRow.dblclick();
+    await ttPage.doubleClickGridRow(tuneRow);
 
     // ASSERT: Verify navigation to edit page
     await expect(page).toHaveURL(new RegExp(`/tunes/${tuneId}/edit`), {
@@ -110,7 +110,7 @@ test.describe("TUNE-EDITOR-001: Double-Click to Edit and Full Workflow", () => {
       .filter({ hasText: "A Fig for a Kiss" })
       .first();
 
-    await tuneRow.dblclick();
+    await ttPage.doubleClickGridRow(tuneRow);
 
     await expect(page.getByTestId("tune-editor-save-button")).toBeVisible({
       timeout: 10000,
@@ -149,7 +149,7 @@ test.describe("TUNE-EDITOR-001: Double-Click to Edit and Full Workflow", () => {
       .filter({ hasText: "A Fig for a Kiss" })
       .first();
 
-    await tuneRow.dblclick();
+    await ttPage.doubleClickGridRow(tuneRow);
 
     await expect(page.getByTestId("tune-editor-cancel-button")).toBeVisible({
       timeout: 10000,
@@ -192,7 +192,7 @@ test.describe("TUNE-EDITOR-001: Double-Click to Edit and Full Workflow", () => {
     await expect(tuneRow).toBeVisible({ timeout: 5000 });
 
     // ACT: Double-click the tune row
-    await tuneRow.dblclick();
+    await ttPage.doubleClickGridRow(tuneRow);
 
     // ASSERT: Verify navigation to edit page
     await expect(page).toHaveURL(
@@ -215,7 +215,7 @@ test.describe("TUNE-EDITOR-001: Double-Click to Edit and Full Workflow", () => {
       .filter({ hasText: "A Fig for a Kiss" })
       .first();
 
-    await tuneRow.dblclick();
+    await ttPage.doubleClickGridRow(tuneRow);
 
     await expect(page.getByTestId("tune-editor-form")).toBeVisible({
       timeout: 10000,

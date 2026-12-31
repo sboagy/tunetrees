@@ -38,8 +38,9 @@
 /* eslint-disable @typescript-eslint/no-unsafe-member-access */
 /* eslint-disable @typescript-eslint/no-unsafe-argument */
 
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { resolve } from "node:path";
 import { createClient } from "@supabase/supabase-js";
 import BetterSqlite3 from "better-sqlite3";
 import * as dotenv from "dotenv";
@@ -47,6 +48,7 @@ import postgres from "postgres";
 import { getCatalogInstrumentUuid } from "../src/lib/db/catalog-instrument-ids.js";
 import { getCatalogTuneUuid } from "../src/lib/db/catalog-tune-ids.js";
 import { generateId } from "../src/lib/utils/uuid.js";
+import { resolveExecutable } from "./resolve-executable.mjs";
 
 function generateTemporaryPassword(): string {
   return randomBytes(24).toString("base64url");
@@ -62,9 +64,19 @@ function generateTemporaryPassword(): string {
  */
 function getSupabaseServiceRoleKey(): string {
   try {
-    const statusJson = execSync("supabase status --output json", {
+    const cli = resolveExecutable(
+      "supabase",
+      process.env.SUPABASE_EXECUTABLE,
+      resolve(import.meta.dirname, "../node_modules/.bin")
+    );
+    const statusJson = execFileSync(cli, ["status", "--output", "json"], {
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        DOCKER_HOST: process.env.DOCKER_HOST,
+      },
       encoding: "utf-8",
-      stdio: ["pipe", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "ignore"],
     });
     const status = JSON.parse(statusJson);
     return status.SERVICE_ROLE_KEY;
@@ -132,8 +144,8 @@ if (isRemote) {
   try {
     SUPABASE_SERVICE_KEY = getSupabaseServiceRoleKey();
     console.log("✓ Retrieved service role key from running Supabase instance");
-  } catch (error: any) {
-    console.error("❌ Failed to get service role key:", error.message);
+  } catch {
+    console.error("❌ Failed to get service role key");
     console.error(
       "Make sure Supabase is running locally with 'supabase start'"
     );
@@ -172,11 +184,10 @@ const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 if (!UUID_REGEX.test(TARGET_USER_UUID)) {
   console.error("❌ Invalid UUID format!");
-  console.error(`Got: ${TARGET_USER_UUID}`);
   process.exit(1);
 }
 
-console.log("🔧 Migration Configuration:");
+console.log("🔧 Migration Configuration");
 console.log(
   `   Target: ${isRemote ? "REMOTE (Production)" : "LOCAL (Development)"}`
 );
@@ -192,13 +203,23 @@ console.log();
 // ============================================================================
 
 const sqlite = new BetterSqlite3(SQLITE_DB_PATH, { readonly: true });
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY);
-
-// Create direct Postgres connection for TRUNCATE operations
-// Suppress NOTICE messages for cleaner output
-const sql = postgres(DATABASE_URL, {
-  onnotice: () => {}, // Suppress CASCADE notices
-});
+// Client constructors can include their connection strings in thrown errors.
+function migrationClients(url: string, key: string, database: string) {
+  try {
+    return {
+      supabase: createClient(url, key),
+      sql: postgres(database, { onnotice: () => {} }),
+    };
+  } catch {
+    console.error("Invalid migration connection settings.");
+    process.exit(1);
+  }
+}
+const { supabase, sql } = migrationClients(
+  SUPABASE_URL,
+  SUPABASE_SERVICE_KEY,
+  DATABASE_URL
+);
 
 // UUID Mapping: SQLite integer ID → Generated UUIDv7
 // These maps allow us to preserve foreign key relationships while migrating to UUIDs
@@ -246,7 +267,7 @@ async function countSupabase(tableName: string): Promise<number> {
     .from(tableName)
     .select("*", { count: "exact", head: true });
   if (error) {
-    console.error(`Error counting ${tableName}:`, error);
+    console.error(`Error counting ${tableName}`);
     return 0;
   }
   return count || 0;
@@ -296,9 +317,9 @@ async function checkAndInstallSchema() {
         await sql.unsafe(schemaSQL);
 
         console.log("✅ Schema installed successfully\n");
-      } catch (error: any) {
-        console.error("❌ Failed to install schema:", error.message);
-        console.error("\nPlease run manually:");
+      } catch {
+        console.error("❌ Failed to install schema");
+        console.error("\nPlease run manually");
         console.error(
           "  psql -h 127.0.0.1 -p 54322 -U postgres -d postgres -f sql_scripts/create-uuid-schema.sql"
         );
@@ -307,8 +328,8 @@ async function checkAndInstallSchema() {
     } else {
       console.log("✓ Schema already exists\n");
     }
-  } catch (error: any) {
-    console.error("❌ Failed to check schema:", error.message);
+  } catch (error) {
+    console.error("❌ Failed to check schema");
     throw error;
   }
 }
@@ -357,8 +378,8 @@ async function cleanupSupabaseTables() {
     console.log(
       "✓ Cleaned tables: practice_record, daily_practice_queue, playlist_tune, note, reference, tag, tune_override, table_transient_data, table_state, tab_group_main_state, playlist, tune, prefs_spaced_repetition, prefs_scheduling_options, instrument, genre_tune_type, tune_type, genre, user_profile"
     );
-  } catch (err: any) {
-    console.error("✗ Failed to truncate tables:", err.message);
+  } catch {
+    console.error("✗ Failed to truncate tables");
   }
 
   console.log("\n✅ Cleanup complete - all tables cleared\n");
@@ -385,8 +406,8 @@ async function migrateUsers() {
 
       await insertUserProfile(user, userProfileId);
       userIdMapping.set(user.id, userProfileId);
-    } catch (error) {
-      console.error(`✗ Error migrating user ${user.id}:`, error);
+    } catch {
+      console.error(`✗ Error migrating user ${user.id}`);
     }
   }
 
@@ -425,10 +446,7 @@ async function ensureAuthUser(user: any): Promise<string | null> {
     });
 
   if (authError || !authData.user) {
-    console.error(
-      `✗ Failed to create auth user for ${user.email}:`,
-      authError?.message ?? "No user returned"
-    );
+    console.error(`✗ Failed to create auth user for record ${user.id}`);
     return null;
   }
 
@@ -466,10 +484,7 @@ async function insertUserProfile(user: any, userProfileId: string) {
         last_modified_at = EXCLUDED.last_modified_at
     `;
   } catch (profileError: any) {
-    console.error(
-      `✗ Failed to insert user_profile for ${user.email}:`,
-      profileError.message
-    );
+    console.error(`✗ Failed to insert user_profile for record ${user.id}`);
     throw profileError;
   }
 }
@@ -525,7 +540,7 @@ async function migrateSimpleTable(
   const records = rows.map(mapper);
   const { error } = await supabase.from(tableName).upsert(records, upsertOpts);
   if (error) {
-    console.error(`Error migrating ${tableName}:`, error);
+    console.error(`Error migrating ${tableName}`);
   } else {
     console.log(`✓ Migrated ${records.length} ${tableName}`);
   }
@@ -551,7 +566,7 @@ async function migrateGenreTuneTypes() {
     .from("genre_tune_type")
     .upsert(records, { onConflict: "genre_id,tune_type_id" });
   if (error) {
-    console.error("Error migrating genre_tune_type:", error);
+    console.error("Error migrating genre_tune_type");
   } else {
     console.log(`✓ Migrated ${records.length} genre-tune type relationships`);
   }
@@ -595,7 +610,7 @@ async function migrateSingleInstrument(inst: any) {
   });
 
   if (error) {
-    console.error(`Error inserting instrument ${instrumentName}:`, error);
+    console.error(`Error inserting instrument ${instrumentName}`);
   } else {
     console.log(
       `✓ Migrated instrument: ${instrumentName} → UUID ${instrumentUuid.substring(0, 8)}...`
@@ -688,7 +703,7 @@ async function migrateTunes() {
       .upsert(batch, { onConflict: "id" });
 
     if (error) {
-      console.error(`Error migrating tunes batch ${i}:`, error);
+      console.error(`Error migrating tunes batch ${i}`);
     } else {
       console.log(
         `✓ Migrated ${Math.min(i + BATCH_SIZE, supabaseTunes.length)}/${
@@ -762,7 +777,7 @@ async function migrateTuneOverrides() {
       .upsert(supabaseTuneOverrides);
 
     if (error) {
-      console.error("Error migrating tune overrides:", error);
+      console.error("Error migrating tune overrides");
     } else {
       console.log(`✓ Migrated ${supabaseTuneOverrides.length} tune overrides`);
     }
@@ -828,7 +843,7 @@ async function migratePlaylists() {
     .upsert(supabasePlaylists, { onConflict: "playlist_id" });
 
   if (error) {
-    console.error("Error migrating playlists:", error);
+    console.error("Error migrating playlists");
   } else {
     console.log(`✓ Migrated ${supabasePlaylists.length} playlists`);
   }
@@ -900,7 +915,7 @@ async function migratePlaylistTunes() {
       .upsert(batch, { onConflict: "playlist_ref,tune_ref" });
 
     if (error) {
-      console.error(`Error migrating playlist_tune batch ${i}:`, error);
+      console.error(`Error migrating playlist_tune batch ${i}`);
     } else {
       console.log(
         `✓ Migrated ${Math.min(i + BATCH_SIZE, supabasePlaylistTunes.length)}/${
@@ -984,7 +999,7 @@ async function migratePracticeRecords() {
       .upsert(batch, { onConflict: "id" });
 
     if (error) {
-      console.error(`Error migrating practice_record batch ${i}:`, error);
+      console.error(`Error migrating practice_record batch ${i}`);
     } else {
       console.log(
         `✓ Migrated ${Math.min(
@@ -1057,7 +1072,7 @@ async function migrateNotes() {
     .upsert(supabaseNotes, { onConflict: "id" });
 
   if (error) {
-    console.error("Error migrating notes:", error);
+    console.error("Error migrating notes");
   } else {
     console.log(`✓ Migrated ${supabaseNotes.length} notes`);
   }
@@ -1117,7 +1132,7 @@ async function migrateReferences() {
     const { error } = await supabase.from("reference").insert(batch);
 
     if (error) {
-      console.error(`Error migrating reference batch ${i}:`, error);
+      console.error(`Error migrating reference batch ${i}`);
     } else {
       console.log(
         `✓ Migrated ${Math.min(i + BATCH_SIZE, supabaseReferences.length)}/${
@@ -1176,7 +1191,7 @@ async function migrateTags() {
     .upsert(supabaseTags, { onConflict: "user_ref,tune_ref,tag_text" });
 
   if (error) {
-    console.error("Error migrating tags:", error);
+    console.error("Error migrating tags");
   } else {
     console.log(`✓ Migrated ${supabaseTags.length} tags`);
   }
@@ -1232,7 +1247,7 @@ async function migratePreferences() {
       .upsert(supabaseSRPrefs, { onConflict: "user_id,alg_type" });
 
     if (error) {
-      console.error("Error migrating SR prefs:", error);
+      console.error("Error migrating SR prefs");
     } else {
       console.log(
         `✓ Migrated ${supabaseSRPrefs.length} spaced repetition preferences`
@@ -1279,7 +1294,7 @@ async function migratePreferences() {
       .upsert(supabaseSchedPrefs, { onConflict: "user_id" });
 
     if (error) {
-      console.error("Error migrating scheduling prefs:", error);
+      console.error("Error migrating scheduling prefs");
     } else {
       console.log(
         `✓ Migrated ${supabaseSchedPrefs.length} scheduling preferences`
@@ -1374,7 +1389,7 @@ async function migrateDailyPracticeQueue() {
       });
 
     if (error) {
-      console.error(`✗ Error migrating batch ${i / batchSize + 1}:`, error);
+      console.error(`✗ Error migrating batch ${i / batchSize + 1}`);
       errors += batch.length;
     } else {
       migrated += supabaseQueueRecords.length;
@@ -1455,7 +1470,7 @@ async function migrateUIStateTables() {
       .upsert(supabaseTabGroupStates, { onConflict: "id" });
 
     if (error) {
-      console.error("Error migrating tab_group_main_state:", error);
+      console.error("Error migrating tab_group_main_state");
     } else {
       console.log(
         `✓ Migrated ${supabaseTabGroupStates.length} tab group states (${tabGroupMainStateIdMapping.size} UUIDs generated)`
@@ -1513,7 +1528,7 @@ async function migrateUIStateTables() {
       });
 
     if (error) {
-      console.error("Error migrating table_state:", error);
+      console.error("Error migrating table_state");
     } else {
       console.log(`✓ Migrated ${supabaseTableStates.length} table states`);
     }
@@ -1582,7 +1597,7 @@ async function migrateUIStateTables() {
       });
 
     if (error) {
-      console.error("Error migrating table_transient_data:", error);
+      console.error("Error migrating table_transient_data");
     } else {
       console.log(
         `✓ Migrated ${supabaseTableTransientData.length} table transient data records`
@@ -1679,19 +1694,15 @@ async function createViews() {
 
       console.log(`✓ Created view: ${view.name}`);
       created++;
-    } catch (error: any) {
-      console.error(`✗ Error creating view ${view.name}:`, error?.message);
-      console.log("\n📝 SQL for manual execution:");
-      console.log(`\n--- ${view.name} ---`);
-      console.log(convertSqliteToPostgres(view.sql));
-      console.log();
+    } catch {
+      console.error(`✗ Error creating view ${view.name}`);
       errors++;
     }
   }
 
   if (errors > 0) {
     console.log(
-      "\n⚠️  Some views could not be created automatically. Please run the SQL above in Supabase Studio SQL Editor."
+      "\n⚠️  Some views could not be created automatically. Review the failed view definitions in the source database."
     );
   }
 
@@ -1727,7 +1738,7 @@ async function verifyMigration() {
     { sqlite: "table_transient_data", supabase: "table_transient_data" },
   ];
 
-  console.log("\nRecord Counts:");
+  console.log("\nRecord Counts");
   console.log(`-${"-".repeat(59)}`);
 
   let allMatch = true;
@@ -1781,7 +1792,7 @@ async function verifyMigration() {
     console.log(
       "\n📋 Review the output above (scroll up in your terminal) to see which tables have mismatches."
     );
-    console.log("\nExpected differences:");
+    console.log("\nExpected differences");
     console.log(
       "  • instrument: SQLite may have deleted instruments (e.g., SQLite: 8, PostgreSQL: 7)"
     );
@@ -1842,8 +1853,8 @@ async function verifyMigration() {
     console.log(`  Elapsed time: ${elapsed}s`);
     console.log("═".repeat(60));
     console.log();
-  } catch (error) {
-    console.error("\n❌ Migration failed:", error);
+  } catch {
+    console.error("\n❌ Migration failed");
     process.exit(1);
   } finally {
     sqlite.close();

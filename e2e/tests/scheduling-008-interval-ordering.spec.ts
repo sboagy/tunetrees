@@ -1,9 +1,12 @@
+/** Scheduling 008 uses isolated Node fixtures for practice history cleanup. */
+
 import { expect } from "@playwright/test";
 import {
   STANDARD_TEST_DATE,
   setStableDate,
   verifyClockFrozen,
 } from "../helpers/clock-control";
+import { clearFixtureHistory } from "../helpers/practice-cleanup";
 import {
   getTestUserClient,
   setupDeterministicTestParallel,
@@ -205,18 +208,11 @@ test.describe("SCHEDULING-008: Interval Ordering Across First Evaluations", () =
         ];
         for (const { table, column, filterRepertoire } of cascade) {
           if (table === "practice_record") {
-            const { error: delErr } = await supabase.rpc(
-              "e2e_delete_practice_record_by_tunes",
-              {
-                target_repertoire: testUser.repertoireId,
-                tune_ids: uniqueIds,
-              }
-            );
-            if (delErr) {
-              console.warn(
-                `[SCHED-008 CLEANUP] ${table} delete error: ${delErr.message}`
-              );
-            }
+            await clearFixtureHistory({
+              kind: "tunes",
+              user: testUser,
+              tuneIds: uniqueIds,
+            });
             continue;
           }
           let del = supabase.from(table).delete().in(column, uniqueIds);
@@ -242,8 +238,8 @@ test.describe("SCHEDULING-008: Interval Ordering Across First Evaluations", () =
             `[SCHED-008 CLEANUP] Removed tunes: ${uniqueIds.join(", ")}`
           );
         }
-      } catch (e: any) {
-        console.warn(`[SCHED-008 CLEANUP] Exception: ${e?.message || e}`);
+      } catch {
+        throw new Error("Scheduling fixture cleanup failed");
       }
     }
 

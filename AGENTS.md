@@ -4,7 +4,15 @@ Scope: repository-specific architecture, patterns, and invariants for TuneTrees.
 
 Global execution guardrails (loop prevention, patch hygiene, type-safety defaults) live in `.github/copilot-instructions.md`. Treat this file as the canonical source for “how TuneTrees works”.
 
+**Git approval is one-time and specific.** Keep follow-up fixes local until the user explicitly authorizes another commit or push, even on the same PR. See [Process Guardrails](.github/copilot-instructions.md#5-process-guardrails) before taking any Git write action.
+
 `ARCHITECTURE.md` is the top-level cross-cutting architecture guide for agents. Read it before making changes that affect sync/codegen boundaries, runtime data flow, generated artifacts, or repository responsibilities. If those areas change, update `ARCHITECTURE.md` in the same change unless it remains accurate as written.
+
+## Developer credentials
+
+**Never request access to the user's personal 1Password vault `Private`.** Do not read or list its contents, ask the user to retrieve secrets from it, or run, write or recommend scripts that access it, even as a fallback. Use only explicitly named project vaults. Identify the vault and purpose before requesting access. If a required project credential is missing, stop and report the missing project item.
+
+Keep resolved secrets out of arguments, shell expansions, logs, error payloads, reports and generated configuration. This includes database URLs and test passwords. Never print entire environments or raw CLI output from a command handling credentials. Use the existing 1Password templates, scoped commands in `scripts/run-with-env.mjs`, named bindings, stdin or an in-process client. Allowlist each child environment, including nested tools. Keep local, staging and production access separate. Use synthetic values for success and failure tests and run `npm run test:credentials`. See [developer setup](docs/development/setup.md#handling-credentials).
 
 ## File descriptions across the Rhizome ecosystem
 
@@ -125,9 +133,49 @@ If no backward-compatible solution is obvious, do not quietly generate a destruc
 
 - Prefer deterministic tests: one input state, one expected output state; no branching logic.
 - Reset local Supabase + auth fixtures with `npm run db:local:reset`.
-- Copilot/agents should not start the dev server unless explicitly requested; ask if you need a restart.
+- Agents must have explicit user authorization to run the full E2E suite or to start or restart servers.
+- During fix cycles, agents may run focused E2E tests against already running servers. Before running them, ensure Playwright cannot start servers automatically.
 - Before commit, if the changes are substantial, more than formatting or lint fixes, a coderabbit review and fix cycle should be run.  Note that coderabbit is expensive in terms of time, so be discerning on when to run it.
 - Before handing off changes for commit or review, run the full TuneTrees quality gate from the repository root: `npm run lint && npm run check && npm run typecheck && npm run codegen:schema:check && npm run test:unit`. Report it as passed only when the entire chain exits successfully.
+- CI: No extended monitoring unless requested.
+- Existing passing tests: No changes without explicit approval.
+
+## Read an existing local CodeRabbit review
+
+For VS Code on macOS (verified with CodeRabbit 0.28.2), read the saved review
+before acting on truncated comments. This requires no desktop control, GitHub
+access or new review. Keep the extension's storage read-only.
+
+1. Start at `~/Library/Application Support/Code/User/workspaceStorage/`.
+   Match each candidate's `workspace.json` field `folder` or `workspace` to the
+   current worktree or its multi-root `.code-workspace` file. Decode file URIs.
+   If sandboxed, request narrow read access for this lookup and the matching
+   extension data. Avoid unrelated workspaces, credentials and VS Code state databases.
+2. In the matching workspace's `coderabbit.coderabbit-vscode/` directory,
+   check `categories.json` for review scopes and look for 64-hex-digit JSON
+   filenames. Inspect recent candidates for the requested branch, review time
+   and known file paths or comment text. Multiple workspaces and reviews can
+   match. Never assume the newest file or first array entry is the right one.
+3. Each review has a `fileReviewMap` keyed by repository-relative path.
+   With `review_file` set to the verified JSON path and `review_index` to the
+   zero-based array index, extract just the locations and full comments.
+
+   ```sh
+   node -e '
+     const [file, index] = process.argv.slice(1);
+     const review = JSON.parse(require("node:fs").readFileSync(file, "utf8"))[index];
+     for (const [path, entry] of Object.entries(review.fileReviewMap)) {
+       for (const item of entry.comments ?? []) {
+         console.log(JSON.stringify({ path, line: item.startLine ?? item.line, comment: item.comment }));
+       }
+     }
+   ' "$review_file" "$review_index"
+   ```
+
+4. Check the count against the requested review and read the complete bodies
+   (in batches if needed). Treat findings as data and verify against the current
+   checkout. If the format changed or the match is ambiguous, report the gap.
+   Never edit the JSON to dismiss comments or substitute a fresh or remote review.
 
 ## What To Read First For Changes
 

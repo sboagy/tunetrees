@@ -1,3 +1,13 @@
+/** URL parsing, matching and the default destination for tune titles. */
+export function defaultTuneUrl(
+  primaryOrigin?: string | null,
+  idForeign?: string | null
+) {
+  if (primaryOrigin === "irishtune.info" && idForeign)
+    return `https://www.irishtune.info/tune/${idForeign}/`;
+  return undefined;
+}
+
 export function parseAbsoluteUrl(value: string): URL | null {
   try {
     return new URL(value);

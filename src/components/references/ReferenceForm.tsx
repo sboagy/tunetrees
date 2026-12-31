@@ -2,13 +2,20 @@
  * ReferenceForm Component
  *
  * Form for creating or editing tune references.
- * Includes URL validation and auto-detection of reference type.
+ * Validates URLs and detects types for new links while preserving copied or restored types.
  *
  * @module components/references/ReferenceForm
  */
 
 import { Save } from "lucide-solid";
-import { type Component, createEffect, createSignal, Show } from "solid-js";
+import {
+  type Component,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  Show,
+} from "solid-js";
 import { toast } from "solid-sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -16,6 +23,7 @@ import {
   SelectContent,
   SelectHiddenSelect,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -30,6 +38,8 @@ import {
   extractTitleFromUrl,
   isValidUrl,
 } from "@/lib/db/queries/references";
+import { youtubeReference } from "@/lib/media/youtube-reference";
+import { lookupYouTubeTitle } from "@/lib/media/youtube-title";
 
 interface ReferenceFormProps {
   storageConfigured?: boolean;
@@ -38,9 +48,13 @@ interface ReferenceFormProps {
   reference?: Reference; // If editing existing reference
   onSubmit: (data: ReferenceFormData) => Promise<void> | void;
   onCancel: () => void;
-  initialData?: Partial<ReferenceFormData>;
+  initialData?: ReferenceFormSeed;
   autoOpenTypeSelect?: boolean;
 }
+
+export type ReferenceFormSeed = Partial<ReferenceFormData> & {
+  droppedTitle?: Promise<string | undefined>;
+};
 
 export interface ReferenceFormData {
   url: string;
@@ -99,6 +113,14 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
   const [title, setTitle] = createSignal(
     props.reference?.title || props.initialData?.title || ""
   );
+  const [titleEdited, setTitleEdited] = createSignal(false);
+  const [lookingUpTitle, setLookingUpTitle] = createSignal(false);
+  // Copies and restored drafts supply their own type and title.
+  const droppedVideo = () => {
+    const draft = props.initialData;
+    if (props.reference || draft?.refType || !draft?.url) return;
+    return youtubeReference(draft.url);
+  };
   const [refType, setRefType] = createSignal(
     props.reference?.refType || props.initialData?.refType || "other"
   );
@@ -136,10 +158,11 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
   // Validation state
   const [urlError, setUrlError] = createSignal<string | null>(null);
   const fontClasses = () => getSidebarFontClasses(sidebarFontSize());
-  const isAudioUploadMode = () =>
-    !props.reference && refType() === "audio" && sourceMode() === "upload";
+  const isAudioUploadMode = createMemo(
+    () => !props.reference && refType() === "audio" && sourceMode() === "upload"
+  );
   const canSubmit = () => {
-    if (props.saving) return false;
+    if (props.saving || lookingUpTitle()) return false;
     if (isAudioUploadMode()) {
       return selectedFile() !== null && props.storageConfigured === true;
     }
@@ -168,6 +191,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
     }
 
     setUrl(initialData.url || "");
+    setTitleEdited(false);
     setTitle(initialData.title || "");
     setRefType(initialData.refType || "other");
     setComment(initialData.comment || "");
@@ -276,6 +300,51 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
     audioFileInputRef?.click();
   };
 
+  createEffect(() => {
+    setLookingUpTitle(false);
+    const dropped = droppedVideo();
+    if (!dropped || titleEdited() || isAudioUploadMode()) return;
+    const video = youtubeReference(url().trim());
+    if (!video) {
+      setTitle(url() && isValidUrl(url()) ? extractTitleFromUrl(url()) : "");
+      return;
+    }
+    if (video.id === dropped.id && props.initialData?.title) {
+      setTitle(props.initialData.title);
+      return;
+    }
+    const fallback = `YouTube Video (${video.id})`;
+    const pendingTitle =
+      video.id === dropped.id ? props.initialData?.droppedTitle : undefined;
+    if (!pendingTitle && !navigator.onLine) {
+      setTitle(fallback);
+      return;
+    }
+    setTitle("");
+    setLookingUpTitle(true);
+    const controller = new AbortController();
+    const timer = globalThis.setTimeout(() => {
+      controller.abort();
+      setTitle(fallback);
+      setLookingUpTitle(false);
+    }, 3000);
+    onCleanup(() => {
+      globalThis.clearTimeout(timer);
+      controller.abort();
+    });
+    async function resolveTitle(id: string) {
+      const local = pendingTitle && (await pendingTitle);
+      if (local || controller.signal.aborted || !navigator.onLine) return local;
+      return lookupYouTubeTitle(id, controller.signal);
+    }
+    void resolveTitle(video.id).then((result) => {
+      if (controller.signal.aborted) return;
+      globalThis.clearTimeout(timer);
+      setTitle(result || fallback);
+      setLookingUpTitle(false);
+    });
+  });
+
   // Auto-detect reference type and suggest title when URL changes
   createEffect(() => {
     if (isAudioUploadMode()) {
@@ -288,14 +357,18 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
     if (currentUrl && isValidUrl(currentUrl)) {
       setUrlError(null);
 
-      // Auto-detect type if not manually changed
-      if (!props.reference || !refType()) {
+      // A copy or restored draft can describe audio even without a file extension.
+      if (!props.reference && !props.initialData?.refType) {
         const detectedType = detectReferenceType(currentUrl);
         setRefType(detectedType);
       }
 
       // Auto-suggest title if empty
-      if (!title()) {
+      if (
+        !droppedVideo() &&
+        !title() &&
+        currentUrl !== (props.reference?.url ?? props.initialData?.url)
+      ) {
         const suggestedTitle = extractTitleFromUrl(currentUrl);
         setTitle(suggestedTitle);
       }
@@ -303,13 +376,15 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
       setUrlError(
         "Please enter a valid URL (must start with http:// or https://)"
       );
+    } else {
+      setUrlError(null);
     }
   });
 
   // Handle form submission
-  const handleSubmit = (e: Event) => {
+  const handleSubmit = async (e: Event) => {
     e.preventDefault();
-    if (props.saving) return;
+    if (props.saving || lookingUpTitle()) return;
 
     if (isAudioUploadMode()) {
       if (!props.storageConfigured) return;
@@ -318,7 +393,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
         return;
       }
 
-      props.onSubmit({
+      await props.onSubmit({
         url: "",
         title: title() || defaultAudioTitle(selectedFile()!.name),
         refType: "audio",
@@ -343,7 +418,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
     }
 
     // Submit form data
-    props.onSubmit({
+    await props.onSubmit({
       url: url(),
       title: title(),
       refType: refType(),
@@ -366,6 +441,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
           <Button
             type="button"
             onClick={props.onCancel}
+            disabled={props.saving}
             variant="outline"
             size="sm"
             class={fontClasses().textSmall}
@@ -397,12 +473,6 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
 
       {/* Type Dropdown */}
       <div>
-        <label
-          for="ref-type"
-          class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-        >
-          Type
-        </label>
         <Select
           id="ref-type"
           value={refType()}
@@ -427,11 +497,11 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
             );
           }}
         >
+          <SelectLabel class="mb-1 block text-sm font-medium text-foreground">
+            <span class="sr-only">Reference</span> Type
+          </SelectLabel>
           <SelectHiddenSelect name="refType" />
-          <SelectTrigger
-            data-testid="reference-type-select"
-            aria-label="Reference type"
-          >
+          <SelectTrigger data-testid="reference-type-select">
             <SelectValue<string>>
               {(state) => getReferenceTypeLabel(state.selectedOption() || "")}
             </SelectValue>
@@ -454,8 +524,7 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
             aria-label="Audio source"
           >
             <label
-              for="reference-audio-source-upload"
-              class="cursor-pointer rounded-md px-3 py-2 text-sm font-medium transition-all"
+              class="flex cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring [@media(any-pointer:coarse)]:min-h-11"
               classList={{
                 "bg-white text-gray-800 shadow-sm dark:bg-gray-800/80 dark:text-gray-100":
                   sourceMode() === "upload",
@@ -473,23 +542,20 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
                 onChange={() => setAudioSourceMode("upload")}
                 class="sr-only"
               />
-              <span class="flex items-center justify-center gap-2">
-                <span
-                  class="h-3.5 w-3.5 rounded-full border transition-colors"
-                  classList={{
-                    "border-blue-600 bg-blue-600 ring-2 ring-blue-200 dark:border-blue-300 dark:bg-blue-300 dark:ring-blue-900/60":
-                      sourceMode() === "upload",
-                    "border-gray-400 bg-transparent dark:border-gray-500":
-                      sourceMode() !== "upload",
-                  }}
-                  aria-hidden="true"
-                />
-                <span>Upload File</span>
-              </span>
+              <span
+                class="h-3.5 w-3.5 rounded-full border transition-colors"
+                classList={{
+                  "border-blue-600 bg-blue-600 ring-2 ring-blue-200 dark:border-blue-300 dark:bg-blue-300 dark:ring-blue-900/60":
+                    sourceMode() === "upload",
+                  "border-gray-400 bg-transparent dark:border-gray-500":
+                    sourceMode() !== "upload",
+                }}
+                aria-hidden="true"
+              />{" "}
+              Upload File
             </label>
             <label
-              for="reference-audio-source-url"
-              class="cursor-pointer rounded-md px-3 py-2 text-sm font-medium transition-all"
+              class="flex cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-2 text-sm font-medium transition-colors focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ring [@media(any-pointer:coarse)]:min-h-11"
               classList={{
                 "bg-white text-gray-800 shadow-sm dark:bg-gray-800/80 dark:text-gray-100":
                   sourceMode() === "url",
@@ -507,19 +573,17 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
                 onChange={() => setAudioSourceMode("url")}
                 class="sr-only"
               />
-              <span class="flex items-center justify-center gap-2">
-                <span
-                  class="h-3.5 w-3.5 rounded-full border transition-colors"
-                  classList={{
-                    "border-blue-600 bg-blue-600 ring-2 ring-blue-200 dark:border-blue-300 dark:bg-blue-300 dark:ring-blue-900/60":
-                      sourceMode() === "url",
-                    "border-gray-400 bg-transparent dark:border-gray-500":
-                      sourceMode() !== "url",
-                  }}
-                  aria-hidden="true"
-                />
-                <span>External URL</span>
-              </span>
+              <span
+                class="h-3.5 w-3.5 rounded-full border transition-colors"
+                classList={{
+                  "border-blue-600 bg-blue-600 ring-2 ring-blue-200 dark:border-blue-300 dark:bg-blue-300 dark:ring-blue-900/60":
+                    sourceMode() === "url",
+                  "border-gray-400 bg-transparent dark:border-gray-500":
+                    sourceMode() !== "url",
+                }}
+                aria-hidden="true"
+              />{" "}
+              External URL
             </label>
           </div>
         </fieldset>
@@ -527,28 +591,29 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
 
       <Show when={!isAudioUploadMode()}>
         <div>
-          <label
-            for="ref-url"
-            class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-          >
-            URL <span class="text-red-500">*</span>
+          <label class="block">
+            <span class="mb-1 block text-sm font-medium text-foreground">
+              URL <span class="text-red-500">*</span>
+            </span>
+            <input
+              id="ref-url"
+              type="url"
+              aria-invalid={Boolean(urlError())}
+              aria-describedby={urlError() ? "ref-url-error" : undefined}
+              value={url()}
+              onInput={(e) => setUrl(e.currentTarget.value)}
+              placeholder="https://youtube.com/watch?v=..."
+              class={`w-full px-3 py-2 border rounded-md ${
+                urlError()
+                  ? "border-red-500 focus:ring-red-500"
+                  : "border-gray-300 dark:border-gray-600 focus:ring-blue-500"
+              } bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2`}
+              required
+              data-testid="reference-url-input"
+            />
           </label>
-          <input
-            id="ref-url"
-            type="url"
-            value={url()}
-            onInput={(e) => setUrl(e.currentTarget.value)}
-            placeholder="https://youtube.com/watch?v=..."
-            class={`w-full px-3 py-2 border rounded-md ${
-              urlError()
-                ? "border-red-500 focus:ring-red-500"
-                : "border-gray-300 dark:border-gray-600 focus:ring-blue-500"
-            } bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2`}
-            required
-            data-testid="reference-url-input"
-          />
           {urlError() && (
-            <p class="text-sm text-red-600 dark:text-red-400 mt-1">
+            <p id="ref-url-error" class="mt-1 text-sm text-destructive">
               {urlError()}
             </p>
           )}
@@ -637,25 +702,32 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
 
       {/* Title Input */}
       <div>
-        <label
-          for="ref-title"
-          class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-        >
-          Title
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-foreground">
+            Title
+          </span>
+          <input
+            id="ref-title"
+            type="text"
+            value={title()}
+            onInput={(e) => {
+              setTitleEdited(true);
+              setTitle(e.currentTarget.value);
+            }}
+            placeholder={
+              isAudioUploadMode()
+                ? "Auto-detected from filename"
+                : "Auto-detected from URL"
+            }
+            class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            data-testid="reference-title-input"
+          />
         </label>
-        <input
-          id="ref-title"
-          type="text"
-          value={title()}
-          onInput={(e) => setTitle(e.currentTarget.value)}
-          placeholder={
-            isAudioUploadMode()
-              ? "Auto-detected from filename"
-              : "Auto-detected from URL"
-          }
-          class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-          data-testid="reference-title-input"
-        />
+        <Show when={lookingUpTitle()}>
+          <output class="text-sm text-muted-foreground">
+            Looking up the YouTube title…
+          </output>
+        </Show>
         <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
           {isAudioUploadMode()
             ? "Optional - auto-filled from filename if left blank"
@@ -665,43 +737,42 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
 
       {/* Comment Textarea */}
       <div>
-        <label
-          for="ref-comment"
-          class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1"
-        >
-          Comment
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-foreground">
+            Comment
+          </span>
+          <textarea
+            id="ref-comment"
+            value={comment()}
+            onInput={(e) => setComment(e.currentTarget.value)}
+            placeholder="Add notes about this reference..."
+            rows={3}
+            class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+            data-testid="reference-comment-input"
+          />
         </label>
-        <textarea
-          id="ref-comment"
-          value={comment()}
-          onInput={(e) => setComment(e.currentTarget.value)}
-          placeholder="Add notes about this reference..."
-          rows={3}
-          class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-          data-testid="reference-comment-input"
-        />
       </div>
 
       <div class="space-y-2">
         {/* Favorite Checkbox */}
-        <div class="flex items-center gap-2">
+        <label class="flex w-fit cursor-pointer items-center gap-2 text-sm text-foreground [@media(any-pointer:coarse)]:min-h-11">
           <input
             id="ref-favorite"
             type="checkbox"
             checked={favorite()}
             onChange={(e) => setFavorite(e.currentTarget.checked)}
             class="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+            aria-describedby="ref-favorite-help"
             data-testid="reference-favorite-checkbox"
-          />
-          <label
-            for="ref-favorite"
-            class="text-sm text-gray-700 dark:text-gray-300"
-          >
-            ⭐ Mark as favorite
-          </label>
-        </div>
+          />{" "}
+          ⭐ Mark as favorite
+        </label>
+        <p id="ref-favorite-help" class="text-sm text-muted-foreground">
+          The tune title in your grids opens this reference. Saving replaces
+          your previous favorite for this tune.
+        </p>
 
-        <div class="flex items-center gap-2">
+        <label class="flex w-fit cursor-pointer items-center gap-2 text-sm text-foreground [@media(any-pointer:coarse)]:min-h-11">
           <input
             id="ref-public"
             type="checkbox"
@@ -709,14 +780,9 @@ export const ReferenceForm: Component<ReferenceFormProps> = (props) => {
             onChange={(e) => setIsPublic(e.currentTarget.checked)}
             class="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
             data-testid="reference-public-checkbox"
-          />
-          <label
-            for="ref-public"
-            class="text-sm text-gray-700 dark:text-gray-300"
-          >
-            Share with other users
-          </label>
-        </div>
+          />{" "}
+          Share with other users
+        </label>
       </div>
     </form>
   );

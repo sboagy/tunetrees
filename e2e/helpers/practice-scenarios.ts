@@ -1,4 +1,3 @@
-import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 /**
  * Practice Queue Test Scenarios
  *
@@ -9,10 +8,16 @@ import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 import { randomInt, randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 import log from "loglevel";
-import postgres from "postgres";
 import { CATALOG_INSTRUMENT_IRISH_FLUTE_ID } from "../../src/lib/db/catalog-instrument-ids.js";
 import type { DailyGoalSettings } from "../../src/lib/goals/config";
 import { runInOrder } from "../../src/lib/utils/run-in-order";
+import { TuneTreesPage } from "../page-objects/TuneTreesPage";
+import {
+  clearFixtureHistory,
+  fixtureSetupError,
+  isTransientSetupError,
+  withFixtureTransaction,
+} from "./practice-cleanup";
 import { setOfflineForTest } from "./sync-error-guard";
 
 log.setLevel("info");
@@ -326,53 +331,6 @@ import {
 } from "./local-db-lifecycle";
 import { getTestUserClient, type TestUser } from "./test-users";
 
-const E2E_DATABASE_URL =
-  process.env.DATABASE_URL ||
-  "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
-
-let e2eSqlClient: ReturnType<typeof postgres> | null = null;
-
-function getE2eSqlClient() {
-  e2eSqlClient ??= postgres(E2E_DATABASE_URL, { max: 1 });
-  return e2eSqlClient;
-}
-
-async function clearPracticeRecordForRepertoire(repertoireId: string) {
-  const sql = getE2eSqlClient();
-
-  await sql.begin(async (transaction) => {
-    await transaction.unsafe(
-      "SELECT set_config('app.allow_practice_record_delete', 'on', true)"
-    );
-    await transaction.unsafe(
-      `
-      DELETE FROM public.practice_record
-      WHERE repertoire_ref = $1::uuid
-    `,
-      [repertoireId]
-    );
-  });
-}
-
-async function clearPracticeRecordForUser(user: TestUser) {
-  const sql = getE2eSqlClient();
-
-  await sql.begin(async (transaction) => {
-    await transaction.unsafe(
-      "SELECT set_config('app.allow_practice_record_delete', 'on', true)"
-    );
-    await transaction.unsafe(
-      `
-      DELETE FROM public.practice_record pr
-      USING public.repertoire r
-      WHERE pr.repertoire_ref = r.repertoire_id
-        AND r.user_ref = $1::uuid
-    `,
-      [user.userId]
-    );
-  });
-}
-
 async function ensureUserProfileRow(user: TestUser, supabase?: any) {
   const userKey = user.email.split(".")[0];
   const client = supabase ?? (await getTestUserClient(userKey)).supabase;
@@ -454,23 +412,6 @@ async function assertHasLocalRepertoires(
 // Export getTestUserClient so tests can perform direct Supabase cleanup
 export { getTestUserClient };
 
-function isTransientSetupErrorMessage(message: string | undefined): boolean {
-  if (!message) return false;
-
-  const normalized = message.toLowerCase();
-  return (
-    normalized.includes(
-      "invalid response was received from the upstream server"
-    ) ||
-    normalized.includes("upstream server") ||
-    normalized.includes("fetch failed") ||
-    normalized.includes("network") ||
-    normalized.includes("timeout") ||
-    normalized.includes("timed out") ||
-    normalized.includes("connection")
-  );
-}
-
 async function retryTransientSetupOperation<T>(
   label: string,
   operation: () => Promise<T>,
@@ -481,8 +422,7 @@ async function retryTransientSetupOperation<T>(
   try {
     return await operation();
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    const isTransient = isTransientSetupErrorMessage(message);
+    const isTransient = isTransientSetupError(error);
 
     if (!isTransient || attempt === maxAttempts) {
       throw error;
@@ -493,7 +433,7 @@ async function retryTransientSetupOperation<T>(
     const delayMs = backoffMs + jitterMs;
 
     console.warn(
-      `Retrying ${label} after transient setup error (attempt ${attempt}/${maxAttempts}): ${message}`
+      `Retrying ${label} after transient setup error (attempt ${attempt}/${maxAttempts})`
     );
     await new Promise((resolve) => setTimeout(resolve, delayMs));
     return retryTransientSetupOperation(label, operation, attempt + 1);
@@ -511,9 +451,7 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
     .neq("repertoire_id", user.repertoireId);
 
   if (queryError) {
-    throw new Error(
-      `Failed to list extra repertoires for ${user.name}: ${queryError.message}`
-    );
+    throw fixtureSetupError(queryError, "Failed to list extra repertoires");
   }
 
   const extraRepertoireIds: string[] = (extraRows ?? [])
@@ -528,14 +466,7 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
   }
 
   await runInOrder(extraRepertoireIds, async (repertoireId) => {
-    try {
-      await clearPracticeRecordForRepertoire(repertoireId);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `Failed to clear practice_record for extra repertoire ${repertoireId} (${user.name}): ${message}`
-      );
-    }
+    await clearFixtureHistory({ kind: "repertoire", user, repertoireId });
   });
 
   const extraRepertoireDeletes: Array<{
@@ -572,8 +503,9 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
       const { error } = await deleteQuery;
 
       if (error) {
-        throw new Error(
-          `Failed to clear ${table} for extra repertoires (${user.name}): ${error.message}`
+        throw fixtureSetupError(
+          error,
+          `Failed to clear ${table} for extra repertoires`
         );
       }
     }
@@ -586,8 +518,9 @@ async function purgeExtraUserRepertoires(user: TestUser, supabase?: any) {
     .in("repertoire_id", extraRepertoireIds);
 
   if (repertoireDeleteError) {
-    throw new Error(
-      `Failed to delete extra repertoires for ${user.name}: ${repertoireDeleteError.message}`
+    throw fixtureSetupError(
+      repertoireDeleteError,
+      "Failed to delete extra repertoires"
     );
   }
 
@@ -819,23 +752,11 @@ async function deleteDependentTuneRows(
   ];
 
   await runInOrder(tablesToDelete, async ({ table, column, extraFilters }) => {
+    if (table === "practice_record") {
+      await clearFixtureHistory({ kind: "tunes", user, tuneIds });
+      return;
+    }
     try {
-      if (table === "practice_record") {
-        const { error } = await supabase.rpc(
-          "e2e_delete_practice_record_by_tunes",
-          {
-            target_repertoire: user.repertoireId,
-            tune_ids: tuneIds,
-          }
-        );
-        if (error) {
-          console.warn(
-            `[${user.name}] Error deleting from ${table}: ${error.message}`
-          );
-        }
-        return;
-      }
-
       let del = supabase.from(table).delete().in(column, tuneIds);
       if (extraFilters) {
         del = extraFilters(del);
@@ -920,10 +841,8 @@ async function purgeTunesByTitlePrefixes(user: TestUser, prefixes: string[]) {
     }
 
     log.debug(`[${user.name}] ✅ Purged test tunes: ${tuneIds.join(", ")}`);
-  } catch (err: any) {
-    console.warn(
-      `[${user.name}] Failed purgeTitlePrefixes pass: ${err?.message || err}`
-    );
+  } catch {
+    throw new Error("Failed to purge test tunes and dependent history");
   }
 }
 
@@ -1424,30 +1343,14 @@ async function clearUserTable(
   const { supabase } = await getTestUserClient(userKey);
   let error: any = null;
 
-  // practice_record deletes are blocked by a DB trigger unless the per-transaction
-  // flag `app.allow_practice_record_delete` is set. Supabase requests are each
-  // their own transaction, so we use an RPC that sets the flag and deletes in
-  // one call.
   if (tableName === "goal_user_settings") {
     // Runtime clients only soft-delete overrides. Fixture resets require a hard
     // delete, scoped to this worker's user through the existing admin connection.
-    await getE2eSqlClient().unsafe(
-      "DELETE FROM public.goal_user_settings WHERE user_id = $1::uuid",
-      [user.userId]
-    );
+    await withFixtureTransaction(async (tx) => {
+      await tx`DELETE FROM public.goal_user_settings WHERE user_id = ${user.userId}::uuid`;
+    });
   } else if (tableName === "practice_record") {
-    try {
-      await clearPracticeRecordForUser(user);
-    } catch (practiceRecordError) {
-      const message =
-        practiceRecordError instanceof Error
-          ? practiceRecordError.message
-          : String(practiceRecordError);
-      console.warn(
-        `[${user.name}] Failed to clear practice_record via direct Postgres cleanup: ${message}`
-      );
-      error = practiceRecordError;
-    }
+    await clearFixtureHistory({ kind: "user", user });
   } else {
     // Unified deletion path; RLS ensures only caller's rows are affected.
     let query = supabase.from(tableName).delete();
@@ -1610,16 +1513,25 @@ export async function setupForPracticeTestsParallel(
     if (repertoireTunes.length > 0) {
       // For practice-driven scenarios we expect at least one scheduled tune row (and thus at least
       // one recall-eval control) to exist.
-      const { practiceGrid, practiceStartQueue } = new TuneTreesPage(page);
+      const practicePage = new TuneTreesPage(page);
+      const practiceGrid = practicePage.practiceGrid;
+      const noQueue = page.getByTestId("practice-no-queue");
       const waitForPracticeQueueReady = async (timeoutMs: number) => {
-        await expect(practiceStartQueue.or(practiceGrid).first()).toBeVisible({
+        await expect(noQueue.or(practiceGrid).first()).toBeVisible({
           timeout: timeoutMs,
         });
-        if (await practiceStartQueue.isVisible()) {
+        if (await noQueue.isVisible()) {
           try {
-            await practiceStartQueue.click({ timeout: 2000 });
+            await practicePage.openTodaysQueue();
           } catch (error) {
-            if (!(await practiceGrid.isVisible())) throw error;
+            // Only tolerate a queue that arrived before the picker opened.
+            if (
+              !(await practiceGrid.isVisible()) ||
+              (await page
+                .getByTestId("queue-date-selector-backdrop")
+                .isVisible())
+            )
+              throw error;
           }
           await page.waitForLoadState("networkidle", { timeout: 15000 });
         }

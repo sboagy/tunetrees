@@ -1,17 +1,9 @@
+/** Rhythm practice surface. Connects playback and live notation to the common player
+ * controls and hosts the custom pattern editor and its deletion confirmation.
+ */
 import { Dialog as DialogPrimitive } from "@kobalte/core/dialog";
-import { DropdownMenu } from "@kobalte/core/dropdown-menu";
 import abcjs from "abcjs";
-import {
-  EllipsisVertical,
-  LoaderCircle,
-  Pause,
-  Play,
-  RotateCcw,
-  Save,
-  Square,
-  Trash2,
-  X,
-} from "lucide-solid";
+import { LoaderCircle, Save, Trash2 } from "lucide-solid";
 import {
   batch,
   type Component,
@@ -24,6 +16,9 @@ import {
   Show,
 } from "solid-js";
 import { toast } from "solid-sonner";
+import { PlayerNumberField } from "@/components/player/PlayerNumberField";
+import { PlayerToggle, PlayerToolbar } from "@/components/player/PlayerToolbar";
+import { PlayerDisplay, PlayerWindow } from "@/components/player/PlayerWindow";
 import { useAuth } from "@/lib/auth/AuthContext";
 import {
   createEditableRhythmPattern,
@@ -32,7 +27,6 @@ import {
   getEditableRhythmPatternById,
   updateEditableRhythmPattern,
 } from "@/lib/db/queries/rhythm-patterns";
-import { createIsMobile } from "@/lib/hooks/useIsMobile";
 import {
   assembleCanonicalRhythmAbc,
   normalizeStructure,
@@ -62,7 +56,6 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "../ui/card";
 import { Switch, SwitchControl, SwitchLabel, SwitchThumb } from "../ui/switch";
 import { RhythmPatternPicker } from "./RhythmPatternPicker";
 import {
@@ -207,27 +200,8 @@ function clampSwingPercentage(value: number): number {
   return Math.min(1, Math.max(0, value));
 }
 
-function formatSwingPercentage(value: number): string {
-  return String(Math.round(clampSwingPercentage(value) * 100));
-}
-
-function parseSwingPercentageInput(value: string): number | null {
-  const normalizedValue = value.trim();
-  if (!/^\d+$/.test(normalizedValue)) {
-    return null;
-  }
-
-  const parsedValue = Number.parseInt(normalizedValue, 10);
-  if (!Number.isFinite(parsedValue) || parsedValue < 0 || parsedValue > 100) {
-    return null;
-  }
-
-  return parsedValue;
-}
-
 export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
   const { localDb, user } = useAuth();
-  const isMobile = createIsMobile();
   let activeBeatTargets: ActiveBeatTarget[] = [];
   let lastToastError: string | null = null;
   let latestPatternLoadRequestId = 0;
@@ -243,10 +217,6 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
     null
   );
   const [selectedStartSection, setSelectedStartSection] = createSignal("start");
-  const [swingInputError, setSwingInputError] = createSignal<string | null>(
-    null
-  );
-  const [showOverflowMenu, setShowOverflowMenu] = createSignal(false);
   const [patternReloadKey, setPatternReloadKey] = createSignal(0);
   const [isCustomPatternEditorOpen, setIsCustomPatternEditorOpen] =
     createSignal(false);
@@ -310,12 +280,6 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
   const metronomeMode = createMemo(() => service()?.metronomeMode() ?? "off");
   const defaultSwingPercentage = createMemo(() =>
     clampSwingPercentage(getDefaultSwingPercentage(activePatternMetadata()))
-  );
-  const currentSwingPercentText = createMemo(() =>
-    formatSwingPercentage(swingPercentage())
-  );
-  const [swingInputValue, setSwingInputValue] = createSignal(
-    currentSwingPercentText()
   );
   const isTempoAtDefault = createMemo(() => tempoQpm() === defaultTempoQpm());
   const isSwingAtDefault = createMemo(
@@ -450,10 +414,6 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
     return isReady()
       ? "Samples loaded and ready."
       : "Samples load on first playback.";
-  });
-  const playerTitle = createMemo(() => {
-    const tuneTypeName = props.tuneTypeName?.trim();
-    return tuneTypeName ? `Rhythm Player: ${tuneTypeName}` : "Rhythm Player";
   });
   const closeCustomPatternEditor = () => {
     setIsCustomPatternEditorOpen(false);
@@ -679,50 +639,6 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
     }
   };
 
-  const updateTempo = (value: string) => {
-    const parsedTempo = Number.parseInt(value, 10);
-    if (!Number.isFinite(parsedTempo)) {
-      return;
-    }
-
-    const currentService = service();
-    if (currentService) {
-      void currentService.setTempoQpm(parsedTempo);
-    }
-  };
-
-  const resetTempoToDefault = () => {
-    const currentService = service();
-    if (currentService) {
-      void currentService.resetTempoToDefault();
-    }
-  };
-
-  const updateSwingFromInput = (value: string) => {
-    setSwingInputValue(value);
-
-    const parsedPercent = parseSwingPercentageInput(value);
-    if (parsedPercent == null) {
-      setSwingInputError("Enter a whole number from 0 to 100.");
-      return;
-    }
-
-    setSwingInputError(null);
-
-    const currentService = service();
-    if (currentService) {
-      void currentService.setSwingPercentage(parsedPercent / 100);
-    }
-  };
-
-  const resetSwingToDefault = () => {
-    setSwingInputError(null);
-    const currentService = service();
-    if (currentService) {
-      void currentService.resetSwingToDefault();
-    }
-  };
-
   const getPlaybackStartOptions = () => {
     const usePremiumStartOffset =
       Boolean(activePatternMetadata()?.premiumAudioUrl) && usePremiumLoop();
@@ -785,6 +701,19 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
     ].includes(editableTarget.type);
   };
 
+  const togglePlayback = () => {
+    if (isPlaying()) {
+      service()?.pause();
+    } else if (isPaused()) {
+      void service()?.resume();
+    } else {
+      startPlayback();
+    }
+  };
+  const controlsDisabled = () =>
+    !service() || !activePatternMetadata() || isPatternLoading();
+  const canRestartOrStop = () =>
+    !controlsDisabled() && (isPlaying() || isPaused());
   const handleTransportHotkeys = (event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
@@ -793,9 +722,7 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
       event.ctrlKey ||
       event.altKey ||
       shouldIgnoreTransportHotkeys(event.target) ||
-      !service() ||
-      !activePatternMetadata() ||
-      isPatternLoading()
+      controlsDisabled()
     ) {
       return;
     }
@@ -824,17 +751,7 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
     }
 
     event.preventDefault();
-    if (isPlaying()) {
-      service()?.pause();
-      return;
-    }
-
-    if (isPaused()) {
-      void service()?.resume();
-      return;
-    }
-
-    startPlayback();
+    togglePlayback();
   };
 
   const handlePatternSelectionChange = (value: string) => {
@@ -856,12 +773,6 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
     if (!options.some((option) => option.value === selectedStartSection())) {
       setSelectedStartSection(options[0]?.value ?? "start");
     }
-  });
-
-  createEffect(() => {
-    const nextSwingPercentText = currentSwingPercentText();
-    setSwingInputValue(nextSwingPercentText);
-    setSwingInputError(null);
   });
 
   createEffect<string | undefined>((previousRequestKey) => {
@@ -911,162 +822,8 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
     activeBeatTargets = [];
   };
 
-  const swingControls = () => {
-    const controlsDisabled =
-      !service() || !activePatternMetadata() || isPatternLoading();
-    const inputClass =
-      "min-h-10 w-20 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100";
-    const resetButtonClass =
-      "inline-flex h-10 w-10 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-900";
-
-    return (
-      <div class="flex flex-col gap-1.5 text-sm text-slate-600 dark:text-slate-300">
-        <div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 dark:border-slate-800 dark:bg-slate-900/60">
-          <span class="font-medium text-slate-900 dark:text-slate-100">
-            Swing
-          </span>
-          <div class="ml-auto flex items-center gap-2">
-            <input
-              type="number"
-              min="0"
-              max="100"
-              step="1"
-              inputMode="numeric"
-              pattern="[0-9]*"
-              value={swingInputValue()}
-              onInput={(event) => {
-                updateSwingFromInput(event.currentTarget.value);
-              }}
-              disabled={controlsDisabled}
-              class={inputClass}
-              data-testid="rhythm-player-swing-input"
-              aria-invalid={Boolean(swingInputError())}
-            />
-            <span class="text-sm font-medium text-slate-500 dark:text-slate-400">
-              %
-            </span>
-            <button
-              type="button"
-              onClick={resetSwingToDefault}
-              disabled={controlsDisabled || isSwingAtDefault()}
-              class={resetButtonClass}
-              data-testid="rhythm-player-swing-reset"
-              aria-label="Reset swing to default"
-              title="Reset swing to default"
-            >
-              <RotateCcw class="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-        <Show when={swingInputError()}>
-          {(message) => (
-            <p
-              class="text-xs text-red-600 dark:text-red-400"
-              data-testid="rhythm-player-swing-error"
-            >
-              {message()}
-            </p>
-          )}
-        </Show>
-      </div>
-    );
-  };
-
-  const tempoControls = () => {
-    const controlsDisabled =
-      !service() || !activePatternMetadata() || isPatternLoading();
-    const inputClass =
-      "min-h-10 w-20 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100";
-    const resetButtonClass =
-      "inline-flex h-10 w-10 items-center justify-center rounded-md border border-slate-300 bg-white text-slate-700 transition-colors hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-900";
-
-    return (
-      <div class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
-        <span class="font-medium text-slate-900 dark:text-slate-100">
-          Tempo
-        </span>
-        <div class="ml-auto flex items-center gap-2">
-          <input
-            type="number"
-            min="30"
-            max="240"
-            step="1"
-            inputMode="numeric"
-            value={tempoQpm()}
-            onChange={(event) => {
-              updateTempo(event.currentTarget.value);
-            }}
-            disabled={controlsDisabled}
-            class={inputClass}
-            data-testid="rhythm-player-tempo-input"
-          />
-          <span class="text-sm font-medium text-slate-500 dark:text-slate-400">
-            QPM
-          </span>
-          <button
-            type="button"
-            onClick={resetTempoToDefault}
-            disabled={controlsDisabled || isTempoAtDefault()}
-            class={resetButtonClass}
-            data-testid="rhythm-player-tempo-reset"
-            aria-label="Reset tempo to default"
-            title="Reset tempo to default"
-          >
-            <RotateCcw class="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-    );
-  };
-
-  const metronomeControls = () => {
-    const controlsDisabled =
-      !service() || !activePatternMetadata() || isPatternLoading();
-
-    return (
-      <div
-        class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300"
-        data-testid="rhythm-player-metronome-mode"
-      >
-        <span class="font-medium text-slate-900 dark:text-slate-100">
-          Metronome
-        </span>
-        <select
-          value={metronomeMode()}
-          disabled={controlsDisabled}
-          class="ml-auto min-h-10 min-w-[11rem] rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 disabled:cursor-not-allowed disabled:opacity-60 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-          data-testid="rhythm-player-metronome-select"
-          aria-label="Metronome mode"
-          onChange={(event) => {
-            service()?.setMetronomeMode(
-              event.currentTarget.value as MetronomeMode
-            );
-          }}
-        >
-          <For each={METRONOME_MODE_OPTIONS}>
-            {(option) => <option value={option.value}>{option.label}</option>}
-          </For>
-        </select>
-      </div>
-    );
-  };
-
-  const countInControls = () => (
-    <label class="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2 text-sm text-slate-600 dark:border-slate-800 dark:bg-slate-900/60 dark:text-slate-300">
-      <span class="font-medium text-slate-900 dark:text-slate-100">
-        One-bar count-in
-      </span>
-      <input
-        type="checkbox"
-        checked={isCountInEnabled()}
-        disabled={!service() || !activePatternMetadata() || isPatternLoading()}
-        onChange={(event) => setIsCountInEnabled(event.currentTarget.checked)}
-        class="h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-        data-testid="rhythm-player-count-in-toggle"
-      />
-    </label>
-  );
-
+  const selectClass =
+    "h-[var(--control-height)] min-w-0 w-full rounded-md border border-muted-foreground bg-background px-1 font-normal focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
   const getNotationContainer = (): HTMLDivElement | null => {
     const host = notationHostRef();
     if (!host) {
@@ -1254,238 +1011,244 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
   });
 
   return (
-    <Card
-      class={cn(
-        "flex h-full min-h-0 flex-col border-slate-200 dark:border-slate-800",
-        props.class
-      )}
+    <PlayerWindow
+      player="rhythm"
+      title={props.tuneTypeName?.trim() || "Practice"}
+      class={props.class}
+      onClose={props.onClose}
     >
-      <CardHeader
-        class={cn(
-          props.onClose ? "space-y-2 px-4 py-4 sm:px-5 sm:py-5" : "space-y-3"
-        )}
+      <div
+        class="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3"
+        data-testid="rhythm-player-panel"
       >
-        <div class={cn(props.onClose ? "space-y-2" : "space-y-3")}>
-          <div class="flex items-start justify-between gap-3">
-            <div class="min-w-0">
-              <p
-                class={cn(
-                  "hidden text-xs font-semibold uppercase tracking-[0.2em] text-slate-500 dark:text-slate-400 md:block",
-                  props.onClose ? "md:hidden" : undefined
+        <PlayerToolbar
+          player="rhythm"
+          playing={isPlaying()}
+          paused={isPaused()}
+          loading={isPatternLoading()}
+          canPlay={!controlsDisabled()}
+          canRestart={canRestartOrStop()}
+          canStop={canRestartOrStop()}
+          onPlayPause={togglePlayback}
+          onRestart={playWithRestart}
+          onStop={() => service()?.stop()}
+          summary={
+            <>
+              {selectedStartSection() === "start"
+                ? "From start"
+                : `Start ${selectedStartSection()}`}{" "}
+              ·{" "}
+              {metronomeMode() === "metronome-only"
+                ? "Metronome only"
+                : `Metronome ${metronomeMode()}`}{" "}
+              · Count-in {isCountInEnabled() ? "on" : "off"}
+            </>
+          }
+          settings={
+            <>
+              <PlayerNumberField
+                id="rhythm-player-tempo"
+                label="Tempo"
+                min={30}
+                max={240}
+                unit="QPM"
+                value={tempoQpm()}
+                onCommit={(qpm) => service()?.setTempoQpm(qpm)}
+                resetValue={defaultTempoQpm()}
+                disabled={controlsDisabled()}
+                resetDisabled={isTempoAtDefault()}
+                resetLabel="Reset tempo to default"
+                onReset={() => service()?.resetTempoToDefault()}
+              />
+              <PlayerNumberField
+                id="rhythm-player-swing"
+                label="Swing"
+                min={0}
+                max={100}
+                unit="%"
+                live
+                value={Math.round(
+                  clampSwingPercentage(swingPercentage()) * 100
                 )}
-              >
-                Rhythm Practice
+                onCommit={(percent) =>
+                  service()?.setSwingPercentage(percent / 100)
+                }
+                disabled={controlsDisabled()}
+                resetValue={Math.round(defaultSwingPercentage() * 100)}
+                resetDisabled={isSwingAtDefault()}
+                resetLabel="Reset swing to default"
+                onReset={() => service()?.resetSwingToDefault()}
+              />
+            </>
+          }
+        >
+          <label class="flex w-22 shrink-0 flex-col gap-1 font-medium whitespace-nowrap">
+            Start section{" "}
+            <select
+              value={selectedStartSection()}
+              onChange={(event) =>
+                setSelectedStartSection(event.currentTarget.value)
+              }
+              class={selectClass}
+              data-testid="rhythm-player-start-section-select"
+            >
+              <For each={startSectionOptions()}>
+                {(option) => (
+                  <option value={option.value}>{option.label}</option>
+                )}
+              </For>
+            </select>
+          </label>
+          <label
+            class="flex min-w-0 w-36 flex-col gap-1 font-medium"
+            data-testid="rhythm-player-metronome-mode"
+          >
+            Metronome{" "}
+            <select
+              value={metronomeMode()}
+              disabled={controlsDisabled()}
+              class={selectClass}
+              data-testid="rhythm-player-metronome-select"
+              aria-label="Metronome mode"
+              onChange={(event) =>
+                service()?.setMetronomeMode(
+                  event.currentTarget.value as MetronomeMode
+                )
+              }
+            >
+              <For each={METRONOME_MODE_OPTIONS}>
+                {(option) => (
+                  <option value={option.value}>{option.label}</option>
+                )}
+              </For>
+            </select>
+          </label>
+          <PlayerToggle
+            checked={isCountInEnabled()}
+            disabled={controlsDisabled()}
+            onChange={setIsCountInEnabled}
+            id="rhythm-player-count-in-toggle"
+          >
+            One-bar count-in
+          </PlayerToggle>
+        </PlayerToolbar>
+
+        <Show
+          when={localDb()}
+          fallback={
+            <p class="text-sm text-muted-foreground">
+              Local database is still loading.
+            </p>
+          }
+        >
+          <Show
+            when={props.tuneTypeName?.trim()}
+            fallback={
+              <p class="text-sm text-muted-foreground">
+                Select a tune type to load a rhythm pattern.
               </p>
-              <CardTitle
-                class="text-lg leading-tight text-slate-900 dark:text-slate-50 sm:text-xl"
-                data-testid="rhythm-player-title"
-              >
-                {playerTitle()}
-              </CardTitle>
-            </div>
-
-            <div class="flex items-center gap-2">
-              <Show when={isMobile()}>
-                <DropdownMenu
-                  open={showOverflowMenu()}
-                  onOpenChange={setShowOverflowMenu}
-                >
-                  <DropdownMenu.Trigger
-                    type="button"
-                    aria-label="Rhythm player options"
-                    class="inline-flex h-11 w-11 flex-none items-center justify-center rounded-full border border-slate-300 bg-white text-slate-700 shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-900"
-                    data-testid="rhythm-player-overflow-button"
-                  >
-                    <EllipsisVertical class="h-4 w-4" />
-                    <span class="sr-only">Rhythm player options</span>
-                  </DropdownMenu.Trigger>
-
-                  <DropdownMenu.Portal>
-                    <DropdownMenu.Content class="z-50 min-w-[16rem] rounded-2xl border border-slate-200 bg-white p-2 shadow-lg dark:border-slate-700 dark:bg-slate-950">
-                      <div class="space-y-3 p-1">
-                        <label class="flex flex-col gap-2 text-sm text-slate-600 dark:text-slate-300">
-                          <span class="font-medium text-slate-900 dark:text-slate-100">
-                            Start section
-                          </span>
-                          <select
-                            value={selectedStartSection()}
-                            onChange={(event) => {
-                              setSelectedStartSection(
-                                event.currentTarget.value
-                              );
-                            }}
-                            class="min-h-11 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                            data-testid="rhythm-player-start-section-select"
-                          >
-                            <For each={startSectionOptions()}>
-                              {(option) => (
-                                <option value={option.value}>
-                                  {option.label}
-                                </option>
-                              )}
-                            </For>
-                          </select>
-                        </label>
-
-                        <div class="h-px bg-slate-200 dark:bg-slate-800" />
-
-                        {tempoControls()}
-
-                        <div class="h-px bg-slate-200 dark:bg-slate-800" />
-
-                        {swingControls()}
-
-                        <div class="h-px bg-slate-200 dark:bg-slate-800" />
-
-                        {metronomeControls()}
-
-                        <div class="h-px bg-slate-200 dark:bg-slate-800" />
-
-                        {countInControls()}
-                      </div>
-                    </DropdownMenu.Content>
-                  </DropdownMenu.Portal>
-                </DropdownMenu>
-              </Show>
-
-              <Show when={props.onClose}>
-                <button
-                  type="button"
-                  class="inline-flex h-11 w-11 flex-none items-center justify-center rounded-full border border-slate-300 bg-white text-slate-700 shadow-sm transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200 dark:hover:bg-slate-900"
-                  aria-label="Close rhythm player"
-                  data-testid="rhythm-player-close-button"
-                  onClick={() => props.onClose?.()}
-                >
-                  <X class="h-4 w-4" />
-                  <span class="sr-only">Close rhythm player</span>
-                </button>
-              </Show>
-            </div>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-2 sm:gap-3 md:flex-nowrap md:items-center md:justify-between">
-            <Show when={!isMobile()}>
-              <div class="min-w-0 items-center gap-2 text-sm text-slate-600 dark:text-slate-300 md:flex">
-                <label class="flex min-w-24 items-center gap-2">
-                  <span class="font-medium whitespace-nowrap text-slate-900 dark:text-slate-100">
-                    Start section
-                  </span>
-                  <select
-                    value={selectedStartSection()}
-                    onChange={(event) => {
-                      setSelectedStartSection(event.currentTarget.value);
-                    }}
-                    class="min-w-24 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm transition-colors focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                    data-testid="rhythm-player-start-section-select"
-                  >
-                    <For each={startSectionOptions()}>
-                      {(option) => (
-                        <option value={option.value}>{option.label}</option>
-                      )}
-                    </For>
-                  </select>
-                </label>
-              </div>
+            }
+          >
+            <Show when={error()}>
+              <p role="alert" class="text-sm text-destructive">
+                {error()}
+              </p>
             </Show>
-
-            <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-3 md:justify-center">
-              <button
-                type="button"
-                onClick={() => {
-                  const currentService = service();
-                  if (!currentService) {
-                    return;
-                  }
-
-                  if (isPlaying()) {
-                    currentService.pause();
-                    return;
-                  }
-
-                  if (isPaused()) {
-                    void currentService.resume();
-                    return;
-                  }
-
-                  startPlayback();
-                }}
-                disabled={
-                  !service() || !activePatternMetadata() || isPatternLoading()
-                }
-                class="inline-flex min-h-11 min-w-[7rem] items-center justify-center gap-2 rounded-full bg-slate-900 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-slate-700 disabled:cursor-not-allowed disabled:bg-slate-400 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white"
-                data-testid="rhythm-player-play-toggle"
-              >
-                <Show
-                  when={!isPatternLoading()}
-                  fallback={<LoaderCircle class="h-4 w-4 animate-spin" />}
+            <PlayerDisplay
+              class="min-h-56 flex-1"
+              status={
+                <>
+                  <span class="flex min-w-0 items-center gap-2 font-medium text-foreground">
+                    Live section{" "}
+                    <span
+                      class="whitespace-normal break-words rounded-md bg-muted px-2"
+                      data-testid="rhythm-player-current-section-badge"
+                    >
+                      {currentSectionLabel() || "Waiting"}
+                    </span>
+                  </span>
+                  <span>
+                    Bar {currentBar() || 0}
+                    <Show when={totalBars() > 0}> / {totalBars()}</Show>
+                  </span>
+                  <span>
+                    Meter{" "}
+                    {activePatternMetadata()?.rhythmSignature || "Unknown"}
+                  </span>
+                  <Show when={effectiveStructure()}>
+                    <span
+                      class="break-all"
+                      data-testid="rhythm-player-structure"
+                    >
+                      Structure {effectiveStructure()}
+                    </span>
+                  </Show>
+                  <Show when={currentPattern()}>
+                    {(pattern) => (
+                      <span
+                        class="ml-auto max-w-full truncate"
+                        title={pattern().name}
+                        data-testid="rhythm-player-current-pattern-badge"
+                      >
+                        {pattern().name}
+                      </span>
+                    )}
+                  </Show>
+                </>
+              }
+            >
+              <Show when={isCountIn()}>
+                <div
+                  class="pointer-events-none absolute inset-x-3 top-3 z-10 rounded-md border border-primary bg-background px-3 py-2 text-foreground shadow-sm"
+                  data-testid="rhythm-player-count-in-indicator"
                 >
-                  {isPlaying() ? (
-                    <Pause class="h-4 w-4" />
-                  ) : (
-                    <Play class="h-4 w-4" />
-                  )}
-                </Show>
-                {isPlaying() ? "Pause (,)" : "Play (,)"}
-              </button>
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex min-w-0 items-baseline gap-3 whitespace-nowrap">
+                      <p class="text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+                        Count-In
+                      </p>
+                      <p class="text-sm font-semibold tabular-nums">
+                        {countInPulse()} / {countInTotalPulses()}
+                      </p>
+                    </div>
 
-              <button
-                type="button"
-                onClick={playWithRestart}
-                disabled={
-                  !service() ||
-                  !activePatternMetadata() ||
-                  isPatternLoading() ||
-                  (!isPlaying() && !isPaused())
-                }
-                class="inline-flex h-11 w-11 items-center justify-center rounded-full border border-slate-300 text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 md:h-auto md:w-auto md:min-w-[7rem] md:gap-2 md:px-4 md:py-2"
-                data-testid="rhythm-player-restart-button"
-                aria-label="Restart (.)"
-                title="Restart (.)"
-              >
-                <RotateCcw class="h-4 w-4" />
-                <span class="sr-only">Restart (.)</span>
-                <span class="text-xs font-semibold md:hidden">.</span>
-                <span class="hidden md:inline">Restart (.)</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => service()?.stop()}
-                disabled={
-                  !service() ||
-                  !activePatternMetadata() ||
-                  isPatternLoading() ||
-                  (!isPlaying() && !isPaused())
-                }
-                class="inline-flex h-11 w-11 items-center justify-center rounded-full border border-slate-300 text-slate-700 transition-colors hover:bg-slate-100 disabled:cursor-not-allowed disabled:text-slate-400 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 md:h-auto md:w-auto md:min-w-[7rem] md:gap-2 md:px-4 md:py-2"
-                data-testid="rhythm-player-stop-button"
-                aria-label="Stop (/)"
-                title="Stop (/)"
-              >
-                <Square class="h-4 w-4" />
-                <span class="sr-only">Stop (/)</span>
-                <span class="text-xs font-semibold md:hidden">/</span>
-                <span class="hidden md:inline">Stop (/)</span>
-              </button>
-
-              <Show when={!isMobile()}>
-                <div class="ml-auto items-start gap-4 md:flex">
-                  {tempoControls()}
-
-                  {swingControls()}
-
-                  {metronomeControls()}
-
-                  {countInControls()}
+                    <div class="flex flex-wrap items-center gap-2">
+                      <For each={Array.from({ length: countInTotalPulses() })}>
+                        {(_value, index) => (
+                          <span
+                            class={cn(
+                              "h-3 w-3 rounded-full border transition-colors",
+                              index() < countInPulse()
+                                ? "border-primary bg-primary"
+                                : "border-muted-foreground bg-background"
+                            )}
+                          />
+                        )}
+                      </For>
+                    </div>
+                  </div>
                 </div>
               </Show>
-            </div>
-          </div>
-        </div>
-
+              <div
+                ref={setNotationHostRef}
+                class="rhythm-player-notation min-h-0 flex-1 overflow-auto"
+                data-testid="rhythm-player-notation"
+              >
+                <AbcNotation
+                  notation={displayAbc() ?? ""}
+                  class="h-full w-full"
+                  scale={0.62}
+                  paddingTop={0}
+                  paddingBottom={0}
+                  fitToContainer={Boolean(props.onClose)}
+                />
+              </div>
+            </PlayerDisplay>
+          </Show>
+        </Show>
         <Show when={activePatternMetadata()}>
           {(currentMetadata) => (
-            <div class={cn(props.onClose ? "space-y-2" : "space-y-3")}>
+            <div class="shrink-0 space-y-2 rounded-lg border border-border p-3">
               <RhythmPatternPicker
                 value={currentPatternChoiceId() || null}
                 candidates={patternCandidates()}
@@ -1505,43 +1268,10 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
               />
 
               <Show when={!canManageCustomPatterns()}>
-                <p class="text-xs text-slate-500 dark:text-slate-400">
+                <p class="text-xs text-muted-foreground">
                   Custom patterns need a resolved genre and tune type.
                 </p>
               </Show>
-
-              <div class="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
-                <span class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
-                  Meter {currentMetadata().rhythmSignature || "Unknown"}
-                </span>
-                <Show when={effectiveStructure()}>
-                  {(structure) => (
-                    <span
-                      class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                      data-testid="rhythm-player-structure"
-                    >
-                      Structure {structure()}
-                    </span>
-                  )}
-                </Show>
-                <span class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
-                  Bar {currentBar() || 0}
-                  <Show when={totalBars() > 0}>
-                    <span class="px-1 text-slate-400">/</span>
-                    {totalBars()}
-                  </Show>
-                </span>
-                <Show when={currentPattern()}>
-                  {(pattern) => (
-                    <span
-                      class="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                      data-testid="rhythm-player-current-pattern-badge"
-                    >
-                      {pattern().name}
-                    </span>
-                  )}
-                </Show>
-              </div>
 
               <Show when={currentMetadata().premiumAudioUrl}>
                 <div class="flex flex-wrap items-center gap-2 md:gap-3">
@@ -1549,7 +1279,7 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
                     checked={usePremiumLoop()}
                     onChange={setUsePremiumLoop}
                     data-testid="rhythm-player-premium-loop-switch"
-                    class="flex items-center gap-3 text-sm text-slate-700 dark:text-slate-200"
+                    class="flex items-center gap-3 text-sm text-foreground"
                   >
                     <SwitchLabel class="cursor-pointer select-none">
                       Premium loop
@@ -1558,7 +1288,7 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
                       <SwitchThumb />
                     </SwitchControl>
                   </Switch>
-                  <span class="text-xs text-slate-500 dark:text-slate-400">
+                  <span class="text-xs text-muted-foreground">
                     {playbackReadyLabel()}
                   </span>
                 </div>
@@ -1566,139 +1296,7 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
             </div>
           )}
         </Show>
-      </CardHeader>
-
-      <CardContent
-        class={cn(
-          "flex min-h-0 flex-1 flex-col",
-          props.onClose ? "px-4 pb-4 pt-0 sm:px-5 sm:pb-5" : undefined
-        )}
-      >
-        <Show
-          when={localDb()}
-          fallback={
-            <p class="text-sm text-slate-500 dark:text-slate-400">
-              Local database is still loading.
-            </p>
-          }
-        >
-          <Show
-            when={props.tuneTypeName?.trim()}
-            fallback={
-              <p class="text-sm text-slate-500 dark:text-slate-400">
-                Select a tune type to load a rhythm pattern.
-              </p>
-            }
-          >
-            <div
-              class={cn(
-                "flex min-h-0 flex-1 flex-col",
-                props.onClose ? "gap-3" : "gap-4"
-              )}
-            >
-              <Show when={error()}>
-                <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
-                  {error()}
-                </div>
-              </Show>
-
-              <div
-                class={cn(
-                  "relative flex min-h-0 flex-1 flex-col rounded-2xl border border-slate-300 bg-white shadow-sm",
-                  props.onClose ? "p-3" : "p-4"
-                )}
-              >
-                <Show when={isCountIn()}>
-                  <div
-                    class="pointer-events-none absolute left-4 right-4 top-4 z-10 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3"
-                    data-testid="rhythm-player-count-in-indicator"
-                  >
-                    <div class="flex items-center justify-between gap-3">
-                      <div class="flex min-w-0 items-baseline gap-3 whitespace-nowrap">
-                        <p class="text-xs font-semibold uppercase tracking-[0.18em] text-amber-700">
-                          Count-In
-                        </p>
-                        <p class="text-sm font-semibold text-amber-900">
-                          {countInPulse()} / {countInTotalPulses()}
-                        </p>
-                      </div>
-
-                      <div class="flex shrink-0 items-center gap-2">
-                        <For
-                          each={Array.from({ length: countInTotalPulses() })}
-                        >
-                          {(_value, index) => (
-                            <span
-                              class={cn(
-                                "h-3 w-3 rounded-full border transition-colors",
-                                index() < countInPulse()
-                                  ? "border-amber-500 bg-amber-500"
-                                  : "border-amber-300 bg-white"
-                              )}
-                            />
-                          )}
-                        </For>
-                      </div>
-                    </div>
-                  </div>
-                </Show>
-                <div
-                  class={cn(
-                    "flex flex-wrap items-start justify-between gap-3 border-b border-slate-200",
-                    props.onClose ? "mb-2 pb-2" : "mb-3 pb-3"
-                  )}
-                >
-                  <div class="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                    <span class="shrink-0 text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">
-                      Live Section
-                    </span>
-                    <Show
-                      when={currentSectionLabel()}
-                      fallback={
-                        <span class="inline-flex max-w-full whitespace-normal break-words rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-sm leading-5 font-semibold text-slate-400">
-                          Waiting
-                        </span>
-                      }
-                    >
-                      {(sectionLabel) => (
-                        <span
-                          class="inline-flex max-w-full whitespace-normal break-words rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-sm leading-5 font-semibold text-blue-700"
-                          data-testid="rhythm-player-current-section-badge"
-                        >
-                          {sectionLabel()}
-                        </span>
-                      )}
-                    </Show>
-                  </div>
-
-                  <Show when={effectiveStructure()}>
-                    {(structure) => (
-                      <span class="max-w-full whitespace-normal break-words text-xs font-medium uppercase tracking-[0.18em] text-slate-400">
-                        {structure()}
-                      </span>
-                    )}
-                  </Show>
-                </div>
-                <div
-                  ref={setNotationHostRef}
-                  class="rhythm-player-notation min-h-0 flex-1 overflow-auto bg-white"
-                  data-testid="rhythm-player-notation"
-                >
-                  <AbcNotation
-                    notation={displayAbc() ?? ""}
-                    class="w-full"
-                    scale={0.62}
-                    paddingTop={0}
-                    paddingBottom={0}
-                    fitToContainer={Boolean(props.onClose)}
-                  />
-                </div>
-              </div>
-            </div>
-          </Show>
-        </Show>
-      </CardContent>
-
+      </div>
       <DialogPrimitive
         open={isCustomPatternEditorOpen()}
         onOpenChange={(open) => {
@@ -1958,7 +1556,7 @@ export const RhythmPlayer: Component<RhythmPlayerProps> = (props) => {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </PlayerWindow>
   );
 };
 

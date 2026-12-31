@@ -1,3 +1,4 @@
+/** Canonicalize managed media URLs to this environment and keep tokens out of saved notes. */
 const DEFAULT_WORKER_URL =
   import.meta.env.VITE_WORKER_URL || "http://localhost:8787";
 
@@ -18,7 +19,7 @@ const applyAuthTokenToMediaUrl = (
 
     // Uploaded-media rows historically persisted the absolute Worker URL.
     // Always use this build's Worker for a managed media key so copied staging
-    // rows are authorized by staging and can use its read fallback.
+    // rows can only access media in the current environment.
     const url = new URL(MEDIA_VIEW_PATH, workerUrl);
     url.searchParams.set("key", key);
 
@@ -89,6 +90,6 @@ export const stripMediaAuthToken = (
 
 export const attachMediaAuthTokenToUrl = (
   url: string,
-  token: string,
+  token: string | undefined,
   workerUrl = DEFAULT_WORKER_URL
 ) => applyAuthTokenToMediaUrl(url, token, workerUrl);

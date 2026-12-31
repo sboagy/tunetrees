@@ -1,3 +1,4 @@
+/** Manage groups, membership and member details in nested dialogs. */
 import {
   CalendarDays,
   Crown,
@@ -14,6 +15,7 @@ import {
   createResource,
   createSignal,
   For,
+  on,
   onCleanup,
   Show,
 } from "solid-js";
@@ -39,6 +41,7 @@ import {
   searchGroupMemberCandidates,
   updateGroupMemberRole,
 } from "@/lib/db/queries/groups";
+import { groupAccessVersion } from "@/lib/sync/group-access-version";
 
 interface GroupsManagerDialogProps {
   isOpen?: boolean;
@@ -154,13 +157,10 @@ const GroupDialog: Component<GroupDialogProps> = (props) => {
         </p>
 
         <div class="space-y-4">
-          <div class="space-y-2">
-            <label
-              for="group-name"
-              class="block text-sm font-medium text-gray-700 dark:text-gray-300"
-            >
+          <label for="group-name" class="block space-y-2">
+            <span class="block text-sm font-medium text-gray-700 dark:text-gray-300">
               Group Name
-            </label>
+            </span>
             <input
               id="group-name"
               type="text"
@@ -170,15 +170,12 @@ const GroupDialog: Component<GroupDialogProps> = (props) => {
               placeholder="Thursday session band"
               data-testid="group-name-input"
             />
-          </div>
+          </label>
 
-          <div class="space-y-2">
-            <label
-              for="group-description"
-              class="block text-sm font-medium text-gray-700 dark:text-gray-300"
-            >
+          <label for="group-description" class="block space-y-2">
+            <span class="block text-sm font-medium text-gray-700 dark:text-gray-300">
               Description
-            </label>
+            </span>
             <textarea
               id="group-description"
               value={description()}
@@ -187,7 +184,7 @@ const GroupDialog: Component<GroupDialogProps> = (props) => {
               placeholder="Optional notes about who this group is for"
               data-testid="group-description-input"
             />
-          </div>
+          </label>
 
           <Show when={props.error}>
             <p class="text-sm text-red-600 dark:text-red-400">{props.error}</p>
@@ -417,12 +414,7 @@ const GroupMemberCandidateRow: Component<{
     <div class="relative rounded-lg border border-gray-200 px-4 py-4 dark:border-gray-700">
       <div class="min-w-0 pr-16">
         <div class="text-base font-medium leading-tight text-gray-900 dark:text-white">
-          {props.candidate.profileName ??
-            props.candidate.profileEmail ??
-            "Unknown member"}
-        </div>
-        <div class="mt-2 truncate text-sm text-gray-400 dark:text-gray-400">
-          {props.candidate.profileEmail ?? "No email available"}
+          {props.candidate.profileName ?? "Unknown member"}
         </div>
       </div>
 
@@ -481,12 +473,32 @@ const GroupsManagerContent: Component<{ onClose: () => void }> = (props) => {
   );
   const [selectedMemberInfo, setSelectedMemberInfo] =
     createSignal<GroupMemberWithProfile | null>(null);
+  // This dialog holds a copy of a roster row, independent of resource refetches.
+  createEffect(
+    on(groupAccessVersion, () => setSelectedMemberInfo(null), { defer: true })
+  );
   const [isDeletingGroup, setIsDeletingGroup] = createSignal(false);
   // Tracks a just-created group ID so the auto-select effect can
   // prefer it over the first group once the refetched list arrives.
   const [pendingCreatedGroupId, setPendingCreatedGroupId] = createSignal<
     string | null
   >(null);
+
+  createEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "Escape" &&
+        !event.defaultPrevented &&
+        !showCreateGroupDialog() &&
+        !selectedMemberInfo()
+      ) {
+        props.onClose();
+      }
+    };
+
+    globalThis.addEventListener("keydown", handleKeyDown);
+    onCleanup(() => globalThis.removeEventListener("keydown", handleKeyDown));
+  });
 
   const [groups] = createResource(
     () => {
@@ -620,7 +632,6 @@ const GroupsManagerContent: Component<{ onClose: () => void }> = (props) => {
       setIsAddingMember(true);
       await addGroupMember(db, groupId, userId, candidate.userRef, "member", {
         profileName: candidate.profileName,
-        profileEmail: candidate.profileEmail,
       });
       refreshGroups();
       toast.success("Added group member.", { duration: 2500 });
@@ -912,16 +923,14 @@ const GroupsManagerContent: Component<{ onClose: () => void }> = (props) => {
                                           event.currentTarget.value
                                         )
                                       }
-                                      placeholder="Search by name or email"
+                                      aria-label="Search group members by name"
+                                      placeholder="Search by name"
                                       class="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 dark:border-gray-700 dark:bg-gray-800 dark:text-white"
                                       data-testid="group-member-search-input"
                                     />
                                     <div class="text-xs text-gray-500 dark:text-gray-400">
-                                      Search uses a secure directory lookup when
-                                      online. Offline, it falls back to profiles
-                                      already synced to this device. Existing
-                                      members stay visible here so you can
-                                      confirm who is already in the group.
+                                      Connect to search for new members.
+                                      Offline, you can search the current group.
                                     </div>
                                   </div>
 
@@ -1056,21 +1065,6 @@ export const GroupsManagerDialog: Component<GroupsManagerDialogProps> = (
   const closeDialog = () =>
     props.onClose?.() ?? groupsDialog.closeGroupsDialog();
 
-  createEffect(() => {
-    if (!isOpen()) {
-      return;
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        closeDialog();
-      }
-    };
-
-    globalThis.addEventListener("keydown", handleKeyDown);
-    onCleanup(() => globalThis.removeEventListener("keydown", handleKeyDown));
-  });
-
   return (
     <Show when={isOpen()}>
       <button
@@ -1088,12 +1082,6 @@ export const GroupsManagerDialog: Component<GroupsManagerDialogProps> = (
         <dialog
           class="mx-2 flex h-[calc(100vh-1rem)] w-full max-w-full flex-col overflow-hidden rounded-lg border border-gray-200 bg-white shadow-2xl pointer-events-auto dark:border-gray-700 dark:bg-gray-800 md:h-[calc(100vh-4rem)] md:max-w-6xl"
           aria-labelledby="groups-dialog-title"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-            }
-          }}
           data-testid="groups-modal"
         >
           <div class="min-h-0 flex-1 overflow-hidden">

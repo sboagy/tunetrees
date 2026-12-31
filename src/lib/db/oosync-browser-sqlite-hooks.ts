@@ -7,6 +7,7 @@ import { log } from "../logger";
 import { initializeViewColumnMeta } from "./init-view-column-meta";
 import { initializeViews, recreateViews } from "./init-views";
 import { clearLocalDatabaseForMigration } from "./migration-version";
+import { migrateSetlistOwnership } from "./setlist-ownership";
 
 import {
   canDiscardLocalTable,
@@ -146,6 +147,7 @@ export const browserSqliteHooks: IBrowserSqliteHooks = {
   },
   onDatabaseReady: async (db, context) => {
     latestRawDb = context.rawDb;
+    migrateSetlistOwnership(context.rawDb);
     if (context.phase === "created") {
       requireUpgradeFullPull(context.userId);
       await initializeViews(db);

@@ -1,12 +1,18 @@
-import { createRemoteJWKSet, decodeProtectedHeader, jwtVerify } from "./jose";
+/** Authenticate media requests and serve only the current environment's vault. */
+import {
+  createRemoteJWKSet,
+  decodeJwt,
+  decodeProtectedHeader,
+  jwtVerify,
+} from "./jose";
 
 export interface MediaWorkerEnv {
   SUPABASE_URL: string;
+  REQUIRE_LIVE_SESSION?: string;
   SUPABASE_JWT_SECRET?: string;
   SUPABASE_SERVICE_ROLE_KEY?: string;
   TUNETREES_VAULT?: R2Bucket;
-  /** Staging-only read fallback for media keys copied from production data. */
-  TUNETREES_PRODUCTION_VAULT?: R2Bucket;
+  MEDIA_ENVIRONMENT?: string;
 }
 
 const MEDIA_UPLOAD_PATH = "/api/media/upload";
@@ -164,7 +170,7 @@ async function verifyJwtLocally(
       return null;
     }
     if (!isSupportedJwtAlgorithm(algorithm)) {
-      console.warn("[media.auth] Unsupported JWT algorithm", algorithm);
+      console.warn("[media.auth] Unsupported JWT algorithm");
       return null;
     }
 
@@ -188,10 +194,18 @@ async function verifyJwtLocally(
     }
 
     return toMediaAuthUser(payload.sub);
-  } catch (error) {
-    console.warn("[media.auth] Local JWT verification failed", error);
+  } catch {
+    console.warn("[media.auth] Local JWT verification failed");
     return null;
   }
+}
+
+// Missing or null means unbanned. Require a valid expiry for any reported ban.
+function hasBlockingBan(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value !== "string") return true;
+  const expiresAt = Date.parse(value);
+  return Number.isNaN(expiresAt) || expiresAt > Date.now();
 }
 
 async function verifyJwtWithSupabase(
@@ -203,6 +217,9 @@ async function verifyJwtWithSupabase(
   }
 
   const response = await fetch(`${env.SUPABASE_URL}/auth/v1/user`, {
+    // Our Workers compatibility date rejects "error". Never forward these
+    // credentials to a redirect target. The response.ok check rejects 3xx.
+    redirect: "manual",
     headers: {
       Authorization: `Bearer ${token}`,
       apikey: env.SUPABASE_SERVICE_ROLE_KEY,
@@ -217,7 +234,29 @@ async function verifyJwtWithSupabase(
   if (!data || typeof data !== "object" || !("id" in data)) {
     return null;
   }
+  if ("banned_until" in data && hasBlockingBan(data.banned_until)) {
+    return null;
+  }
   return toMediaAuthUser(data.id);
+}
+
+// Staging refresh recreates users with the same UUID but destroys their sessions.
+// Decode only to require a session claim. Supabase Auth verifies the signature,
+// user and live session. A failed lookup must never fall back to local JWT checks.
+async function verifyLiveSession(token: string, env: MediaWorkerEnv) {
+  try {
+    const { session_id, sub } = decodeJwt(token);
+    if (
+      typeof session_id !== "string" ||
+      session_id === "00000000-0000-0000-0000-000000000000" ||
+      !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(session_id)
+    )
+      return null;
+    const user = await verifyJwtWithSupabase(token, env);
+    return user?.id === sub ? user : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -243,6 +282,7 @@ export async function authenticateMediaRequest(
   if (!token) {
     return null;
   }
+  if (env.REQUIRE_LIVE_SESSION === "true") return verifyLiveSession(token, env);
 
   try {
     // Prefer local verification to avoid an external network call on the
@@ -388,6 +428,50 @@ async function handleMediaUpload(
   return jsonResponse(response, 200, corsHeaders);
 }
 
+function mediaHeaders(object: R2Object, corsHeaders: Record<string, string>) {
+  const headers = new Headers(corsHeaders);
+  object.writeHttpMetadata(headers);
+  headers.set("Accept-Ranges", "bytes");
+  headers.set("Cache-Control", "private, no-store");
+  if (!headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/octet-stream");
+  }
+  if (typeof object.size === "number") {
+    headers.set("Content-Length", String(object.size));
+  }
+  if (object.etag) {
+    headers.set("ETag", object.etag);
+  }
+  return headers;
+}
+
+function missingMedia(
+  request: Request,
+  env: MediaWorkerEnv,
+  corsHeaders: Record<string, string>
+) {
+  const headers = new Headers(corsHeaders);
+  headers.set("Cache-Control", "private, no-store");
+  const staging = env.MEDIA_ENVIRONMENT === "staging";
+  if (staging) {
+    headers.set("X-TuneTrees-Media", "staging");
+    headers.set("Access-Control-Expose-Headers", "X-TuneTrees-Media");
+  }
+  const message = staging
+    ? "This file is unavailable in staging. Staging cannot access production files. Try opening it in production."
+    : "Media not found";
+  const navigation = request.headers.get("Accept")?.includes("text/html");
+  headers.set(
+    "Content-Type",
+    navigation ? "text/plain; charset=utf-8" : "application/json"
+  );
+  const body = navigation ? message : JSON.stringify({ error: message });
+  return new Response(request.method === "HEAD" ? null : body, {
+    status: 404,
+    headers,
+  });
+}
+
 async function handleMediaView(
   request: Request,
   env: MediaWorkerEnv,
@@ -415,57 +499,25 @@ async function handleMediaView(
 
   // For HEAD requests, use head() to fetch metadata only — no bytes streamed.
   if (request.method === "HEAD") {
-    const objectHead =
-      (await env.TUNETREES_VAULT.head(key)) ??
-      (env.TUNETREES_PRODUCTION_VAULT
-        ? await env.TUNETREES_PRODUCTION_VAULT.head(key)
-        : null);
+    const objectHead = await env.TUNETREES_VAULT.head(key);
     if (!objectHead) {
-      return errorResponse("Media not found", 404, corsHeaders);
+      return missingMedia(request, env, corsHeaders);
     }
-    const headers = new Headers(corsHeaders);
-    objectHead.writeHttpMetadata(headers);
-    headers.set("Accept-Ranges", "bytes");
-    headers.set("Cache-Control", "private, no-store");
-    if (!headers.has("Content-Type")) {
-      headers.set("Content-Type", "application/octet-stream");
-    }
-    if (typeof objectHead.size === "number") {
-      headers.set("Content-Length", String(objectHead.size));
-    }
-    if (objectHead.etag) {
-      headers.set("ETag", objectHead.etag);
-    }
-    return new Response(null, { status: 200, headers });
+    return new Response(null, {
+      status: 200,
+      headers: mediaHeaders(objectHead, corsHeaders),
+    });
   }
 
   const requestedRange = request.headers.get("Range");
-  const primaryObject = requestedRange
+  const object = requestedRange
     ? await env.TUNETREES_VAULT.get(key, { range: request.headers })
     : await env.TUNETREES_VAULT.get(key);
-  // The optional production binding exists only in staging. It keeps copied
-  // reference rows playable without granting any production write capability.
-  let object = primaryObject;
-  if (!object?.body && env.TUNETREES_PRODUCTION_VAULT) {
-    if (requestedRange) {
-      object = await env.TUNETREES_PRODUCTION_VAULT.get(key, {
-        range: request.headers,
-      });
-    } else {
-      object = await env.TUNETREES_PRODUCTION_VAULT.get(key);
-    }
-  }
   if (!object?.body) {
-    return errorResponse("Media not found", 404, corsHeaders);
+    return missingMedia(request, env, corsHeaders);
   }
 
-  const headers = new Headers(corsHeaders);
-  object.writeHttpMetadata(headers);
-  headers.set("Accept-Ranges", "bytes");
-  headers.set("Cache-Control", "private, no-store");
-  if (!headers.has("Content-Type")) {
-    headers.set("Content-Type", "application/octet-stream");
-  }
+  const headers = mediaHeaders(object, corsHeaders);
   const objectRange = "range" in object ? object.range : undefined;
   const offsetRange =
     objectRange && "offset" in objectRange && "length" in objectRange
@@ -485,11 +537,6 @@ async function handleMediaView(
       `bytes ${rangeOffset}-${rangeOffset + rangeLength - 1}/${object.size}`
     );
     headers.set("Content-Length", String(rangeLength));
-  } else if (typeof object.size === "number") {
-    headers.set("Content-Length", String(object.size));
-  }
-  if (object.etag) {
-    headers.set("ETag", object.etag);
   }
 
   return new Response(object.body, {

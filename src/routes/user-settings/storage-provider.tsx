@@ -1,3 +1,4 @@
+/** Reads the account's saved audio destination and manages device authorization. */
 import { createResource, createSignal, For, onCleanup, Show } from "solid-js";
 import { toast } from "solid-sonner";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,7 @@ export default function StorageProviderSettings() {
     createSignal<ByosProviderId>("google-drive");
   const [folderName, setFolderName] = createSignal(DEFAULT_STORAGE_FOLDER);
   const [busy, setBusy] = createSignal(false);
-  const [status, setStatus] = createSignal("Not configured");
+  const [status, setStatus] = createSignal("Loading storage settings…");
   const [config, { refetch }] = createResource(
     () => ({
       userId: auth.user()?.id,
@@ -29,7 +30,10 @@ export default function StorageProviderSettings() {
       sync: auth.remoteSyncDownCompletionVersion(),
     }),
     async ({ userId, db }) => {
-      if (!userId || !db) return null;
+      if (!userId || !db) {
+        setStatus("Loading storage settings…");
+        return null;
+      }
       const saved = getStorageConfig(db, userId);
       if (saved) {
         setProviderId(saved.providerId);
@@ -40,7 +44,7 @@ export default function StorageProviderSettings() {
             ? "Storage configured on this device. Authorization refreshes automatically; reconnect if uploads fail."
             : "Storage configured. Connect this device to upload or download uncached audio."
         );
-      }
+      } else setStatus("Not configured");
       return saved;
     }
   );

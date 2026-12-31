@@ -1,6 +1,8 @@
+/** Back up the linked Supabase schema and seed without echoing command arguments. */
 import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { resolveExecutable } from "./resolve-executable.mjs";
 
 function formatUtcTimestampForFilename(date: Date): string {
   // YYYYMMDD_HHMMSSZ
@@ -18,14 +20,30 @@ function formatUtcTimestampForFilename(date: Date): string {
 }
 
 function run(cmd: string, args: string[]): void {
-  const res = spawnSync(cmd, args, { stdio: "inherit" });
-  if (res.error) throw res.error;
+  const res = spawnSync(cmd, args, {
+    stdio: "ignore",
+    env: {
+      PATH: process.env.PATH,
+      HOME: process.env.HOME,
+      DOCKER_HOST: process.env.DOCKER_HOST,
+      SUPABASE_ACCESS_TOKEN: process.env.SUPABASE_ACCESS_TOKEN,
+      SUPABASE_DB_PASSWORD: process.env.SUPABASE_DB_PASSWORD,
+    },
+  });
+  if (res.error) throw new Error("Could not start the Supabase CLI");
   if (res.status !== 0) {
-    throw new Error(`${cmd} ${args.join(" ")} exited with code ${res.status}`);
+    throw new Error(
+      `Supabase backup failed (exit ${res.status ?? res.signal})`
+    );
   }
 }
 
 function main(): void {
+  const supabase = resolveExecutable(
+    "supabase",
+    process.env.SUPABASE_EXECUTABLE,
+    path.resolve(import.meta.dirname, "../node_modules/.bin")
+  );
   const repoRoot = process.cwd();
   const backupsDir = path.join(repoRoot, "backups");
   mkdirSync(backupsDir, { recursive: true });
@@ -39,7 +57,7 @@ function main(): void {
   const dataFile = `${base}_data.sql`;
 
   console.log(`\n[backup] Writing schema to: ${schemaFile}`);
-  run("supabase", [
+  run(supabase, [
     "db",
     "dump",
     "--linked",
@@ -50,7 +68,7 @@ function main(): void {
   ]);
 
   console.log(`\n[backup] Writing data to: ${dataFile}`);
-  run("supabase", [
+  run(supabase, [
     "db",
     "dump",
     "--linked",

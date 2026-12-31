@@ -1,9 +1,13 @@
+/** Mock Google Drive and Dropbox HTTP requests while exercising real storage settings and uploads. */
 import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 import { TuneTreesPage } from "../page-objects/TuneTreesPage";
 
 const GOOGLE_SECRET_DATABASE = "tunetrees-byos-secrets";
 const GOOGLE_SECRET_STORE = "refresh-tokens";
+// Seeded profiles can already point at a different ID for the default folder.
+// A distinct name makes Settings resolve this fixture's folder on first use.
+const GOOGLE_FOLDER = { id: "e2e-folder", name: "tunetrees_e2e_drive" };
 
 export function createSilentWavBuffer(durationSeconds = 1, sampleRate = 8000) {
   const channelCount = 1;
@@ -132,7 +136,7 @@ async function mockGoogleDriveRequests(page: Page) {
     "https://www.googleapis.com/drive/v3/files?**",
     async (route) =>
       route.fulfill({
-        json: { files: [{ id: "e2e-folder", name: "tunetrees_storage" }] },
+        json: { files: [GOOGLE_FOLDER] },
       })
   );
   await page.route(
@@ -145,11 +149,10 @@ async function mockGoogleDriveRequests(page: Page) {
         await route.fulfill({
           json: { ids: [`e2e-google-drive-${randomUUID()}`] },
         });
-      } else if (url.pathname.endsWith("/e2e-folder")) {
+      } else if (url.pathname.endsWith(`/${GOOGLE_FOLDER.id}`)) {
         await route.fulfill({
           json: {
-            id: "e2e-folder",
-            name: "tunetrees_storage",
+            ...GOOGLE_FOLDER,
             mimeType: "application/vnd.google-apps.folder",
           },
         });
@@ -180,12 +183,18 @@ export async function saveMockStorageSettings(
     timeout: 10000,
   });
   await page.getByTestId(`byos-provider-${providerId}`).check();
-  await page.getByTestId("byos-folder-name").fill("tunetrees_storage");
+  await page
+    .getByTestId("byos-folder-name")
+    .fill(
+      providerId === "google-drive" ? GOOGLE_FOLDER.name : "tunetrees_storage"
+    );
   await page.getByTestId("byos-storage-save").click();
-  await expect(page.getByTestId("byos-connection-status")).toContainText(
-    /configured|Connected/,
-    { timeout: 10000 }
-  );
+  // The status can describe a previously configured destination even after a failed save.
+  await expect(
+    page.getByText("Storage settings saved.", { exact: true })
+  ).toBeVisible({
+    timeout: 10_000,
+  });
   await new TuneTreesPage(page).closeSettings();
   expect(page.url()).toBe(before);
   await expect(page.getByTestId("reference-form")).toBeVisible({

@@ -1,3 +1,4 @@
+/** Check staging COPY dependencies and preservation of dump data and psql boundaries. */
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import { orderStagingCopyBlocks } from "./staging-restore-order.mjs";
@@ -35,4 +36,25 @@ test("handles quoted table identifiers and empty COPY blocks", () => {
     orderStagingCopyBlocks(`${quotedQueue}\n${repertoire}\n`),
     `\n${repertoire}\n${quotedQueue}\n`
   );
+});
+
+test("restores nonempty drafts after their queue entries and the queue after repertoire", () => {
+  const entries =
+    "COPY public.daily_practice_queue (id, user_ref, repertoire_ref, tune_ref) FROM stdin;\nq1\tu1\tr1\tt1\n\\.";
+  const drafts =
+    "COPY public.table_transient_data (queue_entry_id, user_id, repertoire_id, tune_id) FROM stdin;\nq1\tu1\tr1\tt1\n\\.";
+  const footer = "\n\\unrestrict fixture\n";
+  const sql = [goal, entries, repertoire, drafts, event].join("\n") + footer;
+  const ordered = orderStagingCopyBlocks(sql);
+  assert.equal(
+    ordered,
+    [goal, "", repertoire, "", event, entries, drafts].join("\n") + footer
+  );
+  assert.equal(orderStagingCopyBlocks(ordered), ordered);
+});
+
+test("orders quoted drafts even when the queue is already last", () => {
+  const drafts = copy('"public"."table_transient_data"', "draft");
+  const sql = [repertoire, drafts, queue].join("\n");
+  assert.ok(orderStagingCopyBlocks(sql).endsWith(`${queue}\n${drafts}`));
 });

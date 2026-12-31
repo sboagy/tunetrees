@@ -1,7 +1,9 @@
+/** Replays saved audio drafts and atomically records each uploaded reference and asset. */
 import { createSignal } from "solid-js";
 import type { SqliteDatabase } from "@/lib/db/client-sqlite";
 import { persistDb } from "@/lib/db/client-sqlite";
 import { buildByosStoragePath } from "@/lib/db/queries/media-assets";
+import { clearOtherFavorites } from "@/lib/db/queries/references";
 import { mediaAsset, reference } from "@/lib/db/schema";
 import { validateByosAudioFile } from "./audio-validation";
 import {
@@ -77,7 +79,8 @@ export async function replayAudioDrafts(
           const now = new Date().toISOString();
           // Stable IDs plus one SQLite transaction close both response-loss windows.
           db.transaction((tx) => {
-            tx.insert(reference)
+            const inserted = tx
+              .insert(reference)
               .values({
                 id: draft.id,
                 tuneRef: draft.tuneId,
@@ -93,7 +96,20 @@ export async function replayAudioDrafts(
                 lastModifiedAt: now,
               })
               .onConflictDoNothing()
-              .run();
+              .returning({ id: reference.id })
+              .get();
+            // Replaying a completed upload must not displace a later favorite.
+            if (inserted && draft.fields.favorite) {
+              clearOtherFavorites(
+                tx,
+                {
+                  id: inserted.id,
+                  tuneRef: draft.tuneId,
+                  userRef: options.userId,
+                },
+                now
+              );
+            }
             tx.insert(mediaAsset)
               .values({
                 id: draft.id,
@@ -115,7 +131,7 @@ export async function replayAudioDrafts(
           });
           await persistDb();
           await deleteAudioDraft(options.userId, draft.id);
-          window.dispatchEvent(new Event("byos-upload-complete"));
+          globalThis.dispatchEvent(new Event("byos-upload-complete"));
         } catch {
           if (!controller.signal.aborted && stillCurrent()) {
             draft.error =

@@ -4,10 +4,10 @@
 
 TuneTrees is currently in active development. Security updates are provided for the latest version on the main branch.
 
-| Version | Supported                           |
-| ------- | ----------------------------------- |
-| main    | :white_check_mark:                  |
-| feat/\* | :construction: Development branches |
+| Version        | Supported          |
+| -------------- | ------------------ |
+| main           | :white_check_mark: |
+| Other branches | Development only   |
 
 ## Reporting a Vulnerability
 
@@ -21,9 +21,12 @@ If you discover a security vulnerability in TuneTrees, please report it privatel
 2. Click "Report a vulnerability"
 3. Fill out the form with details about the vulnerability
 
-### Alternative Method: Email
+### If the reporting button is missing
 
-Contact the maintainer directly at: sboag@users.noreply.github.com
+Follow [GitHub's private reporting guidance](https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability).
+You can open a public issue asking the maintainer for a private contact method.
+Leave out all vulnerability details, logs and attachments until you have a
+private channel.
 
 ### What to Include
 
@@ -35,6 +38,20 @@ Please include the following information in your report:
 - Step-by-step instructions to reproduce the issue
 - Proof-of-concept or exploit code (if possible)
 - Impact of the vulnerability
+
+Use synthetic examples. Remove passwords, tokens, connection strings, session
+data and personal information even from private reports. If a credential may
+have leaked, identify its purpose, environment, time and location of exposure
+without including its value.
+
+### Handling credentials during investigation
+
+Use the [scoped development commands](docs/development/setup.md#handling-credentials).
+Keep laptop, CI, staging, refresh and production credentials separate.
+Keep resolved values out of logs, command arguments and test reports.
+Follow the [CI diagnostics procedure](docs/development/ci-diagnostics.md)
+for encrypted browser artifacts and the [refresh runbook](docs/development/staging-refresh.md)
+for production reader access and staging account handling.
 
 ## Response Timeline
 
@@ -82,6 +99,16 @@ If you prefer to remain anonymous, please let us know in your report.
 - Findings with no demonstrated exposure in TuneTrees runtime, development, build, or CI workflows
 
 ## Build Dependency Security Overrides
+
+Dependabot alert [#261](https://github.com/sboagy/tunetrees/security/dependabot/261)
+([CVE-2026-133245](https://github.com/advisories/GHSA-wp8c-jm64-5g84)) affects
+the HTML parser used by Solid’s JSX compiler. Malformed input can crash the
+parser during a build. The root override selects `parse5@8.1.1` only for
+`babel-plugin-jsx-dom-expressions`, which otherwise requests `^7.1.2`.
+
+Remove this override once the plugin requires a patched parser or drops the
+dependency. Check `npm ls parse5 --all` after a clean install and verify the
+Solid build, service-worker generation and unit tests when changing this pin.
 
 Dependabot alerts [#251](https://github.com/sboagy/tunetrees/security/dependabot/251)
 ([CVE-2026-118773](https://github.com/advisories/GHSA-3g3m-2fjr-6pw4)) and
@@ -140,10 +167,10 @@ to clear the report. Each deferral must identify its dependency path, affected
 behavior, mitigation, owner, and revisit condition. An audit service failure is
 not a clean result. Preserve script-free installs (`npm ci --ignore-scripts`).
 
-### Reconciled snapshot — November 7, 2026
+### Reconciled snapshot — December 23, 2026
 
-Reviewed the lockfiles at `674d68faee19ba56536b72d6accd52b566629dcb`
-after the dependency upgrades in epic [#903](https://github.com/sboagy/tunetrees/issues/903).
+Reviewed both lockfiles at `0a9f7f24b54e121a6fa38f30bb9a851a17b59709`
+after the scoped JSX compiler override in [#1070](https://github.com/sboagy/tunetrees/pull/1070).
 
 | Graph | Audit result |
 | --- | --- |
@@ -160,8 +187,10 @@ Earlier findings were reconciled as follows:
 
 - `shadcn-solid` and `valibot` are absent from the current installed graph and
   lockfiles; there is no remaining CLI dependency to remove for #534.
-- PWA is now `vite-plugin-pwa@2.0.0` with `workbox-build@7.4.1`. The previously
-  affected Workbox paths resolve to `glob@14.0.3`, `minimatch@11.0.4`, and the
+- The JSX compiler and jsdom resolve to `parse5@8.1.1`. Neither lockfile
+  contains the affected `parse5@7.3.0`.
+- PWA uses `vite-plugin-pwa@2.0.0` with `workbox-build@7.4.1`. The previously
+  affected Workbox paths resolve to `glob@14.0.7`, `minimatch@11.0.10`, and the
   `@stackline/deepmerge@1.1.0` replacement. Their existing overrides remain in
   place; upgrading PWA alone did not resolve those advisories.
 - Registry inspection still shows Workbox 7.4.1 requesting `glob@^11.0.1` and
@@ -190,8 +219,8 @@ Earlier findings were reconciled as follows:
   to localhost alone would not mitigate this advisory. Reassess before adding
   any server workflow using that package, and review build/CI exposure whenever
   the dependency path or advisory changes.
-- **Reason for deferral:** the latest stable Drizzle Kit is still 0.31.11 at
-  review and still includes the deprecated loader. Core-utils requires esbuild
+- **Reason for deferral:** the installed Drizzle Kit 0.31.11 still includes
+  the deprecated loader. Core-utils requires esbuild
   `~0.18.20`; forcing a newer major-minor API range is not a validated fix.
   npm's proposed Drizzle Kit 0.18.1 downgrade is not an acceptable remediation.
   Adopting a Drizzle prerelease requires a separate compatibility evaluation.
@@ -200,7 +229,7 @@ Earlier findings were reconciled as follows:
   [Drizzle releases](https://github.com/drizzle-team/drizzle-orm/releases), and
   the advisory above. Retain Drizzle Kit while `drizzle.config.sqlite.ts` imports
   it and local schema tooling uses it.
-- **Revisit:** at the next Drizzle Kit upgrade or by December 7, 2026, whichever
+- **Revisit:** at the next Drizzle Kit upgrade or by January 23, 2027, whichever
   comes first; immediately if serve usage, exposure, or advisory severity changes.
   Remove the deferral when a compatible stable parent removes the loader or
   selects patched esbuild, after validating schema tooling/codegen and rerunning

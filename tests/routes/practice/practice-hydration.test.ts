@@ -17,6 +17,8 @@ afterEach(() => {
 });
 
 it.each([
+  ["sync", null],
+  ["sync", "easy"],
   ["database", null],
   ["database", "easy"],
   ["repertoire", null],
@@ -42,15 +44,16 @@ it.each([
       const [localDb, setDb] = createSignal({} as SqliteDatabase);
       const [currentRepertoireId, setRepertoire] = createSignal("rep");
       const [queueReady] = createResource(async (): Promise<true> => true);
+      const [version, refresh] = createSignal(0);
       const list = usePracticeListData({
         localDb,
         currentRepertoireId,
         userId: () => "user",
         queueReady,
-        practiceListStagedChanged: () => 0,
+        practiceListStagedChanged: version,
         windowStart: () => "2026-04-05T05:00:00",
         showSubmitted: () => false,
-        selectedTuneIds: () => undefined,
+        selectedTuneIds: () => ["tune", "submitted"],
       });
       const evaluations = usePracticeEvaluations({
         localDb,
@@ -67,6 +70,7 @@ it.each([
         list,
         evaluations,
         change: {
+          sync: () => refresh(1),
           database: () => setDb({} as SqliteDatabase),
           repertoire: () => setRepertoire("other"),
         },
@@ -76,18 +80,31 @@ it.each([
       expect(state.evaluations.evaluations()).toEqual({ tune: "good" })
     );
     state.change[change]();
-    expect(state.list.practiceRows()).toEqual([]);
-    expect(state.evaluations.evaluations()).toEqual({});
+    if (change === "sync") {
+      expect(state.list.practiceRows()).toEqual([oldRow]);
+      expect(state.evaluations.evaluations()).toEqual({ tune: "good" });
+    } else {
+      expect(state.list.practiceRows()).toEqual([]);
+      expect(state.evaluations.evaluations()).toEqual({});
+    }
     await vi.waitFor(() => expect(getPracticeList).toHaveBeenCalledTimes(2));
     const freshRow = {
       ...oldRow,
       recall_eval: rating,
       has_staged: Number(rating !== null),
     };
-    resolveRows([freshRow]);
+    // A draft outside the selected set still counts for Submit. A completed
+    // row inside the set stays hidden when Show Submitted is off.
+    const hiddenDraft = { ...oldRow, id: "outside-set" };
+    const submitted = {
+      id: "submitted",
+      completed_at: "2026-04-05T11:00:00Z",
+    } as ITuneOverview;
+    resolveRows([freshRow, hiddenDraft, submitted]);
     await vi.waitFor(() =>
-      expect(state.list.practiceRows()).toEqual([freshRow])
+      expect(state.list.filteredPracticeList()).toEqual([freshRow])
     );
+    expect(state.evaluations.evaluationsCount()).toBe(rating === null ? 1 : 2);
     expect(state.evaluations.evaluations()).toEqual(
       rating === null ? {} : { tune: rating }
     );

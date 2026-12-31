@@ -111,30 +111,28 @@ test.describe
     test("04. Toggle updates current card display", async () => {
       test.fixme(!!process.env.CI, "Known timing issue in CI");
 
-      // Turn ON Show Submitted to see all tunes
+      const ready = { timeout: 15000 };
       expect(await ttPage.isShowSubmittedEnabled()).toBe(false);
+      await ttPage.enableFlashcardMode(0);
+      const counter = ttPage.flashcardHeaderCounter;
+      await expect(counter).toHaveText("1 of 2", ready);
+      const nextTitle = await ttPage.getFlashcardTitle();
 
-      await ttPage.setShowSubmitted(true, 500);
+      // Setup submitted the first card. Go back to it from its successor.
+      await ttPage.setShowSubmitted(true, 0);
+      await expect(counter).toHaveText("2 of 3", ready);
+      await expect(ttPage.flashcardTitle).toHaveText(nextTitle, ready);
+      await ttPage.flashcardPrevButton.click();
+      await expect(counter).toHaveText("1 of 3", ready);
+      await expect(
+        ttPage.flashcardView.getByTestId(/^practice-again-/)
+      ).toBeVisible(ready);
+      const submittedTitle = await ttPage.getFlashcardTitle();
 
-      const banishRow = ttPage
-        .getTuneRowById(TEST_TUNE_BANISH_ID, ttPage.practiceGrid)
-        .first();
-      await expect(banishRow).toBeVisible({ timeout: 10000 });
-      await banishRow.click();
-      // await page.getByRole("cell", { name: "recall" }).first().click();
-
-      // Open flashcard (will show first tune, which may be submitted)
-      await ttPage.enableFlashcardMode(500);
-
-      // Get first tune title
-      const firstTitle = await ttPage.flashcardTitle.textContent();
-
-      // Toggle Show Submitted OFF
-      await ttPage.setShowSubmitted(false, 1000);
-
-      // Verify current card changed (should skip submitted tune)
-      const newTitle = await ttPage.flashcardTitle.textContent();
-      expect(newTitle).not.toBe(firstTitle);
+      await ttPage.setShowSubmitted(false, 0);
+      await expect(counter).toHaveText("1 of 2", ready);
+      await expect(ttPage.flashcardTitle).not.toHaveText(submittedTitle, ready);
+      await expect(ttPage.flashcardTitle).toHaveText(nextTitle, ready);
     });
 
     test("05. Submit + toggle interaction", async ({ page }) => {

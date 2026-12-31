@@ -1,3 +1,4 @@
+/** Checks reference source selection, form accessibility and audio upload validation. */
 import {
   cleanup,
   fireEvent,
@@ -44,6 +45,32 @@ afterEach(() => {
 });
 
 describe("ReferenceForm audio uploads", () => {
+  it("labels the source options and fields for an audio URL", () => {
+    render(() => (
+      <ReferenceForm
+        initialData={{ refType: "audio", sourceMode: "url" }}
+        autoOpenTypeSelect={false}
+        onSubmit={() => undefined}
+        onCancel={() => undefined}
+      />
+    ));
+
+    expect(screen.getByRole("button", { name: /Reference Type/ })).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "Upload File" })).toBeTruthy();
+    expect(
+      screen.getByRole("radio", { name: "External URL", checked: true })
+    ).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: /^URL/ })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Title" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Comment" })).toBeTruthy();
+    expect(
+      screen.getByRole("checkbox", { name: /Mark as favorite/ })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("checkbox", { name: "Share with other users" })
+    ).toBeTruthy();
+  });
+
   it("opens the type options immediately for new references", async () => {
     render(() => (
       <ReferenceForm onSubmit={() => undefined} onCancel={() => undefined} />
@@ -77,15 +104,22 @@ describe("ReferenceForm audio uploads", () => {
     ) as HTMLButtonElement;
     expect(submitButton.disabled).toBe(true);
 
-    fireEvent.input(screen.getByTestId("reference-url-input"), {
+    const url = screen.getByTestId("reference-url-input");
+    fireEvent.input(url, {
       target: { value: "not a valid url" },
     });
     expect(submitButton.disabled).toBe(true);
+    expect(url.getAttribute("aria-invalid")).toBe("true");
+    expect(url.getAttribute("aria-describedby")).toBe(
+      screen.getByText(/Please enter a valid URL/).id
+    );
 
-    fireEvent.input(screen.getByTestId("reference-url-input"), {
+    fireEvent.input(url, {
       target: { value: "https://example.com/demo" },
     });
     expect(submitButton.disabled).toBe(false);
+    expect(url.getAttribute("aria-invalid")).toBe("false");
+    expect(url.hasAttribute("aria-describedby")).toBe(false);
   });
 
   it("includes the sharing checkbox state in submitted URL references", async () => {

@@ -17,7 +17,7 @@ export interface PracticePageGateProps {
   currentRepertoireId: Accessor<string | null>;
   initialSyncComplete: Accessor<boolean>;
   userId: Accessor<string | null>;
-  remoteSyncDownCompletionVersion: Accessor<number>;
+  waitingForSync: Accessor<boolean>;
   repertoires: Accessor<RepertoireWithSummary[] | undefined>;
   repertoiresLoading: Accessor<boolean>;
   repertoiresVersion: Accessor<string>;
@@ -47,22 +47,13 @@ export function usePracticePageGate(
     const repertoireId = props.currentRepertoireId();
     const syncComplete = props.initialSyncComplete();
     const userIdValue = props.userId();
-    const isOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
-    const syncDisabled = import.meta.env.VITE_DISABLE_SYNC === "true";
-    const remoteSyncVersion = props.remoteSyncDownCompletionVersion();
-    const remoteSyncReady =
-      remoteSyncVersion > 0 || isOnline === false || syncDisabled;
-
     return {
       hasUser: !!currentUser,
       hasLocalDb: !!db,
       hasRepertoire: !!repertoireId,
       syncComplete,
       hasUserId: !!userIdValue,
-      remoteSyncVersion,
-      remoteSyncReady,
-      isOnline,
-      syncDisabled,
+      waitingForSync: props.waitingForSync(),
     };
   });
 
@@ -146,6 +137,7 @@ export function usePracticePageGate(
 
     if (
       props.initialSyncComplete() &&
+      !props.waitingForSync() &&
       !props.currentRepertoireId() &&
       !repertoiresLoading &&
       repertoireCount === 0

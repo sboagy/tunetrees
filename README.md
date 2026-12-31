@@ -60,6 +60,10 @@ To help debug sync performance and E2E flakiness, you can enable compact per-syn
 
 See [Developer Setup](docs/development/setup.md) and [Deployment](docs/development/deployment.md) for details.
 
+### Staging CI
+
+For deployment troubleshooting, see [how to skip E2E tests for one push to `main` and return to full CI](docs/development/deployment.md#troubleshoot-a-deployment-on-main).
+
 ## Tech Stack
 
 | Layer | Technology |

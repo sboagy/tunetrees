@@ -44,7 +44,9 @@ Repository-specific architecture, tech stack details, and patterns (including sy
 
 ## 5. Process Guardrails
 
-- **No Commits / Pushes:** Never commit, push, or open PRs unless explicitly requested.
+- **Git approval is one-time and specific.** Never commit, amend, push, open a PR, or merge without the user's explicit approval for that action and those changes. One request may authorize several actions together. “Commit, push, and open a PR” covers that change set once. It grants no ongoing permission for the same conversation, issue, branch, or PR.
+- **Keep follow-up fixes local.** Before another commit or push, summarize the new changes, ask for fresh approval, and wait for an explicit reply. This applies even to one-line fixes, CI failures, and review feedback. Only skip this checkpoint if the user explicitly authorized the specific follow-up actions and changes in advance.
+- **Do not infer approval.** A request to fix a problem authorizes the fix alone. Announcing an intended push, receiving no objection, or obtaining a 1Password signature does not authorize a commit or push.
 - **NEVER COMMIT TO `main` branch:** Never commit to the main branch unless explicitly requested, and even then prefer to create a new branch and open a PR for review.
 - **Validate Changes:** When making code changes, run the smallest relevant checks (typecheck/lint/tests) when practical and report results.
 - **Generated-Output Validation:** If your work touches schema/codegen sources or any generated artifact, run the corresponding generator and its check command before handoff. A failing generator check is a blocker, not a warning.

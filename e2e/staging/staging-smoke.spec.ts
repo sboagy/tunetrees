@@ -1,3 +1,4 @@
+/** Read-only staging checks for app availability, sync and private media access. */
 import { expect, test } from "@playwright/test";
 import { createClient } from "@supabase/supabase-js";
 
@@ -47,7 +48,7 @@ async function signInAsAlice() {
     throw new Error(`Staging email/password sign-in failed: ${error?.message}`);
   }
 
-  return data.session.access_token;
+  return data.session;
 }
 
 test.describe("STAGING-001: deployed staging smoke", () => {
@@ -68,7 +69,7 @@ test.describe("STAGING-001: deployed staging smoke", () => {
   test("email/password token authenticates against sync worker via JWKS", async ({
     request,
   }) => {
-    const accessToken = await signInAsAlice();
+    const { access_token: accessToken } = await signInAsAlice();
 
     const syncResponse = await request.post(`${WORKER_URL}/api/sync`, {
       headers: {
@@ -87,49 +88,23 @@ test.describe("STAGING-001: deployed staging smoke", () => {
     expect(Array.isArray(body.changes)).toBe(true);
   });
 
-  test("note media uploads and reads through staging R2 vault", async ({
+  test("staging media misses stay local and other owners are denied", async ({
     request,
   }) => {
-    const accessToken = await signInAsAlice();
-    const content = `TuneTrees staging media smoke ${Date.now()}`;
-    const uploadResponse = await request.post(
-      `${WORKER_URL}/api/media/upload`,
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-        multipart: {
-          mediaKind: "notes",
-          file: {
-            name: "staging-smoke.txt",
-            mimeType: "text/plain",
-            buffer: Buffer.from(content, "utf8"),
-          },
-        },
-      }
-    );
-
-    expect(uploadResponse.status()).toBe(200);
-    const uploadBody = (await uploadResponse.json()) as {
-      file?: { key?: string; contentType?: string; size?: number };
-    };
-    const key = uploadBody.file?.key;
-    expect(key).toBeTruthy();
-    expect(key).toContain("/notes/");
-    expect(uploadBody.file?.contentType).toBe("text/plain");
-    expect(uploadBody.file?.size).toBe(Buffer.byteLength(content));
-
-    const viewResponse = await request.get(`${WORKER_URL}/api/media/view`, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-      params: {
-        key: key ?? "",
-      },
+    const { access_token, user } = await signInAsAlice();
+    const headers = { Authorization: `Bearer ${access_token}` };
+    const url = `${WORKER_URL}/api/media/view`;
+    const params = { key: `users/${user.id}/notes/${crypto.randomUUID()}.txt` };
+    const head = await request.head(url, { headers, params });
+    expect(head.status()).toBe(404);
+    expect(head.headers()["x-tunetrees-media"]).toBe("staging");
+    expect(await head.text()).toBe("");
+    const missing = await request.get(url, { headers, params });
+    expect(missing.status()).toBe(404);
+    const forbidden = await request.get(url, {
+      headers,
+      params: { key: `users/${crypto.randomUUID()}/notes/missing.txt` },
     });
-
-    expect(viewResponse.status()).toBe(200);
-    expect(viewResponse.headers()["content-type"]).toContain("text/plain");
-    expect(await viewResponse.text()).toBe(content);
+    expect(forbidden.status()).toBe(403);
   });
 });

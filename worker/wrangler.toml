@@ -1,3 +1,4 @@
+# Worker entry point and separate production and staging bindings.
 name = "tunetrees-sync-worker"
 main = "src/handler.ts"
 # postgres 4 requires the Node.js compatibility v2 APIs.
@@ -7,33 +8,28 @@ compatibility_flags = ["nodejs_compat"]
 [dev]
 port = 8787
 
-# Hyperdrive Binding (PostgreSQL Connection Pooling)
-# Manages connection pooling to prevent "too many connections" errors
+# tunetrees-production-sync uses the dedicated login with query caching disabled.
 [[hyperdrive]]
 binding = "HYPERDRIVE"
-id = "541252cc94ca43cf83aa01ec4936726f"
+id = "50d066aa98434fa3821ee1e34867e15f"
 localConnectionString = "postgresql://postgres:postgres@127.0.0.1:54322/postgres"
 
 # --- STAGING SETTINGS (Overrides) ---
 [env.staging]
 name = "tunetrees-sync-worker-staging"
 
-# Staging Hyperdrive ID
+# tunetrees-staging-sync uses the dedicated login with query caching disabled.
 [[env.staging.hyperdrive]]
 binding = "HYPERDRIVE"
-id = "9514b1eccf354ebcb33d7ca490d5cbde"
+id = "fbba2798d14b48e19804c218322eed67"
 
 [[env.staging.r2_buckets]]
 binding = "TUNETREES_VAULT"
 bucket_name = "tunetrees-vault-staging"
 
-# Staging may read legacy user media copied from production data, but all
-# uploads and mutations continue to use TUNETREES_VAULT above.
-[[env.staging.r2_buckets]]
-binding = "TUNETREES_PRODUCTION_VAULT"
-bucket_name = "tunetrees-vault"
-
 [env.staging.vars]
+MEDIA_ENVIRONMENT = "staging"
+REQUIRE_LIVE_SESSION = "true"
 # The deploy script overrides this with the real staging URL from
 # .env.staging.template via `wrangler deploy --var SUPABASE_URL:$SUPABASE_URL`.
 # Keep this explicit non-production placeholder so env.staging never inherits
@@ -46,16 +42,8 @@ SYNC_DIAGNOSTICS_USER_ID = ""
 # Production URL. For local dev, SUPABASE_URL is overridden by worker/.dev.vars
 # (http://127.0.0.1:54321). See worker/.dev.vars.example.
 SUPABASE_URL = "https://pjxuonglsvouttihjven.supabase.co"
-# Empty placeholder for production; wrangler dev reads the real value from
-# worker/.dev.vars (gitignored). In production, use `wrangler secret put`.
-# SUPABASE_JWT_SECRET = ""
-# SUPABASE_SERVICE_ROLE_KEY = ""
-# Optional but recommended: independent secret for signed oosync continuation
-# cursors. Set with `wrangler secret put OOSYNC_CURSOR_SECRET`.
-# OOSYNC_CURSOR_SECRET = ""
-# Optional: bypass Hyperdrive and use DATABASE_URL directly for troubleshooting.
-# Requires `wrangler secret put DATABASE_URL` in the target environment.
-# BYPASS_HYPERDRIVE = "true"
+# scripts/deploy.mjs uploads the hosted Worker secrets. Keep DATABASE_URL
+# and BYPASS_HYPERDRIVE out of deployed Workers so sync uses Hyperdrive.
 
 # Optional: Enable worker debug logging (console.log statements)
 # Set to "true" to enable verbose logging for development/debugging

@@ -1,0 +1,40 @@
+#!/bin/zsh
+# Source in a fresh zsh or bash tab to set a 1Password service token silently.
+if [[ -n ${ZSH_VERSION-} && ${ZSH_EVAL_CONTEXT-} != *:file ]] ||
+   [[ -n ${BASH_VERSION-} && ${BASH_SOURCE[0]} == "$0" ]]; then
+  printf 'Run: source scripts/token-prompt\n' >&2
+  exit 1
+fi
+
+if [[ $- == *x* || ! -t 0 ]]; then
+  printf 'Use an interactive terminal with shell tracing off.\n' >&2
+  return 1
+fi
+
+_tunetrees_prompt_service_token() {
+  local destination vault token
+  case "${1-}" in
+    '') destination=OP_SERVICE_ACCOUNT_TOKEN; vault=TuneTrees-Private ;;
+    production) destination=TT_PRODUCTION_SERVICE_ACCOUNT_TOKEN; vault=TuneTrees-Production ;;
+    staging) destination=TT_STAGING_SERVICE_ACCOUNT_TOKEN; vault=TuneTrees-Staging ;;
+    *) printf 'Usage: source scripts/token-prompt [staging|production]\n' >&2; return 1 ;;
+  esac
+  unset "$destination"
+  printf 'Paste %s service account token (hidden), then press Return: ' "$vault" >&2
+  if ! IFS= read -rs token; then
+    unset "$destination"
+    return 1
+  fi
+  if [[ $token != ops_?* || $token == *[[:space:]]* ]]; then
+    printf '\nCancelled or invalid token format. No token set.\n' >&2
+    return 1
+  fi
+  export "$destination=$token"
+  printf '\n%s set for this shell and its child processes.\n' "$destination" >&2
+}
+if _tunetrees_prompt_service_token "$@"; then
+  unset -f _tunetrees_prompt_service_token
+else
+  unset -f _tunetrees_prompt_service_token
+  return 1
+fi

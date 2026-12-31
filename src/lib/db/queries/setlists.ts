@@ -1,3 +1,4 @@
+/** Manage setlists and update related records within the acting user's permissions. */
 import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
 import { generateId } from "@/lib/utils/uuid";
@@ -65,6 +66,7 @@ function normalizeDescription(description?: string | null): string | null {
 
 async function touchGroup(
   db: AnyDatabase,
+  userId: string,
   groupId: string,
   currentGroup?: UserGroup | null,
   at = nowIso()
@@ -84,6 +86,9 @@ async function touchGroup(
     throw new Error("Group is not available");
   }
 
+  // Admins can edit setlists, but only the owner can update the group.
+  if (groupRow.ownerUserRef !== userId) return;
+
   await db
     .update(userGroup)
     .set({
@@ -96,6 +101,7 @@ async function touchGroup(
 
 async function touchSetlist(
   db: AnyDatabase,
+  userId: string,
   setlistId: string,
   currentSetlist?: Setlist | null,
   at = nowIso()
@@ -121,7 +127,7 @@ async function touchSetlist(
     .where(eq(setlist.id, setlistId));
 
   if (setlistRow.groupRef) {
-    await touchGroup(db, setlistRow.groupRef, undefined, at);
+    await touchGroup(db, userId, setlistRow.groupRef, undefined, at);
   }
 }
 
@@ -155,15 +161,17 @@ async function getTuneSetRow(
 
 async function touchTuneSet(
   db: AnyDatabase,
+  userId: string,
   tuneSetId: string,
-  currentTuneSet?: TuneSet | null,
   at = nowIso()
 ): Promise<void> {
-  const tuneSetRow = currentTuneSet ?? (await getTuneSetRow(db, tuneSetId));
-
-  if (!tuneSetRow || tuneSetRow.deleted === 1) {
-    throw new Error("Tune Set is not available");
-  }
+  // The editor may only have read access to a linked set in another group.
+  const { set: tuneSetRow, canManage } = await getTuneSetAccessForUser(
+    db,
+    tuneSetId,
+    userId
+  );
+  if (!canManage || !tuneSetRow) return;
 
   await db
     .update(tuneSet)
@@ -175,7 +183,7 @@ async function touchTuneSet(
     .where(eq(tuneSet.id, tuneSetId));
 
   if (tuneSetRow.groupRef) {
-    await touchGroup(db, tuneSetRow.groupRef, undefined, at);
+    await touchGroup(db, userId, tuneSetRow.groupRef, undefined, at);
   }
 }
 
@@ -422,7 +430,7 @@ export async function createSetlist(
 
   if (data.groupRef) {
     const groupAccess = await getGroupAccessForUser(db, data.groupRef, userId);
-    await touchGroup(db, data.groupRef, groupAccess.group, now);
+    await touchGroup(db, userId, data.groupRef, groupAccess.group, now);
   }
   await persistDb();
   return result[0];
@@ -464,6 +472,7 @@ export async function updateSetlist(
   if (access.setlist.groupRef) {
     await touchGroup(
       db,
+      userId,
       access.setlist.groupRef,
       undefined,
       updateData.lastModifiedAt
@@ -502,7 +511,7 @@ export async function deleteSetlist(
     .where(eq(setlist.id, setlistId));
 
   if (access.setlist.groupRef) {
-    await touchGroup(db, access.setlist.groupRef, undefined, now);
+    await touchGroup(db, userId, access.setlist.groupRef, undefined, now);
   }
 
   for (const item of activeItems) {
@@ -631,7 +640,7 @@ export async function addTuneToSetlist(
   };
 
   const result = await db.insert(setlistItem).values(newItem).returning();
-  await touchSetlist(db, setlistId, access.setlist, now);
+  await touchSetlist(db, userId, setlistId, access.setlist, now);
   await persistDb();
   return result[0];
 }
@@ -648,11 +657,7 @@ export async function addTuneSetToSetlist(
     throw new Error("You do not have permission to modify this Setlist");
   }
 
-  const eligibleTuneSet = await assertTuneSetEligibleForSetlist(
-    db,
-    tuneSetId,
-    userId
-  );
+  await assertTuneSetEligibleForSetlist(db, tuneSetId, userId);
 
   const now = nowIso();
   const newItem: NewSetlistItem = {
@@ -669,8 +674,8 @@ export async function addTuneSetToSetlist(
   };
 
   const result = await db.insert(setlistItem).values(newItem).returning();
-  await touchSetlist(db, setlistId, access.setlist, now);
-  await touchTuneSet(db, tuneSetId, eligibleTuneSet, now);
+  await touchSetlist(db, userId, setlistId, access.setlist, now);
+  await touchTuneSet(db, userId, tuneSetId, now);
   await persistDb();
   return result[0];
 }
@@ -710,9 +715,9 @@ export async function removeSetlistItem(
     })
     .where(eq(setlistItem.id, rows[0].id));
 
-  await touchSetlist(db, setlistId, access.setlist, now);
+  await touchSetlist(db, userId, setlistId, access.setlist, now);
   if (rows[0].tuneSetRef) {
-    await touchTuneSet(db, rows[0].tuneSetRef, undefined, now);
+    await touchTuneSet(db, userId, rows[0].tuneSetRef, now);
   }
   await persistDb();
   return true;
@@ -784,14 +789,14 @@ export async function reorderSetlistItems(
       .where(eq(setlistItem.id, itemId));
   }
 
-  await touchSetlist(db, setlistId, access.setlist, now);
+  await touchSetlist(db, userId, setlistId, access.setlist, now);
   const tuneSetIds = new Set(
     existing
       .map((item) => item.tuneSetRef)
       .filter((tuneSetRef): tuneSetRef is string => Boolean(tuneSetRef))
   );
   for (const tuneSetId of tuneSetIds) {
-    await touchTuneSet(db, tuneSetId, undefined, now);
+    await touchTuneSet(db, userId, tuneSetId, now);
   }
   await persistDb();
 }

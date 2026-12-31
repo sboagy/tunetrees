@@ -25,6 +25,7 @@ import { useAuth } from "../../lib/auth/AuthContext";
 import { AudioPlayerProvider } from "../audio/AudioPlayerContext";
 import { AudioPlayerOverlay } from "../audio/AudioPlayerOverlay";
 import { AnonymousBanner } from "../auth/AnonymousBanner";
+import { ReferenceProvider } from "../references/ReferenceProvider";
 import { DropZoneOverlays } from "./DropZoneOverlays";
 import { MobileControlBarProvider } from "./MobileControlBarContext";
 import { Sidebar } from "./Sidebar";
@@ -156,66 +157,68 @@ export const MainLayout: ParentComponent<MainLayoutProps> = (props) => {
 
   return (
     <AudioPlayerProvider>
-      <SidebarResizeProvider>
-        <MobileControlBarProvider>
-          <div class="h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
-            {/* Top Navigation Bar */}
-            <TopNav />
+      <ReferenceProvider>
+        <SidebarResizeProvider>
+          <MobileControlBarProvider>
+            <div class="h-screen flex flex-col bg-gray-50 dark:bg-gray-900">
+              {/* Top Navigation Bar */}
+              <TopNav />
 
-            {/* Anonymous User Banner */}
-            <Show when={isAnonymous()}>
-              <AnonymousBanner
-                onConvert={() => {
-                  // Use globalThis.location instead of navigate() due to SolidJS router issues
-                  // when called from within nested component callbacks
-                  globalThis.location.href = "/login?convert=true";
-                }}
-              />
-            </Show>
+              {/* Anonymous User Banner */}
+              <Show when={isAnonymous()}>
+                <AnonymousBanner
+                  onConvert={() => {
+                    // Use globalThis.location instead of navigate() due to SolidJS router issues
+                    // when called from within nested component callbacks
+                    globalThis.location.href = "/login?convert=true";
+                  }}
+                />
+              </Show>
 
-            <div
-              class={`flex flex-1 overflow-hidden relative ${(() => {
-                if (dockPosition() === "bottom") return "flex-col-reverse";
-                if (dockPosition() === "right") return "flex-row-reverse";
-                return "flex-row";
-              })()}`} // NOSONAR
-            >
-              {/* Drop Zone Overlays (shown during drag) */}
-              <DropZoneOverlays isDragging={isDragging()} />
+              <div
+                class={`flex flex-1 overflow-hidden relative ${(() => {
+                  if (dockPosition() === "bottom") return "flex-col-reverse";
+                  if (dockPosition() === "right") return "flex-row-reverse";
+                  return "flex-row";
+                })()}`} // NOSONAR
+              >
+                {/* Drop Zone Overlays (shown during drag) */}
+                <DropZoneOverlays isDragging={isDragging()} />
 
-              {/* Sidebar */}
-              <Sidebar
-                collapsed={panelCollapsed()}
-                onToggle={handleSidebarToggle}
-                width={sidebarWidth()}
-                onWidthChange={() => {}} // No-op during drag
-                onWidthChangeEnd={handleSidebarWidthChangeEnd}
-                maxWidth={600}
-                dockPosition={dockPosition()}
-                onDragStart={handleDragStart}
-                onDragEnd={handleDragEnd}
-              />
+                {/* Sidebar */}
+                <Sidebar
+                  collapsed={panelCollapsed()}
+                  onToggle={handleSidebarToggle}
+                  width={sidebarWidth()}
+                  onWidthChange={() => {}} // No-op during drag
+                  onWidthChangeEnd={handleSidebarWidthChangeEnd}
+                  maxWidth={600}
+                  dockPosition={dockPosition()}
+                  onDragStart={handleDragStart}
+                  onDragEnd={handleDragEnd}
+                />
 
-              {/* Main Content Area */}
-              <div class="flex-1 flex flex-col overflow-hidden">
-                {/* Tab Navigation - only show if activeTab is provided (Home page) */}
-                <Show when={props.activeTab && props.onTabChange}>
-                  <TabBar
-                    activeTab={props.activeTab}
-                    onTabChange={props.onTabChange!}
-                  />
-                </Show>
+                {/* Main Content Area */}
+                <div class="flex-1 flex flex-col overflow-hidden">
+                  {/* Tab Navigation - only show if activeTab is provided (Home page) */}
+                  <Show when={props.activeTab && props.onTabChange}>
+                    <TabBar
+                      activeTab={props.activeTab}
+                      onTabChange={props.onTabChange!}
+                    />
+                  </Show>
 
-                {/* Tab Content - Remove overflow-auto to let child components handle scrolling */}
-                <div class="relative flex-1 overflow-hidden">
-                  {props.children}
-                  <AudioPlayerOverlay />
+                  {/* Tab Content - Remove overflow-auto to let child components handle scrolling */}
+                  <div class="relative flex-1 overflow-hidden">
+                    {props.children}
+                    <AudioPlayerOverlay />
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        </MobileControlBarProvider>
-      </SidebarResizeProvider>
+          </MobileControlBarProvider>
+        </SidebarResizeProvider>
+      </ReferenceProvider>
     </AudioPlayerProvider>
   );
 };

@@ -3,7 +3,7 @@
  *
  * Sidebar panel for managing tune references.
  * Displays references for the current tune, allows add/edit/delete operations.
- * Supports drag-and-drop reordering.
+ * Saves favorite changes directly, protects unsaved edits and handles file and link drops.
  *
  * @module components/references/ReferencesPanel
  */
@@ -16,15 +16,14 @@ import {
   createResource,
   createSignal,
   For,
-  on,
   onCleanup,
   Show,
 } from "solid-js";
 import { toast } from "solid-sonner";
-import { useAudioPlayer } from "@/components/audio/AudioPlayerContext";
+import { Button } from "@/components/ui/button";
+import { createDraftExitGuard } from "@/components/ui/createDraftExitGuard";
 import { useUserSettingsDialog } from "@/contexts/UserSettingsDialogContext";
 import { useAuth } from "@/lib/auth/AuthContext";
-import { resolveByosAudioForPlayback } from "@/lib/byos/audio";
 import { validateByosAudioFile } from "@/lib/byos/audio-validation";
 import {
   deleteAudioDraft,
@@ -44,13 +43,10 @@ import {
   useUIPreferences,
 } from "@/lib/context/UIPreferencesContext";
 import { getDb } from "@/lib/db/client-sqlite";
-import {
-  getMediaAssetByReferenceId,
-  getMediaAssetsByTune,
-  type MediaAsset,
-} from "@/lib/db/queries/media-assets";
+import { getMediaAssetsByTune } from "@/lib/db/queries/media-assets";
 import {
   type CreateReferenceData,
+  clearReferenceFavorites,
   createReference,
   deleteReference,
   getReferencesByTune,
@@ -58,21 +54,22 @@ import {
   updateReference,
   updateReferenceOrder,
 } from "@/lib/db/queries/references";
+import { droppedYouTubeTitle } from "@/lib/media/youtube-title";
 import { generateId } from "@/lib/utils/uuid";
-import { ReferenceForm, type ReferenceFormData } from "./ReferenceForm";
+import { defaultAudioTitle, useReferences } from "./ReferenceContext";
+import {
+  ReferenceForm,
+  type ReferenceFormData,
+  type ReferenceFormSeed,
+} from "./ReferenceForm";
 import { ReferenceList } from "./ReferenceList";
 
 export const ReferencesPanel: Component = () => {
   const { currentTuneId, setCurrentTuneId } = useCurrentTune();
   const { openUserSettings } = useUserSettingsDialog();
-  const { openTrack, prepareTrackChange } = useAudioPlayer();
-  const {
-    session,
-    user,
-    localDb,
-    retryDetachedAudioSave,
-    remoteSyncDownCompletionVersion,
-  } = useAuth();
+  const { openReference, audioSaveState, favoriteFor, refreshFavorites } =
+    useReferences();
+  const { user, localDb, remoteSyncDownCompletionVersion } = useAuth();
   const { sidebarFontSize } = useUIPreferences();
   const currentUserId = () => user()?.id ?? null;
 
@@ -83,12 +80,33 @@ export const ReferencesPanel: Component = () => {
   const [editingReference, setEditingReference] =
     createSignal<Reference | null>(null);
   const [isPanelDragActive, setIsPanelDragActive] = createSignal(false);
-  const [addDraft, setAddDraft] = createSignal<
-    Partial<ReferenceFormData> | undefined
-  >();
+  const [addDraft, setAddDraft] = createSignal<ReferenceFormSeed | undefined>();
   let liveDraft: ReferenceFormData | undefined;
+  let initialDraft: ReferenceFormData | undefined;
+  const trackDraft = (data: ReferenceFormData) => {
+    initialDraft ??= data;
+    liveDraft = data;
+  };
+  const clearDraft = () => {
+    initialDraft = undefined;
+    liveDraft = undefined;
+  };
   let draftTuneId: string | null = null;
   const [isSaving, setIsSaving] = createSignal(false);
+  const { requestExit, Confirmation } = createDraftExitGuard({
+    dirty: () => {
+      const baseline = initialDraft;
+      const draft = liveDraft;
+      if (!baseline || !draft || (!isAdding() && !editingReference()))
+        return false;
+      return (Object.keys(baseline) as (keyof ReferenceFormData)[]).some(
+        (key) => baseline[key] !== draft[key]
+      );
+    },
+    pending: isSaving,
+    discard: clearDraft,
+    description: "Unsaved changes to this reference will be lost.",
+  });
   const [revision, setRevision] = createSignal(0);
   const refresh = () => setRevision((n) => n + 1);
   for (const event of [
@@ -123,8 +141,12 @@ export const ReferencesPanel: Component = () => {
     registerReferenceDraftCapture(async () => {
       const userId = user()?.id;
       const tuneId = draftTuneId;
-      if (isAdding() && liveDraft && userId && tuneId)
-        await putAudioDraft({ id: "oauth", userId, tuneId, fields: liveDraft });
+      if (isAdding() && liveDraft && userId && tuneId) {
+        const fields = liveDraft;
+        await putAudioDraft({ id: "oauth", userId, tuneId, fields });
+        // The OAuth redirect preserves this snapshot, so it can safely leave the page.
+        initialDraft = fields;
+      }
     })
   );
   createEffect(() => {
@@ -152,12 +174,10 @@ export const ReferencesPanel: Component = () => {
       .catch(() => toast.error("Could not restore the audio draft."));
   });
   const INTERNAL_REFERENCE_DRAG_TYPE = "application/x-tunetrees-reference-id";
-  const defaultAudioTitle = (filename: string) =>
-    filename.replace(/\.[^.]+$/, "");
 
-  const openAddForm = (initialData?: Partial<ReferenceFormData>) => {
+  const openAddForm = (initialData?: ReferenceFormSeed) => {
     draftTuneId = currentTuneId();
-    liveDraft = undefined;
+    clearDraft();
     setAddDraft(initialData);
     setEditingReference(null);
     setIsAdding(true);
@@ -229,32 +249,31 @@ export const ReferencesPanel: Component = () => {
     return /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(file.name);
   };
 
-  // Load references for current tune
+  // A restored tune can arrive before SQLite. Read from the account's published
+  // database as soon as it exists, even if sync is interrupted or BYOS is unset.
+  const referenceSource = createMemo(() => ({
+    db: localDb(),
+    tuneId: currentTuneId(),
+    userId: user()?.id,
+    revision: revision(),
+    sync: remoteSyncDownCompletionVersion(),
+  }));
   const [references, { refetch }] = createResource(
-    () => ({
-      tuneId: currentTuneId(),
-      userId: user()?.id,
-      revision: revision(),
-    }),
-    async (params) => {
-      if (!params.tuneId || !params.userId) return [];
-      const db = getDb();
-      return await getReferencesByTune(db, params.tuneId, params.userId);
-    }
+    referenceSource,
+    ({ db, tuneId, userId }) =>
+      db && tuneId && userId ? getReferencesByTune(db, tuneId, userId) : null
+  );
+  const [mediaAssets, { refetch: refetchMediaAssets }] = createResource(
+    referenceSource,
+    ({ db, tuneId, userId }) =>
+      db && tuneId && userId ? getMediaAssetsByTune(db, tuneId, userId) : null
   );
 
-  const [mediaAssets, { refetch: refetchMediaAssets }] = createResource(
-    () => ({
-      tuneId: currentTuneId(),
-      userId: user()?.id,
-      revision: revision(),
-    }),
-    async (params) => {
-      if (!params.tuneId || !params.userId) return [];
-      const db = getDb();
-      return await getMediaAssetsByTune(db, params.tuneId, params.userId);
-    }
-  );
+  const reloadReferences = async () => {
+    setFavoriteFailure(undefined);
+    refreshFavorites();
+    await Promise.all([refetch(), refetchMediaAssets()]);
+  };
 
   const mediaAssetsByReferenceId = createMemo(() => {
     return new Map(
@@ -262,10 +281,74 @@ export const ReferencesPanel: Component = () => {
     );
   });
   const canManageReference = (reference: Reference) =>
-    reference.userRef === currentUserId();
+    !!reference.userRef && reference.userRef === currentUserId();
   const canReorderReferences = createMemo(() =>
     (references() ?? []).every((reference) => canManageReference(reference))
   );
+
+  // Use the grid's winner even for older databases with duplicate favorites.
+  // Refreshing only that selection keeps the focused list button mounted.
+  const defaultId = createMemo(
+    () => references()?.find((row) => row.isTitleDefault)?.id
+  );
+  const favoriteId = () => {
+    const tune = currentTuneId();
+    return tune ? (favoriteFor(tune)?.id ?? defaultId()) : undefined;
+  };
+  const [savingFavorite, setSavingFavorite] = createSignal(false);
+  const [favoriteFailure, setFavoriteFailure] = createSignal<{
+    owner: string;
+    reference: Reference;
+    favorite: boolean;
+  }>();
+  const currentFavoriteFailure = () => {
+    const failure = favoriteFailure();
+    return failure?.reference.tuneRef === currentTuneId() &&
+      failure.owner === currentUserId()
+      ? failure
+      : undefined;
+  };
+
+  const saveFavorite = async (reference: Reference, favorite: boolean) => {
+    const owner = currentUserId();
+    const db = localDb();
+    const useDefault = reference.id === defaultId();
+    if (
+      !owner ||
+      !db ||
+      (!canManageReference(reference) && !(useDefault && favorite)) ||
+      reference.tuneRef !== currentTuneId() ||
+      savingFavorite()
+    )
+      return;
+
+    setSavingFavorite(true);
+    setFavoriteFailure(undefined);
+    try {
+      // Clearing the displayed winner must also clear any older hidden favorites.
+      if (useDefault || !favorite) {
+        await clearReferenceFavorites(db, reference.tuneRef, owner);
+        return;
+      }
+      const saved = await updateReference(
+        db,
+        reference.id,
+        { favorite },
+        owner
+      );
+      if (!saved) {
+        toast.error("This reference is no longer available.");
+        await refetch();
+      }
+    } catch {
+      // Persistence can fail after SQLite committed. Retry the requested value
+      // explicitly so a second attempt never toggles a committed change back.
+      setFavoriteFailure({ owner, reference, favorite });
+    } finally {
+      refreshFavorites();
+      setSavingFavorite(false);
+    }
+  };
 
   const mediaUrlLabelsByReferenceId = createMemo(() => {
     return new Map(
@@ -322,9 +405,7 @@ export const ReferencesPanel: Component = () => {
       setAddDraft(undefined);
       setIsAdding(false);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to create reference:", error);
       toast.error(
@@ -338,31 +419,40 @@ export const ReferencesPanel: Component = () => {
   // Handle updating a reference
   const handleUpdateReference = async (data: ReferenceFormData) => {
     const refToEdit = editingReference();
-    if (!refToEdit) return;
+    const owner = currentUserId();
+    if (!refToEdit || !owner || owner !== refToEdit.userRef || isSaving())
+      return;
 
+    setIsSaving(true);
     try {
       const db = getDb();
-      await updateReference(db, refToEdit.id, {
-        url: data.url,
-        title: data.title || undefined,
-        refType: data.refType,
-        comment: data.comment || undefined,
-        favorite: data.favorite,
-        public: data.public,
-      });
+      const saved = await updateReference(
+        db,
+        refToEdit.id,
+        {
+          url: data.url,
+          title: data.title || undefined,
+          refType: data.refType,
+          comment: data.comment || undefined,
+          favorite: data.favorite,
+          public: data.public,
+        },
+        owner
+      );
+      if (!saved) throw new Error("This reference is no longer available.");
 
       // Reset form
       setAddDraft(undefined);
       setEditingReference(null);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to update reference:", error);
       toast.error(
         error instanceof Error ? error.message : "Failed to update reference."
       );
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -374,9 +464,7 @@ export const ReferencesPanel: Component = () => {
       const db = getDb();
       await deleteReference(db, referenceId);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to delete reference:", error);
       toast.error(
@@ -391,9 +479,7 @@ export const ReferencesPanel: Component = () => {
       const db = getDb();
       await updateReferenceOrder(db, referenceIds);
 
-      // Reload references
-      refetch();
-      refetchMediaAssets();
+      await reloadReferences();
     } catch (error) {
       console.error("Failed to reorder references:", error);
       toast.error(
@@ -402,134 +488,24 @@ export const ReferencesPanel: Component = () => {
     }
   };
 
-  type AudioSaveState = "failed" | "retrying";
-  const [audioSaveStates, setAudioSaveStates] = createSignal(
-    new Map<string, AudioSaveState>()
-  );
-  createEffect(
-    on([localDb, () => user()?.id], () => setAudioSaveStates(new Map()))
-  );
-  const setAudioSaveState = (key: string, state?: AudioSaveState) => {
-    setAudioSaveStates((previous) => {
-      if (previous.get(key) === state) return previous;
-      const next = new Map(previous);
-      if (state) next.set(key, state);
-      else next.delete(key);
-      return next;
-    });
-  };
-  const failureKey = (referenceId: string, owner = user()?.id) =>
-    JSON.stringify([owner, referenceId]);
-  let openRequest = 0;
-  createEffect(() => {
-    currentTuneId();
-    ++openRequest;
-  });
-  onCleanup(() => ++openRequest);
-  const resolvePlaybackUrl = (
-    referenceUrl: string,
-    asset: MediaAsset | undefined,
-    listenerId: string | undefined
-  ) => {
-    if (asset?.storageKind !== "byos") return referenceUrl;
-    if (!listenerId) throw new Error("Missing audio listener");
-    return resolveByosAudioForPlayback(asset, {
-      userId: listenerId,
-      getAppAccessToken: () => session()?.access_token,
-    });
-  };
-
-  const handleOpenReference = async (
-    reference: Reference,
-    invoker: HTMLButtonElement
-  ) => {
-    if (reference.refType !== "audio") {
-      globalThis.open(reference.url, "_blank", "noopener,noreferrer");
-      return;
-    }
-
-    const db = localDb();
-    const listenerId = user()?.id;
-    const key = failureKey(reference.id, listenerId);
-    const previous = audioSaveStates().get(key);
-    if (previous === "retrying") return;
-    if (previous === "failed") setAudioSaveState(key, "retrying");
-    const request = ++openRequest;
-    const tuneId = currentTuneId();
-    const ownsDb = () => user()?.id === listenerId && localDb() === db;
-    const isCurrentOpen = () =>
-      openRequest === request && currentTuneId() === tuneId && ownsDb();
-    try {
-      await prepareTrackChange();
-    } catch {
-      if (ownsDb()) setAudioSaveState(key, previous);
-      return;
-    }
-    if (!ownsDb()) return;
-    try {
-      if (db) await retryDetachedAudioSave(db, reference.id);
-    } catch {
-      if (ownsDb()) setAudioSaveState(key, "failed");
-      return;
-    }
-    if (!ownsDb()) return;
-    setAudioSaveState(key);
-    if (!isCurrentOpen()) return;
-    const freshMediaAsset =
-      db && listenerId
-        ? await getMediaAssetByReferenceId(db, reference.id, listenerId)
-        : undefined;
-    if (!isCurrentOpen()) return;
-    const mediaAsset =
-      freshMediaAsset || mediaAssetsByReferenceId().get(reference.id);
-
-    let playbackUrl: string;
-    try {
-      playbackUrl = await resolvePlaybackUrl(
-        reference.url,
-        mediaAsset,
-        listenerId
-      );
-    } catch {
-      if (isCurrentOpen())
-        toast.error("This audio is unavailable on this device.");
-      return;
-    }
-
-    if (!isCurrentOpen()) return;
-    openTrack(
-      {
-        listenerId,
-        assetId: freshMediaAsset?.id,
-        referenceId: reference.id,
-        referenceTitle:
-          reference.title ||
-          defaultAudioTitle(
-            mediaAsset?.originalFilename || `audio-${reference.id}.mp3`
-          ),
-        url: playbackUrl,
-        regionsJson: freshMediaAsset?.regionsJson,
-        durationSeconds: mediaAsset?.durationSeconds,
-        contentType: mediaAsset?.contentType,
-        originalFilename: mediaAsset?.originalFilename,
-      },
-      invoker
-    );
-  };
-
   // Handle edit button click
   const handleEditClick = (reference: Reference) => {
-    setEditingReference(reference);
+    clearDraft();
+    setEditingReference({
+      ...reference,
+      favorite: reference.id === favoriteId() ? 1 : 0,
+    });
     setAddDraft(undefined);
     setIsAdding(false); // Close add form if open
   };
 
   // Handle cancel
-  const handleCancel = () => {
-    setAddDraft(undefined);
-    setIsAdding(false);
-    setEditingReference(null);
-  };
+  const handleCancel = () =>
+    requestExit(() => {
+      setAddDraft(undefined);
+      setIsAdding(false);
+      setEditingReference(null);
+    });
 
   const handlePanelDragOver = (event: DragEvent) => {
     if (!hasCreateReferenceDrop(event.dataTransfer)) {
@@ -576,11 +552,16 @@ export const ReferencesPanel: Component = () => {
     }
 
     const droppedUrl = getDroppedUrl(event.dataTransfer);
-    if (droppedUrl) {
-      openAddForm({
-        url: droppedUrl,
-        sourceMode: "url",
-      });
+    if (droppedUrl && event.dataTransfer) {
+      // Drag data is only readable during the drop, before any discard prompt.
+      const droppedTitle = droppedYouTubeTitle(droppedUrl, event.dataTransfer);
+      requestExit(() =>
+        openAddForm({
+          url: droppedUrl,
+          droppedTitle,
+          sourceMode: "url",
+        })
+      );
       return;
     }
 
@@ -594,12 +575,14 @@ export const ReferencesPanel: Component = () => {
       return;
     }
 
-    openAddForm({
-      refType: "audio",
-      sourceMode: "upload",
-      uploadFile: droppedFile,
-      title: defaultAudioTitle(droppedFile.name),
-    });
+    requestExit(() =>
+      openAddForm({
+        refType: "audio",
+        sourceMode: "upload",
+        uploadFile: droppedFile,
+        title: defaultAudioTitle(droppedFile.name),
+      })
+    );
   };
 
   return (
@@ -615,6 +598,7 @@ export const ReferencesPanel: Component = () => {
       aria-label="References drag and drop area"
       data-testid="references-panel"
     >
+      <Confirmation />
       {/* Header with icon and Add Reference button */}
       <div class="flex items-center justify-between mb-2">
         <div class="flex items-center gap-1.5">
@@ -625,11 +609,28 @@ export const ReferencesPanel: Component = () => {
             class={`${fontClasses().text} font-medium text-gray-700 dark:text-gray-300`}
             data-testid="references-count"
           >
-            {references()?.length || 0}{" "}
-            {references()?.length === 1 ? "reference" : "references"}
+            <Show when={references()} fallback="References">
+              {(rows) => (
+                <>
+                  {rows().length}{" "}
+                  {rows().length === 1 ? "reference" : "references"}
+                </>
+              )}
+            </Show>
           </h4>
         </div>
-        <Show when={currentTuneId() && !isAdding() && !editingReference()}>
+        <Show when={savingFavorite()}>
+          <output class="text-sm text-muted-foreground">Saving…</output>
+        </Show>
+        <Show
+          when={
+            currentTuneId() &&
+            localDb() &&
+            !isAdding() &&
+            !editingReference() &&
+            !savingFavorite()
+          }
+        >
           <button
             type="button"
             onClick={() => openAddForm()}
@@ -657,7 +658,7 @@ export const ReferencesPanel: Component = () => {
           >
             Configure storage
           </button>
-          <Show when={!storageConfig()}>
+          <Show when={localDb() && !storageConfig()}>
             <output
               class="mb-2 block text-sm text-muted-foreground"
               data-testid="byos-storage-warning"
@@ -668,9 +669,7 @@ export const ReferencesPanel: Component = () => {
           <ReferenceForm
             storageConfigured={!!storageConfig()}
             saving={isSaving()}
-            onDraftChange={(data) => {
-              liveDraft = data;
-            }}
+            onDraftChange={trackDraft}
             initialData={addDraft()}
             autoOpenTypeSelect={!addDraft()}
             onSubmit={handleCreateReference}
@@ -722,6 +721,8 @@ export const ReferencesPanel: Component = () => {
           >
             <ReferenceForm
               reference={ref()}
+              saving={isSaving()}
+              onDraftChange={trackDraft}
               onSubmit={handleUpdateReference}
               onCancel={handleCancel}
             />
@@ -740,7 +741,7 @@ export const ReferencesPanel: Component = () => {
       </Show>
 
       {/* Loading state */}
-      <Show when={references.loading}>
+      <Show when={currentTuneId() && !references()}>
         <p
           class={`${fontClasses().text} text-gray-500 dark:text-gray-400`}
           data-testid="references-loading"
@@ -750,14 +751,51 @@ export const ReferencesPanel: Component = () => {
       </Show>
 
       {/* References list */}
-      <Show when={!isAdding() && !editingReference()}>
+      <Show when={!isAdding() && !editingReference() && references()}>
         <div data-testid="references-list-drop-target">
+          <Show when={currentFavoriteFailure()}>
+            {(failure) => (
+              <div role="alert" class="mb-2 text-sm text-destructive">
+                Couldn’t confirm the favorite was saved.{" "}
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() =>
+                    saveFavorite(failure().reference, failure().favorite)
+                  }
+                >
+                  Retry
+                </Button>
+              </div>
+            )}
+          </Show>
           <ReferenceList
             references={references() || []}
+            favoriteId={favoriteId()}
+            defaultId={defaultId()}
+            savingFavorite={savingFavorite()}
+            onToggleFavorite={(ref) =>
+              saveFavorite(ref, ref.id !== favoriteId())
+            }
+            onEditCopy={(ref) =>
+              openAddForm({
+                sourceMode: "url",
+                url: ref.url,
+                title: ref.title ?? "",
+                comment: ref.comment ?? "",
+                refType: ref.refType ?? "website",
+                public: false,
+                favorite: false,
+              })
+            }
             onEdit={handleEditClick}
             onDelete={handleDeleteReference}
-            onOpenReference={handleOpenReference}
-            audioSaveState={(id) => audioSaveStates().get(failureKey(id))}
+            onOpenReference={(ref, invoker) =>
+              openReference(ref, invoker, {
+                asset: mediaAssetsByReferenceId().get(ref.id),
+              })
+            }
+            audioSaveState={audioSaveState}
             onReorder={
               canReorderReferences() ? handleReorderReferences : undefined
             }
