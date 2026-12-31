@@ -46,7 +46,7 @@ import {
   GoalPracticePersistenceError,
   readGoalCommitItems,
 } from "./commit";
-import { canonicalJson } from "./config";
+import { canonicalJson, hashCanonicalJson } from "./config";
 import {
   ManualPracticePersistenceError,
   ManualPracticeRemovedError,
@@ -1091,6 +1091,102 @@ describe("atomic goal practice submission", () => {
       expect(
         JSON.parse(preview.schedulerState).scheduledDays
       ).toBeLessThanOrEqual(15);
+    }
+  );
+
+  function enableFuzz(fuzz = true) {
+    const config = structuredClone(recall.config);
+    if (config.scheduler.id !== "builtin:fsrs6")
+      throw new Error("Expected FSRS");
+    config.scheduler.fuzz = fuzz;
+    raw.run("UPDATE goal SET default_config=? WHERE id=?", [
+      canonicalJson(config),
+      recall.id,
+    ]);
+  }
+
+  it("shares one fuzz seed across preview, manual entry and a reopened database", async () => {
+    enableFuzz();
+    event("older", "2026-11-01T12:00:00Z");
+    const input = {
+      userId: "owner",
+      repertoireId: "rep",
+      tuneId: "tune",
+      evaluationId: "good",
+      practiced: new Date(stamp),
+    };
+    const preview = await prepareGoalPracticePreview(db, input);
+    const manual = await prepareManualPractice(db, {
+      ...input,
+      goalId: recall.id,
+    });
+    expect(manual.record.due).toBe(preview.due);
+    expect(manual.record.schedulerState).toBe(preview.schedulerState);
+    // A reload or another device has only the persisted, synced rows.
+    const reopened = createSqliteWasmDatabase(
+      await initSqliteWasm(),
+      raw.export()
+    );
+    try {
+      expect(
+        await prepareGoalPracticePreview(drizzle(reopened as never), input)
+      ).toEqual(preview);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  it.each([false, true])(
+    "handles a draft staged before per-tune seeds with fuzz=%s",
+    async (fuzz) => {
+      enableFuzz(fuzz);
+      event("older", "2026-11-01T12:00:00Z");
+      const history = events();
+      const receipt = await item();
+      // Exactly the configuration fingerprinted by the previous release.
+      const current = context();
+      const formerHash = await hashCanonicalJson(
+        {
+          version: 1,
+          evaluationId: "good",
+          userId: current.userId,
+          repertoireId: current.repertoireId,
+          tuneId: current.tuneId,
+          goalId: current.goalId,
+          goalKey: current.goalKey,
+          displayName: current.displayName,
+          config: current.config,
+          goalTuneCount: current.goalTuneCount,
+          plugin: current.plugin,
+        },
+        2 * 1024 * 1024
+      );
+      expect(receipt.draft.calculationConfigHash === formerHash).toBe(!fuzz);
+      raw.run("UPDATE table_transient_data SET calculation_config_hash=?", [
+        formerHash,
+      ]);
+      let result = await submit(capture());
+      if (fuzz) {
+        // Stale drafts are refreshed for review by the Submit UI.
+        expect(result).toEqual({ status: "stale" });
+        expect(events()).toEqual(history);
+        await stageGoalPracticeEvaluation(
+          db,
+          {
+            queueEntryId: receipt.queueRowId,
+            userId: "owner",
+            repertoireId: "rep",
+            tuneId: "tune",
+            evaluationId: "good",
+            practiced: new Date(stamp),
+          },
+          () => true
+        );
+        result = await submit(capture());
+      }
+      expect(result.status).toBe("committed");
+      expect(events()).toEqual(expect.arrayContaining(history));
+      expect(events()).toHaveLength(history.length + 1);
     }
   );
 

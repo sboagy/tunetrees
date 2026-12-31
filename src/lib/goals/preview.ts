@@ -1,3 +1,5 @@
+/** Owner-scoped practice previews and the input fingerprints Submit rechecks. */
+
 import type { SqliteDatabase } from "../db/client-sqlite";
 import { normalizePracticeTimestamp } from "../utils/practice-history";
 import { calculateGoalPractice } from "./calculate";
@@ -59,6 +61,12 @@ function practiceContextInputs(context: Context, evaluationId: string) {
     config: context.config,
     goalTuneCount: context.goalTuneCount,
     plugin: context.plugin,
+    // Fuzzed drafts made with the former shared seed must become stale, so
+    // Submit refreshes them for review. Fuzz-off fingerprints are unchanged.
+    ...(context.config.scheduler.id === "builtin:fsrs6" &&
+    context.config.scheduler.fuzz
+      ? { fuzzSeed: "repertoire-tune" }
+      : {}),
   };
   return { predecessor, configuration };
 }
@@ -122,6 +130,8 @@ export async function prepareGoalPracticePreview(
     input.tuneId
   );
   const result = await calculateGoalPractice({
+    repertoireId: context.repertoireId,
+    tuneId: context.tuneId,
     goalId: context.goalId,
     goalLabel: context.displayName,
     config: context.config,

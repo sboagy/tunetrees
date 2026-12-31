@@ -122,6 +122,8 @@ export async function prepareManualPractice(
   };
   const context = readContext(db, captured);
   const result = await calculateGoalPractice({
+    repertoireId: captured.repertoireId,
+    tuneId: captured.tuneId,
     goalId: context.goalId,
     goalLabel: context.displayName,
     config: context.config,
