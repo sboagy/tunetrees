@@ -367,3 +367,102 @@ it("confirms new membership and waits until rating to insert an extra entry", as
     { repertoireId: "h", evaluationId: "good" },
   ]);
 });
+
+// Add More on Thursday to combined lists whose saved queues are from Monday.
+const thursday = "2026-11-19T12:00:00Z";
+function addMore(session: Awaited<ReturnType<typeof start>>, limit: number) {
+  return buildCombinedQueue(db, {
+    ...queueOptions(limit),
+    date: new Date(thursday),
+    instruments: session.queues,
+    operation: "more",
+    keep: session.plan,
+  });
+}
+function practice(id: string, repertoireRef: string, practiced = thursday) {
+  db.insert(practiceRecord)
+    .values({
+      id: `${repertoireRef}-${id}`,
+      repertoireRef,
+      tuneRef: id,
+      practiced,
+      due: "2026-12-01T12:00:00Z",
+      lastModifiedAt: practiced,
+    })
+    .run();
+}
+it("ranks combined Add More for today and saves to each retained queue", async () => {
+  add("Kept", ["f"]);
+  const session = await start(1);
+  const before = entries();
+  add("Flute future", ["f"], "2026-11-25T12:00:00Z");
+  add("Banjo today", ["b"], thursday);
+  add("Flute today", ["f"], thursday);
+  const more = await addMore(session, 3);
+  expect([...more.plan]).toEqual([
+    ["Kept", "f"],
+    ["Flute today", "f"],
+    ["Banjo today", "b"],
+  ]);
+  expect(entries().find((e) => e.tuneRef === "Kept")).toEqual(before[0]);
+  expect(new Set(entries().map((e) => e.queueDate))).toEqual(
+    new Set(["2026-11-16"])
+  );
+});
+it("skips a pinned tune in combined Add More when another instrument played it today", async () => {
+  add("Kept", ["f"]);
+  const session = await start(1);
+  add("Shared", ["f", "b"], thursday);
+  add("Pinned", ["b"], "2028-01-01T12:00:00Z");
+  add("Due", ["b"], thursday);
+  practice("Shared", "f");
+  setPracticePin(owner, "b", "Shared", true);
+  setPracticePin(owner, "b", "Pinned", true);
+  expect([...(await addMore(session, 9)).plan.keys()]).toEqual([
+    "Kept",
+    "Pinned",
+    "Due",
+  ]);
+});
+it("spends combined Add More on unplayed tunes instead of hidden completed entries", async () => {
+  add("One", ["f"]);
+  add("Two", ["f"]);
+  await start(2);
+  const session = await start(1);
+  const [shown] = session.plan.keys();
+  raw.run("UPDATE daily_practice_queue SET completed_at=? WHERE tune_ref<>?", [
+    stamp,
+    shown,
+  ]);
+  add("Three", ["b"], thursday);
+  expect([...(await addMore(session, 2)).plan.keys()]).toEqual([
+    shown,
+    "Three",
+  ]);
+});
+it("does not bring a removed tune back under another instrument", async () => {
+  add("Shared", ["f", "b"]);
+  const session = await start(1);
+  raw.run("UPDATE daily_practice_queue SET active=0, outcome='skip'");
+  session.plan.clear();
+  add("Other", ["b"], thursday);
+  expect([...(await addMore(session, 5)).plan]).toEqual([["Other", "b"]]);
+});
+it("keeps a pending rating visible in combined Add More after practice today", async () => {
+  add("One", ["f"]);
+  add("Two", ["f"]);
+  await start(2);
+  const session = await start(1);
+  const hidden = entries().find((e) => !session.plan.has(e.tuneRef))!;
+  practice(hidden.tuneRef, "f");
+  db.insert(tableTransientData)
+    .values({
+      userId: owner,
+      queueEntryId: hidden.id,
+      repertoireId: "f",
+      tuneId: hidden.tuneRef,
+      recallEval: "good",
+    })
+    .run();
+  expect((await addMore(session, 2)).plan.has(hidden.tuneRef)).toBe(true);
+});

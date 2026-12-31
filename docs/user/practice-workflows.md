@@ -42,7 +42,7 @@ For example, suppose Bells of Tipperary comes up on banjo and you want to play i
 
 **Submit** saves all pending ratings across the selected queues. Submitting a rating on any one instrument completes the tune in the combined grid. Rate it on two instruments and the footer counts one tune and two evaluations. The banjo schedule stays unchanged if you play only on harmonica.
 
-**Add More** extends the combined list. **Refresh Queue** in the picker reconsiders unplayed tunes and keeps your completed tunes and pending ratings. The individual queues can contain more tunes than the combined list.
+**Add More** extends the combined list with pinned tunes first, then work due today. It skips tunes you’ve already practiced today on any instrument in the list. **Refresh Queue** in the picker reconsiders unplayed tunes and keeps your completed tunes and pending ratings. The individual queues can contain more tunes than the combined list.
 
 To switch back to a single instrument, open **Practice Queue** and select a queue under **Recent Queues**. If you have no saved queues for that repertoire, choose **Return to Current Repertoire**. Switching leaves your pending ratings in place.
 
@@ -53,7 +53,7 @@ The picker keeps up to 20 recent **Combined Queues** on this device. Reopen one 
 <details>
 <summary>How do I keep a tune in new queues?</summary>
 
-Tap its pin in **Practice** or **Repertoire**. Pins apply to that repertoire on this device. Pins take priority over automatic picks and can exceed a goal’s daily limit. The combined tune count still applies. Pinning or unpinning leaves your open queue unchanged.
+Tap its pin in **Practice** or **Repertoire**. Pins apply to that repertoire on this device. Pins take priority over automatic picks and can exceed a goal’s daily limit. The combined tune count still applies. Pinning or unpinning leaves your open queue unchanged. In an individual queue, **Add More** goes by due date and doesn’t put pins first.
 
 </details>
 
@@ -62,7 +62,7 @@ Tap its pin in **Practice** or **Repertoire**. Pins apply to that repertoire on 
 
 Check the tunes and choose **Remove from Practice Queue**. In a combined grid, check **Remove From** first. It starts with each row’s active instrument. You can also choose one repertoire or all selected queues.
 
-Confirm any unsubmitted ratings you want to discard. Your repertoire, pins, notes, practice history and schedules stay intact. **Add More** skips removed tunes. **Refresh Queue** can bring them back, or use **Add to Review** in **Repertoire** to choose them yourself.
+Confirm any unsubmitted ratings you want to discard. Your repertoire, pins, notes, practice history and schedules stay intact. **Add More** skips removed tunes. In a combined list, that includes the same tune on another instrument, unless it’s still saved in that instrument’s queue. **Refresh Queue** can bring them back, or use **Add to Review** in **Repertoire** to choose them yourself.
 
 </details>
 
@@ -89,8 +89,8 @@ On a phone, find **Show Submitted** under **More options** (⋮).
 <details>
 <summary>How do I add tunes or adjust my workload?</summary>
 
-- **Add More** picks extra tunes for the queue’s date. On a phone, look under **More options**.
-- To pick specific tunes, select them in **Repertoire** and choose **Add to Review**. Add new tunes from **Catalog** first.
+- **Add More** adds tunes to the queue you’re using, starting with what’s due today, even if the queue is from another day. It skips tunes you’ve already practiced today. The tunes already in the queue stay in the same order. On a phone, look under **More options**.
+- To pick specific tunes, select them in **Repertoire** and choose **Add to Review**. This works even if you’ve practiced them today. Add new tunes from **Catalog** first.
 - An older queue won’t automatically gain newly due tunes. For future queues, adjust daily review limits under **User Settings → Goals**.
 
 New here? See [Getting Started](getting-started.md).
@@ -100,7 +100,7 @@ New here? See [Getting Started](getting-started.md).
 <details>
 <summary>Why does the date look different after travel?</summary>
 
-Each queue keeps its original date and time zone. You can use it even if it’s a day ahead. If two share a date, check the creation times. **Refresh Queue**, **Add More** and **Add to Review** use the one marked **Default for This Date**.
+Each queue keeps its original date and time zone. You can use it even if it’s a day ahead. If two share a date, check the creation times. **Refresh Queue**, **Add More** and **Add to Review** use the one marked **Default for This Date**. **Add More** chooses tunes by today’s date where you are now.
 
 </details>
 

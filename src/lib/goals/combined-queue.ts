@@ -130,6 +130,23 @@ export function allocateCombinedTunes(
   return plan;
 }
 
+/** The list shows a tune once. If any instrument finished or removed it, Add More
+ * must not bring it back under another. Pending ratings and entries still saved
+ * on another instrument stay available. */
+function addMoreSources(
+  sources: (Source &
+    Pick<ReturnType<typeof previewInstrumentQueue>, "finished" | "removed">)[]
+): Source[] {
+  const finished = new Set(sources.flatMap((s) => [...s.finished]));
+  const removed = new Set(sources.flatMap((s) => [...s.removed]));
+  return sources.map(({ repertoireId, options }) => ({
+    repertoireId,
+    options: options.filter(
+      (o) => o.draft || (!finished.has(o.id) && (o.saved || !removed.has(o.id)))
+    ),
+  }));
+}
+
 /** Reopen the original saved window, even if another queue is now the default.
  * A repertoire with no entries can still be virtual, or have since acquired a queue. */
 export function resolveCombinedWindow(
@@ -234,7 +251,12 @@ export async function buildCombinedQueue(
       repertoireId: instrument.repertoireId,
     };
   });
-  const plan = allocateCombinedTunes(sources, limit, preferred, keep);
+  const plan = allocateCombinedTunes(
+    operation === "more" ? addMoreSources(sources) : sources,
+    limit,
+    preferred,
+    keep
+  );
   // Refresh can choose a candidate that already has an unplayed entry
   // under a different instrument. Reuse it even if it is no longer due there.
   for (const [id, rep] of plan) {

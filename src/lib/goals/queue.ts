@@ -50,6 +50,7 @@ type QueueRow = typeof dailyPracticeQueue.$inferSelect;
 export interface GoalQueueRequest {
   userId: string;
   repertoireId: string;
+  /** Device today. Dates a new queue and ranks Add More; never moves a saved destination. */
   practiceDate: Date;
   timeZone?: string;
   window?: QueueWindow;
@@ -341,8 +342,8 @@ function selectAdditions(
     if (!Number.isSafeInteger(action.count) || action.count < 1)
       throw new Error("Add-more count must be a positive integer");
     const existing = new Set(retained.map((row) => row.tuneRef));
-    // Explicit add-more is a deliberate budget exception. Use the same date and
-    // goal classification; respect autoNew when choosing unspecified tunes.
+    // Explicit add-more is a deliberate budget exception. Candidates are ranked
+    // for device today; respect autoNew when choosing unspecified tunes.
     const selected = orderGoalCandidates(candidates)
       .filter(
         (row) =>
@@ -370,6 +371,31 @@ function selectAdditions(
   };
 }
 
+function addsMore(action: GoalQueueAction) {
+  return (
+    action.kind === "add-more" ||
+    (action.kind === "combined" && action.operation === "more")
+  );
+}
+
+/** Add More tops up a queue that may be older or ahead of the device, so due
+ * dates and practice are judged by device today. Other actions use the queue's day. */
+function candidateWindows(
+  request: GoalQueueRequest,
+  action: GoalQueueAction,
+  destination: QueueWindow
+) {
+  if (!addsMore(action)) return schedulingWindows(destination);
+  const zone = request.timeZone ?? deviceTimeZone();
+  return schedulingWindows(
+    createQueueWindow(
+      dayLabel(request.practiceDate, zone),
+      zone,
+      request.now ?? new Date()
+    )
+  );
+}
+
 /** Preview and write share the exact same window, sibling and history rules. */
 function readQueueInputs(
   db: SqliteDatabase,
@@ -380,9 +406,9 @@ function readQueueInputs(
   const markers = readEmptyWindows(request.userId, request.repertoireId);
   const summaries = summarizeWindows(allRows, markers);
   const window = resolveDestination(request, action, summaries, markers);
-  const windows = schedulingWindows(window);
+  const windows = candidateWindows(request, action, window);
   const { candidates, snapshot } = readCandidates(db, request, windows);
-  const start = normalizePracticeTimestamp(windows.startTs);
+  const start = normalizePracticeTimestamp(window.windowStartUtc);
   const windowRows = allRows.filter(
     (row) => normalizePracticeTimestamp(row.windowStartUtc) === start
   );
@@ -437,16 +463,16 @@ function readQueueInputs(
       .filter((row) => draftEntries.has(row.id))
       .map((row) => row.tuneRef)
   );
-  const excluded = practicedInWindow(db, request, windows);
+  const finished = practicedInWindow(db, request, windows);
   for (const row of windowRows)
-    if (row.completedAt !== null) excluded.add(row.tuneRef);
-  for (const tuneId of drafts) excluded.add(tuneId);
-  if (
-    action.kind === "add-more" ||
-    (action.kind === "combined" && action.operation === "more")
-  )
-    for (const row of windowRows)
-      if (!row.active && row.outcome === "skip") excluded.add(row.tuneRef);
+    if (row.completedAt !== null) finished.add(row.tuneRef);
+  const removed = new Set(
+    windowRows
+      .filter((row) => !row.active && row.outcome === "skip")
+      .map((row) => row.tuneRef)
+  );
+  const excluded = new Set([...finished, ...drafts]);
+  if (addsMore(action)) for (const tuneId of removed) excluded.add(tuneId);
   const existing = new Set(active.map((row) => row.tuneRef));
   const siblings = new Set(
     siblingRows
@@ -471,6 +497,8 @@ function readQueueInputs(
     stamp,
     drafts,
     ratings,
+    finished,
+    removed,
     excluded,
     siblings,
     reopening,
@@ -533,6 +561,8 @@ function combinedOptions(
     window,
     reopening,
     saved,
+    finished: inputs.finished,
+    removed: inputs.removed,
     options: orderGoalCandidates(
       candidates.filter((c) => available.has(c.tuneId))
     ).map((c) => {

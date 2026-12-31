@@ -56,6 +56,7 @@ import {
   readShortName,
   saveShortName,
 } from "../../lib/utils/combined-queue-storage";
+import { getPracticeDate } from "../../lib/utils/practice-date";
 import { deviceTimeZone } from "../../lib/utils/practice-day";
 import { useInstrumentQueue } from "./useInstrumentQueue";
 
@@ -458,7 +459,7 @@ function CombinedPractice(
       const result = await buildCombinedQueue(db, {
         userId: owner,
         instruments: queues,
-        date: new Date(),
+        date: getPracticeDate(),
         zone: deviceTimeZone(),
         current: () => current() && !workspace.paused,
         limit: target,

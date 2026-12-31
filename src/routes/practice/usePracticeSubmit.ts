@@ -25,7 +25,7 @@ import {
   sameQueueDestination,
 } from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
-import type { QueueWindow } from "../../lib/utils/practice-day";
+import { deviceTimeZone, type QueueWindow } from "../../lib/utils/practice-day";
 import { runInOrder } from "../../lib/utils/run-in-order";
 
 export interface PracticeSubmitProps {
@@ -316,7 +316,9 @@ export function usePracticeSubmit(
 
   const handleAddTunes = async (count: number, window: QueueWindow) => {
     const isCurrent = props.captureQueueSelection();
+    // Capture the day and its zone together, before the first await.
     const practiceDate = getPracticeDate();
+    const timeZone = deviceTimeZone();
     const db = props.localDb();
     const repertoireId = props.currentRepertoireId();
 
@@ -340,7 +342,7 @@ export function usePracticeSubmit(
     try {
       const result = await runGoalQueueCommand(
         db,
-        { userId, repertoireId, practiceDate, window },
+        { userId, repertoireId, practiceDate, timeZone, window },
         {
           kind: "add-more",
           count,
