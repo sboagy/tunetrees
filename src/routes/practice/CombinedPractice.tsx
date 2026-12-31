@@ -56,6 +56,7 @@ import {
   readShortName,
   saveShortName,
 } from "../../lib/utils/combined-queue-storage";
+import { getPracticeDate } from "../../lib/utils/practice-date";
 import { deviceTimeZone } from "../../lib/utils/practice-day";
 import { useInstrumentQueue } from "./useInstrumentQueue";
 
@@ -455,22 +456,26 @@ function CombinedPractice(
             )
           );
       for (const q of queues) checkDestination(db, owner, q);
+      const showPlan = (result: Pick<CombinedSession, "queues" | "plan">) => {
+        for (const q of result.queues)
+          find(q.repertoireId)!.unstarted = q.unstarted;
+        setPlan(result.plan);
+        setLimit(target);
+      };
       const result = await buildCombinedQueue(db, {
         userId: owner,
         instruments: queues,
-        date: new Date(),
+        date: getPracticeDate(),
         zone: deviceTimeZone(),
         current: () => current() && !workspace.paused,
         limit: target,
         preferred: props.preferred,
         operation: more ? "more" : "refresh",
         keep,
+        onMoreSaveFailure: showPlan,
       });
       if (!current()) return;
-      for (const q of result.queues)
-        find(q.repertoireId)!.unstarted = q.unstarted;
-      setPlan(result.plan);
-      setLimit(target);
+      showPlan(result);
       toast.success(
         more
           ? `${result.plan.size - prior.size} tunes added.`

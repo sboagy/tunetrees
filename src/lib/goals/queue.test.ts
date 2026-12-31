@@ -24,6 +24,7 @@ import {
   readQueueWindows,
   sameQueueDestination,
 } from "../services/practice-queue";
+import { createQueueWindow, type QueueWindow } from "../utils/practice-day";
 import {
   readEmptyWindows,
   readSelection,
@@ -414,8 +415,8 @@ describe("goal-aware daily queue", () => {
     const result = await run({ kind: "add-more", count: 2 });
     expect(ids(result)).toEqual(["a", "recent", "old"]);
     expect(result.rows.slice(1).map((row) => row.selectionReason)).toEqual([
-      "manual",
-      "manual",
+      "recent_overdue",
+      "old_overdue",
     ]);
   });
   it("manual additions honor a selected older queue rather than the latest window", async () => {
@@ -962,5 +963,246 @@ describe("whole-queue deletion", () => {
     await review(target).proceed();
     expect(windows()).toEqual([current]);
     expect(readSelection("owner", "rep")?.manual).toBe(true);
+  });
+});
+
+describe("Add More candidates follow device today", () => {
+  const monday = createQueueWindow("2026-11-16", "UTC", new Date(stamp));
+  const thursday = "2026-11-19T12:00:00Z";
+  const on = (window: QueueWindow, now: string, timeZone = "UTC") => ({
+    ...request,
+    window,
+    timeZone,
+    practiceDate: new Date(now),
+    now: new Date(now),
+  });
+  const addMore = (
+    window: QueueWindow,
+    count: number,
+    now = thursday,
+    timeZone = "UTC"
+  ) =>
+    runGoalQueueCommand(
+      db,
+      on(window, now, timeZone),
+      { kind: "add-more", count },
+      () => true
+    );
+  /** Start a queue holding one tune, before the other candidates exist. */
+  async function retain(window = monday, now = stamp) {
+    settings(recall, { minimum: 0, maximum: 1, delinquencyDays: 1 });
+    add("kept", window.windowStartUtc);
+    return updateGoalPracticeQueue(db, on(window, now));
+  }
+  beforeEach(() => localStorage.clear());
+
+  it("ranks today's due work first and leaves the retained queue unchanged", async () => {
+    const before = await retain();
+    expect(ids(before)).toEqual(["kept"]);
+    add("future", "2026-11-21T12:00:00Z");
+    add("new", null);
+    // Due inside Monday's window, so this would lead if Monday still ranked it.
+    add("old", "2026-11-16T18:00:00Z");
+    add("recent", "2026-11-18T12:00:00Z");
+    add("today", "2026-11-19T18:00:00Z");
+    const result = await addMore(monday, 5);
+    expect(ids(result)).toEqual([
+      "kept",
+      "today",
+      "recent",
+      "old",
+      "new",
+      "future",
+    ]);
+    expect(result.rows[0]).toEqual(before.rows[0]);
+    expect(result.rows.map((row) => row.orderIndex)).toEqual([
+      0, 1, 2, 3, 4, 5,
+    ]);
+    for (const row of result.rows)
+      expect(row).toMatchObject({
+        queueDate: "2026-11-16",
+        queueTimeZone: "UTC",
+        windowStartUtc: monday.windowStartUtc,
+        windowEndUtc: monday.windowEndUtc,
+        generatedAt: monday.createdAt,
+      });
+    expect(
+      (await updateGoalPracticeQueue(db, on(monday, thursday))).rows
+    ).toEqual(result.rows);
+  });
+  it("measures each goal's overdue limit from today and respects automatic-new", async () => {
+    await retain();
+    settings(recall, {
+      minimum: 0,
+      maximum: 1,
+      delinquencyDays: 1,
+      autoNew: false,
+    });
+    settings(fluency, { maximum: 1, delinquencyDays: 7 });
+    add("new", null);
+    add("recall-old", "2026-11-17T12:00:00Z");
+    add("fluency-recent", "2026-11-17T12:00:00Z", fluency);
+    expect(ids(await addMore(monday, 5))).toEqual([
+      "kept",
+      "fluency-recent",
+      "recall-old",
+    ]);
+  });
+  it("tops up an empty retained queue with today's due work", async () => {
+    await runGoalQueueCommand(
+      db,
+      on(monday, stamp),
+      { kind: "load" },
+      () => true
+    );
+    add("new", null);
+    add("today", thursday);
+    const result = await addMore(monday, 1);
+    expect(ids(result)).toEqual(["today"]);
+    expect(result.rows[0].windowStartUtc).toBe(monday.windowStartUtc);
+  });
+  it("skips tunes practiced today, but not one last practiced on the queue's day", async () => {
+    await retain();
+    add("today", null);
+    history("today", "2026-11-19T18:00:00Z", "2026-11-19T08:00:00Z");
+    add("monday", null);
+    history("monday", "2026-11-19T18:00:00Z", "2026-11-16T08:00:00Z");
+    expect(ids(await addMore(monday, 5))).toEqual(["kept", "monday"]);
+    const manual = await runGoalQueueCommand(
+      db,
+      on(monday, thursday),
+      { kind: "manual", tuneIds: ["today"] },
+      () => true
+    );
+    expect(ids(manual)).toEqual(["kept", "monday", "today"]);
+  });
+  it("still skips completed, removed, drafted and same-date sibling tunes that are due today", async () => {
+    await retain();
+    const inMonday = { ...monday, generatedAt: monday.createdAt };
+    for (const id of ["done", "removed", "draft", "sibling", "free"])
+      add(id, thursday);
+    queue("done", { ...inMonday, completedAt: stamp, active: 0 });
+    queue("removed", { ...inMonday, active: 0, outcome: "skip" });
+    queue("draft", { ...inMonday, active: 0 });
+    queue("sibling", {
+      ...createQueueWindow("2026-11-16", "Europe/Paris", new Date(stamp)),
+      generatedAt: "2026-11-16T08:00:00Z",
+    });
+    db.insert(tableTransientData)
+      .values({
+        queueEntryId: "q-draft",
+        userId: "owner",
+        repertoireId: "rep",
+        tuneId: "draft",
+        recallEval: "good",
+      })
+      .run();
+    const drafts = db.select().from(tableTransientData).all();
+    expect((await addMore(monday, 5)).addedTuneIds).toEqual(["free"]);
+    expect(db.select().from(tableTransientData).all()).toEqual(drafts);
+    expect(
+      db
+        .select()
+        .from(dailyPracticeQueue)
+        .all()
+        .find((r) => r.id === "q-done")
+    ).toMatchObject({ active: 0, completedAt: stamp });
+  });
+  it("keeps Refresh on the queue's own day", async () => {
+    await retain();
+    add("today", thursday);
+    const result = await runGoalQueueCommand(
+      db,
+      on(monday, thursday),
+      { kind: "refresh" },
+      () => true
+    );
+    expect(ids(result)).toEqual(["kept"]);
+  });
+  it("ranks for the device's day in a queue that is ahead after travel", async () => {
+    const sydney = createQueueWindow(
+      "2026-11-17",
+      "Australia/Sydney",
+      new Date("2026-11-16T14:00:00Z")
+    );
+    await retain(sydney, "2026-11-16T14:00:00Z");
+    // Monday in Los Angeles runs from 08:00Z Monday to 08:00Z Tuesday.
+    add("tomorrow", "2026-11-17T10:00:00Z");
+    add("today", "2026-11-16T10:00:00Z");
+    add("practiced", "2026-11-16T10:00:00Z");
+    history("practiced", "2026-11-18T00:00:00Z", "2026-11-16T09:00:00Z");
+    const result = await addMore(
+      sydney,
+      5,
+      "2026-11-16T20:00:00Z",
+      "America/Los_Angeles"
+    );
+    expect(ids(result)).toEqual(["kept", "today", "tomorrow"]);
+    expect(result.rows[1]).toMatchObject({
+      queueDate: "2026-11-17",
+      queueTimeZone: "Australia/Sydney",
+      windowStartUtc: sydney.windowStartUtc,
+    });
+  });
+  it.each([
+    {
+      day: "23-hour spring day",
+      zone: "America/New_York",
+      now: "2026-03-08T16:00:00Z",
+      eve: "2026-03-08T04:59:59Z",
+      start: "2026-03-08T05:00:00Z",
+      last: "2026-03-09T03:59:59Z",
+      end: "2026-03-09T04:00:00Z",
+    },
+    {
+      day: "25-hour autumn day",
+      zone: "America/New_York",
+      now: "2026-11-01T17:00:00Z",
+      eve: "2026-11-01T03:59:59Z",
+      start: "2026-11-01T04:00:00Z",
+      last: "2026-11-02T04:59:59Z",
+      end: "2026-11-02T05:00:00Z",
+    },
+    {
+      day: "day ahead of UTC",
+      zone: "Asia/Tokyo",
+      now: "2026-11-19T01:00:00Z",
+      eve: "2026-11-18T14:59:59Z",
+      start: "2026-11-18T15:00:00Z",
+      last: "2026-11-19T14:59:59Z",
+      end: "2026-11-19T15:00:00Z",
+    },
+  ])(
+    "uses local midnight for a $day",
+    async ({ zone, now, eve, start, last, end }) => {
+      const retained = createQueueWindow("2026-01-05", "UTC", new Date(stamp));
+      await retain(retained, "2026-01-05T12:00:00Z");
+      add("tomorrow", end);
+      add("new", null);
+      add("overdue", eve);
+      add("played-last-night", last);
+      history("played-last-night", last, eve);
+      add("played-at-midnight", last);
+      history("played-at-midnight", last, start);
+      add("played-late", last);
+      history("played-late", last, last);
+      expect((await addMore(retained, 9, now, zone)).addedTuneIds).toEqual([
+        "played-last-night",
+        "overdue",
+        "new",
+        "tomorrow",
+      ]);
+    }
+  );
+  it("retries only the save when the day changes after a failed Add More", async () => {
+    await retain();
+    add("today", thursday);
+    add("friday", "2026-11-20T12:00:00Z");
+    vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk full"));
+    await expect(addMore(monday, 1)).rejects.toThrow(/saving it failed/);
+    const before = db.select().from(dailyPracticeQueue).all();
+    const retried = await addMore(monday, 1, "2026-11-20T12:00:00Z");
+    expect(retried.addedTuneIds).toEqual(["today"]);
+    expect(db.select().from(dailyPracticeQueue).all()).toEqual(before);
   });
 });
