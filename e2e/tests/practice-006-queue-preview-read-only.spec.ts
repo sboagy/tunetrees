@@ -116,6 +116,8 @@ async function expectRatedQueue(page: Page) {
 
 test.describe("PRACTICE-006: Read-only queue preview", () => {
   test.use({ timezoneId: "UTC" });
+  // Both flows include remote fixture setup and a complete sync after the action.
+  test.describe.configure({ timeout: 120_000 });
 
   test("previewing a future date leaves saved work and sync untouched", async ({
     page,
@@ -126,7 +128,6 @@ test.describe("PRACTICE-006: Read-only queue preview", () => {
     storageState,
     baseURL,
   }, testInfo) => {
-    test.setTimeout(120_000);
     const mobile = testInfo.project.name === "Mobile Chrome";
     const { repertoireId } = testUser;
     const practice = new TuneTreesPage(page);
@@ -214,12 +215,19 @@ test.describe("PRACTICE-006: Read-only queue preview", () => {
 
     await setOfflineForTest(context, true);
     try {
+      // Test API reads otherwise call Supabase Auth, which requires a network.
+      // Use the fixture identity only for offline SQLite inspection.
+      await page.evaluate(
+        (id) => window.__ttTestApi!.setTestUserId(id),
+        testUser.userId
+      );
       await selectDate(page, future);
       await expectReadOnlyPreview(page, mobile);
       expect(await readWork(page)).toEqual(local);
       expect(await unsentPracticeChanges(page)).toEqual([]);
     } finally {
       await setOfflineForTest(context, false);
+      await page.evaluate(() => window.__ttTestApi!.clearTestUserId());
     }
     await runTestHook(page, "__forceSyncUpForTest");
     await waitForSync(page);
