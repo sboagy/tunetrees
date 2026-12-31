@@ -279,10 +279,26 @@ describe("per-tune FSRS fuzz identity", () => {
       new Set(["2026-12-11T12:00:00.000Z"])
     );
   });
-  it("does not fuzz learning steps or the next-day minimum", async () => {
-    const results = await scheduleAll((tune) => firstReview(tune, "good"));
+  // The next-day minimum alone could hide a fuzzed learning step.
+  it.each([
+    ["with the next-day minimum", false, "2026-11-17T13:00:00.000Z"],
+    ["with same-day reviews", true, "2026-11-16T12:10:00.000Z"],
+  ])("does not fuzz learning steps %s", async (_label, sameDay, due) => {
+    const results = await scheduleAll((tune) => {
+      const input = firstReview(tune, "good");
+      if (input.config.scheduler.id !== "builtin:fsrs6")
+        throw new Error("Expected FSRS");
+      input.config.scheduler.allowSameDayReviews = sameDay;
+      return input;
+    });
     expect(new Set(results.map((result) => result.due))).toEqual(
-      new Set(["2026-11-17T13:00:00.000Z"])
+      new Set([due])
     );
+    for (const result of results)
+      expect(JSON.parse(result.schedulerState)).toMatchObject({
+        learningSteps: 1,
+        scheduledDays: 0,
+        status: 1,
+      });
   });
 });
