@@ -73,6 +73,19 @@ npm run test:e2e:report     # HTML report
 - CI auto-seeds DB, runs with retries/workers per `playwright.config.ts`.
 - Artifacts (report, screenshots, videos) stored under `playwright-report/` and CI artifacts.
 
+## Chromium in the macOS Codex sandbox
+
+For authorized local Chromium runs, set `TT_E2E_SINGLE_PROCESS=1` on the command only. This reduces process isolation, so keep it out of global settings and CI. Without it, macOS can deny Chromium's `MachPortRendezvousServer` registration before any test runs.
+
+Use the Codex loopback proxy (`HTTP_PROXY`) and existing development services. Confirm `CODEX_SANDBOX` is set and `CI` is unset so Playwright disables server startup. If a prerequisite is missing, stop and report it.
+
+```sh
+TT_E2E_SINGLE_PROCESS=1 ./e2e-with-tee.sh -- \
+  --workers=1 \
+  --retries=0 \
+  e2e/tests/flashcard-001-basic-navigation.spec.ts:32:5
+```
+
 ## Test Data & Auth
 
 - Per-worker users: bob, alice, dave, eve, frank, grace, henry, iris (see `helpers/test-users.ts`).

@@ -1455,6 +1455,47 @@ describe("atomic goal practice submission", () => {
     expect(drafts()).toEqual([]);
   });
 
+  it("submits Practice Again on a completed entry that Add More skipped", async () => {
+    await submit([await item()]);
+    const [first] = events();
+    const completed = queue();
+    const more = await updateGoalPracticeQueue(
+      db,
+      {
+        userId: "owner",
+        repertoireId: "rep",
+        practiceDate: new Date(first.practiced as string),
+        timeZone: "UTC",
+        window: {
+          queueDate: "2026-11-16",
+          queueTimeZone: null,
+          windowStartUtc: stamp,
+          windowEndUtc: "2026-11-17T12:00:00Z",
+          tzOffsetMinutesSnapshot: null,
+          createdAt: stamp,
+        },
+      },
+      { kind: "add-more", count: 1 }
+    );
+    expect(more.addedTuneIds).toEqual([]);
+    await stageGoalPracticeEvaluation(
+      db,
+      {
+        queueEntryId: "queue-tune",
+        userId: "owner",
+        repertoireId: "rep",
+        tuneId: "tune",
+        evaluationId: "again",
+        practiced: new Date("2026-11-16T18:00:00Z"),
+      },
+      () => true
+    );
+    await submit(capture());
+    expect(events()).toHaveLength(2);
+    expect(queue()?.id).toBe(completed?.id);
+    expect(db.select().from(dailyPracticeQueue).all()).toHaveLength(1);
+  });
+
   describe("explicit goal plugin integration", () => {
     let runtime: QuickJSAsyncRuntime;
     const script = `

@@ -26,7 +26,7 @@ import {
   sameQueueDestination,
 } from "../../lib/services/practice-queue";
 import { getPracticeDate } from "../../lib/utils/practice-date";
-import type { QueueWindow } from "../../lib/utils/practice-day";
+import { deviceTimeZone, type QueueWindow } from "../../lib/utils/practice-day";
 import { runInOrder } from "../../lib/utils/run-in-order";
 
 export interface PracticeSubmitProps {
@@ -109,23 +109,36 @@ async function refreshStaleEvaluations(
 export function usePracticeSubmit(
   props: PracticeSubmitProps
 ): PracticeSubmitState {
-  const [lastAgain, setLastAgain] = createSignal<{
+  type QueueMessage = {
     message: string;
     source: string;
     db: SqliteDatabase;
     owner: string;
     repertoire: string;
-  }>();
-  const againNotice = () => {
-    const saved = lastAgain();
+  };
+  const [lastAgain, setLastAgain] = createSignal<QueueMessage>();
+  const [failure, setFailure] = createSignal<QueueMessage>();
+  function messageForSelection(saved?: QueueMessage) {
     return saved?.db === props.localDb() &&
       saved.owner === props.userId() &&
       saved.repertoire === props.currentRepertoireId() &&
       saved.source === props.selectedWindow()?.windowStartUtc
       ? saved.message
       : "";
-  };
-  const [submitError, setSubmitError] = createSignal("");
+  }
+  const againNotice = () => messageForSelection(lastAgain());
+  const submitError = () => messageForSelection(failure());
+  function setSubmitError(message: string) {
+    const db = props.localDb();
+    const owner = props.userId();
+    const repertoire = props.currentRepertoireId();
+    const source = props.selectedWindow()?.windowStartUtc;
+    setFailure(
+      message && db && owner && repertoire && source
+        ? { message, db, owner, repertoire, source }
+        : undefined
+    );
+  }
   const [recoveryState, setRecoveryState] = createSignal<{
     error: GoalPracticeRecoveryError;
     current: () => boolean;
@@ -322,7 +335,9 @@ export function usePracticeSubmit(
 
   const handleAddTunes = async (count: number, window: QueueWindow) => {
     const isCurrent = props.captureQueueSelection();
+    // Capture the day and its zone together, before the first await.
     const practiceDate = getPracticeDate();
+    const timeZone = deviceTimeZone();
     const db = props.localDb();
     const repertoireId = props.currentRepertoireId();
 
@@ -346,7 +361,7 @@ export function usePracticeSubmit(
     try {
       const result = await runGoalQueueCommand(
         db,
-        { userId, repertoireId, practiceDate, window },
+        { userId, repertoireId, practiceDate, timeZone, window },
         {
           kind: "add-more",
           count,

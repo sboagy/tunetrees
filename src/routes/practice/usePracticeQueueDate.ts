@@ -96,7 +96,22 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     if (context?.owner && context.repertoire)
       saveSelection(context.owner, context.repertoire, window, manual);
   }
-  function refreshQueueWindowState() {
+  // SQLite exposes a new queue before its device save finishes. A sync refresh
+  // in that gap must not promote the preview and invalidate the Start command.
+  let startingPreview: Selection | undefined;
+  function guardPreviewStart<T>(date: string, start: () => Promise<T>) {
+    return async () => {
+      const current = selection();
+      if (current.kind !== "preview" || current.date !== date) return start();
+      startingPreview = current;
+      try {
+        return await start();
+      } finally {
+        startingPreview = undefined;
+      }
+    };
+  }
+  function refreshQueueWindowState(announceArrival = true) {
     const db = props.localDb(),
       owner = props.userId(),
       repertoire = props.currentRepertoireId();
@@ -119,11 +134,13 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       setWindows(all);
       const s = selection();
       if (!changed && s.kind === "preview") {
+        if (announceArrival && s === startingPreview) return;
         const arrived = defaultQueueForDate(all, s.date);
         if (arrived) {
           version++;
           open(arrived, true);
-          toast.info("The practice queue for this date is now available.");
+          if (announceArrival)
+            toast.info("The practice queue for this date is now available.");
         }
         return;
       }
@@ -181,8 +198,18 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       setManual(true);
     }
   }
+  /** A combined view replaces the preview. Only a matching Start opens its date. */
+  function leavePreviewForCombined(started?: QueueWindow) {
+    const current = selection();
+    if (current.kind !== "preview") return;
+    beginNavigation();
+    batch(() => {
+      if (current.date !== started?.queueDate) setSelection({ kind: "none" });
+      refreshQueueWindowState(false);
+    });
+  }
   function selectStarted(window: QueueWindow) {
-    refreshQueueWindowState();
+    refreshQueueWindowState(false);
     const found = windows().find(
       (w) => utc(w.windowStartUtc) === utc(window.windowStartUtc)
     );
@@ -245,7 +272,9 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     // The resource owns summary-read errors and exposes them to the Latest recovery UI.
     refetchQueueWindows: refetch,
     setManualDate,
+    guardPreviewStart,
     selectStarted,
+    leavePreviewForCombined,
     captureQueueSelection,
     selectLatestQueueDate,
     refreshQueueWindowState,

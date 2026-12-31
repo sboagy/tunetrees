@@ -82,7 +82,14 @@ An explicit scheduled date takes precedence over the latest event's due date.
 Retained completed, staged and manual allocations count against the goal's budget.
 Refresh preserves completed/staged work. Add More and manual additions are explicit
 user requests handled by the same queue service, rather than silently increasing
-automatic minima. Changing a goal preserves history and due dates and does not
+automatic minima. Add More ranks candidates by the device's current local day and
+skips tunes already practiced that day. For an individual queue, new entries go
+to the latest-created window for the selected date, even when an older duplicate
+is open. Its date, time zone and existing allocation order stay fixed. Load and
+Refresh rank by the queue's own day. Combined Add More checks practice across
+participating repertoires. A tune added with Add to Review after that practice
+remains eligible. Pins and automatic picks do not grant this override.
+Changing a goal preserves history and due dates and does not
 add an absent tune to the queue; incompatible drafts are cleared.
 
 Sources: [`queue-allocation.ts`](../../src/lib/goals/queue-allocation.ts),
