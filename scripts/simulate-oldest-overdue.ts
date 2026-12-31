@@ -8,7 +8,7 @@
  * policies and the practice calendar are modelled here. Nothing is persisted.
  *
  * Run through Vite, which the combined-queue import chain requires:
- *   node --input-type=module -e "const { runnerImport } = await import('vite'); await runnerImport('./scripts/simulate-oldest-overdue.ts')"
+ *   node --input-type=module -e "const { runnerImport } = await import('vite'); await runnerImport('./scripts/simulate-oldest-overdue.ts', { resolve: { alias: { '@': process.cwd() + '/src' } } })"
  *
  * Parts: policies and allocation, arrival-stream model, closed-loop FSRS model,
  * single-queue state checks, then the report.
@@ -46,7 +46,14 @@ const floor10: Policy = {
 };
 const ceil10: Policy = { name: "ceil(10%)", quota: (m) => Math.ceil(m / 10) };
 const floor20: Policy = { name: "floor(20%)", quota: (m) => Math.floor(m / 5) };
-const policies = [current, fixed1, fixed2, floor10, ceil10, floor20];
+/** The rule recommended by the investigation. Not approved or implemented. */
+const proposed: Policy = {
+  name: "Proposed",
+  quota: (m) => (m < 5 ? 0 : Math.max(1, Math.floor(m / 10))),
+};
+const policies = [current, fixed1, fixed2, floor10, ceil10, floor20, proposed];
+// At a maximum of 10, the proportional rules equal Fixed 1 or Fixed 2.
+const atTen = [current, fixed1, fixed2];
 
 // ------------------------------------------------------- dates and helpers
 
@@ -117,8 +124,7 @@ function allocate(
   const heldOld = new Map<string, number>();
   for (const row of held) {
     used.set(row.goalId, (used.get(row.goalId) ?? 0) + 1);
-    if (row.old)
-      heldOld.set(row.goalId, (heldOld.get(row.goalId) ?? 0) + Number(true));
+    if (row.old) heldOld.set(row.goalId, (heldOld.get(row.goalId) ?? 0) + 1);
   }
   const reserved: ClassifiedGoalCandidate[] = [];
   const reservedCount = new Map<string, number>();
@@ -431,8 +437,14 @@ const scenarios: [string, Scenario][] = [
   ["A. Daily, 7 due/day", { sources: [stream(7)] }],
   ["B. Daily, 10 due/day", { sources: [stream(10)] }],
   ["C. Daily, 13 due/day", { sources: [stream(13)] }],
-  ["D. Every 3rd day, 3 due/day", { sources: [stream(3)], practices: every(3) }],
-  ["E. Every 3rd day, 4 due/day", { sources: [stream(4)], practices: every(3) }],
+  [
+    "D. Every 3rd day, 3 due/day",
+    { sources: [stream(3)], practices: every(3) },
+  ],
+  [
+    "E. Every 3rd day, 4 due/day",
+    { sources: [stream(4)], practices: every(3) },
+  ],
   ["F. Weekly, 2 due/day", { sources: [stream(2)], practices: every(7) }],
   [
     "G. Days 0–13 missed, 5 due/day",
@@ -458,7 +470,7 @@ table(
     "Largest queue",
   ],
   scenarios.flatMap(([name, scenario]) =>
-    policies.map((policy) => {
+    atTen.map((policy) => {
       const r = simulate(scenario, policy).get("goal")!;
       return [
         name,
@@ -535,7 +547,7 @@ table(
     "Oldest waiting (days)",
     "Played on due day",
   ],
-  [current, fixed1, floor10, ceil10, floor20].flatMap((policy) => {
+  [current, fixed1, ceil10, floor20, proposed].flatMap((policy) => {
     const results = simulate(twoGoals, policy);
     return twoGoals.sources.map((s) => {
       const r = results.get(s.goalId)!;
@@ -571,7 +583,7 @@ table(
       [3, 4],
     ] as const
   ).flatMap(([count, arrivals]) =>
-    [current, floor10, floor20].flatMap((policy) =>
+    atTen.flatMap((policy) =>
       (policy === current ? [false] : [false, true]).map((reserve) => {
         const results = simulate(
           {
@@ -631,12 +643,7 @@ checks.push([
   "9 retained manual rows",
   `${mix(allocate(candidates, fixed2, manual).selected)} added`,
 ]);
-const sibling = allocate(
-  candidates,
-  fixed2,
-  [],
-  new Set(["old-00", "old-01"])
-);
+const sibling = allocate(candidates, fixed2, [], new Set(["old-00", "old-01"]));
 checks.push([
   "Two oldest reserved by a same-date sibling window",
   `reserves ${sibling.reserved.map((r) => r.tuneId).join(", ")}`,
@@ -673,7 +680,7 @@ for (const [size, label, practices] of [
   [1500, "daily", () => true],
   [600, "every 3rd day", every(3)],
 ] as const) {
-  for (const policy of [current, floor10, floor20]) {
+  for (const policy of atTen) {
     const r = await simulateFsrs(size, policy, practices);
     fsrsRows.push([
       `${size}, ${label}`,
