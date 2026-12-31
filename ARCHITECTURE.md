@@ -566,7 +566,9 @@ these effective choices and the goal-aware staging/Submit boundaries.
 For plugins, the staged calculation hash binds the current input fingerprints
 and checked event content. Submit verifies that receipt and commits the reviewed
 result without executing the script again, allowing nondeterministic plugins.
-Built-in schedulers retain their calculation replay check. The shared
+Built-in schedulers retain their calculation replay check. A stale batch commits
+nothing; recovery recalculates only the drafts whose calculation inputs changed,
+so other reviewed results are kept. The shared
 `practice-event-content.ts` canonicalization also governs exact event retries.
 
 The #426 domain foundation lives in `src/lib/goals`: `builtins.ts` holds the
