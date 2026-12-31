@@ -76,6 +76,37 @@ function mark(t: number, kind = "beat") {
   click(`add-${kind}-button`);
 }
 
+it("locks saved marks until the video timeline has been restored", async () => {
+  await open();
+  mark(3);
+  const id = snapshot().regions[0].id;
+  cleanup();
+  render(() => <YouTubePracticePlayer track={track} video={video} />);
+  const disabled = () =>
+    ["rename", "type", "remove"].map((action) =>
+      button(`region-${action}-${id}`).hasAttribute("disabled")
+    );
+  expect(disabled()).toEqual([true, true, true]);
+  await waitFor(() => expect(disabled()).toEqual([false, false, false]));
+});
+
+it("returns focus to the invoking mark or a surviving action after deletion", async () => {
+  await open();
+  mark(3);
+  const remove = button(`region-remove-${snapshot().regions[0].id}`);
+  fireEvent.click(remove);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(document.activeElement).toBe(remove));
+  fireEvent.click(remove);
+  fireEvent.keyDown(document, { key: "Escape" });
+  await waitFor(() => expect(document.activeElement).toBe(remove));
+  fireEvent.click(remove);
+  fireEvent.click(screen.getByRole("button", { name: "Delete annotation" }));
+  await waitFor(() =>
+    expect(document.activeElement).toBe(button("add-region-button"))
+  );
+});
+
 it("keeps the same fractional section through rename, retyping, zoom, resize and reopening", async () => {
   let width = 980;
   const draw = vi.fn();

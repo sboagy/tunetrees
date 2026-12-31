@@ -1033,12 +1033,20 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const [deletion, setDeletion] = createSignal<StoredAudioRegion[]>([]);
-  function requestRemoval(ids: readonly string[]) {
-    if (frozen() || deletion().length) return;
+  const editsDisabled = () => frozen() || !isReady();
+  let addLoopButton: HTMLButtonElement | undefined;
+  let deletionTrigger: Element | null;
+  function requestRemoval(
+    ids: readonly string[],
+    trigger = document.activeElement
+  ) {
+    if (editsDisabled() || deletion().length) return;
+    deletionTrigger = trigger;
     const selected = new Set(ids);
     setDeletion(regions().filter((item) => selected.has(item.id)));
   }
-  const removeSelectedRegions = () => requestRemoval([...selectedRegionIds()]);
+  const removeSelectedRegions = (trigger = document.activeElement) =>
+    requestRemoval(selectedRegionIds(), trigger);
   function removalMessage() {
     const names = deletion()
       .map((item) => `“${getRegionDisplayLabel(item)}”`)
@@ -1047,7 +1055,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     return `This permanently removes ${names} from ${props.track.referenceTitle}${scope}. This cannot be undone.`;
   }
   function confirmRemoval() {
-    if (frozen()) return;
+    if (editsDisabled()) {
+      setDeletion([]);
+      return;
+    }
     const ids = new Set(deletion().map((item) => item.id));
     setDeletion([]);
     for (const region of regionsPlugin?.getRegions() ?? []) {
@@ -1147,6 +1158,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     regionId: string,
     nextKind: Extract<AudioAnnotationKind, "beat" | "measure" | "section">
   ) => {
+    if (editsDisabled()) return;
     const region =
       regionsPlugin
         ?.getRegions()
@@ -1176,6 +1188,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const renameRegionById = (regionId: string) => {
+    if (editsDisabled()) return;
     const currentRegion = regions().find(
       (candidate) => candidate.id === regionId
     );
@@ -1717,6 +1730,13 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           confirmText={
             deletion().length === 1 ? "Delete annotation" : "Delete annotations"
           }
+          returnFocus={() =>
+            deletionTrigger instanceof HTMLElement &&
+            deletionTrigger.isConnected &&
+            !deletionTrigger.matches(":disabled, body")
+              ? deletionTrigger
+              : addLoopButton
+          }
           onCancel={() => setDeletion([])}
           onConfirm={confirmRemoval}
         />
@@ -1957,8 +1977,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
             </For>
             <Button
               type="button"
-              onClick={removeSelectedRegions}
-              disabled={selectedRegionIds().length === 0}
+              onClick={(event) => removeSelectedRegions(event.currentTarget)}
+              disabled={editsDisabled() || selectedRegionIds().length === 0}
               variant="destructive-ghost"
               aria-label="Remove Selected"
               title="Remove Selected"
@@ -1972,6 +1992,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           <div class="flex items-center gap-1 whitespace-nowrap text-xs @[28rem]/tools:gap-2">
             <Button
               type="button"
+              ref={addLoopButton}
               onClick={() => addAnnotation("loop")}
               disabled={Boolean(video && !isReady())}
               variant="outline"
@@ -2189,6 +2210,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                           }
                         >
                           <select
+                            disabled={editsDisabled()}
                             aria-label={`Type of ${getRegionDisplayLabel(region)}`}
                             value={kind}
                             onPointerDown={(event) => event.stopPropagation()}
@@ -2202,7 +2224,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                                 >
                               )
                             }
-                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            class="disabled:opacity-50 h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                             data-testid={`audio-player-region-type-${region.id}`}
                           >
                             <option value="beat">Beat</option>
@@ -2219,7 +2241,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                               event.stopPropagation();
                               renameRegionById(region.id);
                             }}
-                            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                            class="disabled:opacity-50 inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                            disabled={editsDisabled()}
                             data-testid={`audio-player-region-rename-${region.id}`}
                           >
                             <span class="sr-only">Rename mark or region</span>
@@ -2231,9 +2254,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => {
                               event.stopPropagation();
-                              requestRemoval([region.id]);
+                              requestRemoval([region.id], event.currentTarget);
                             }}
-                            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                            class="disabled:opacity-50 inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                            disabled={editsDisabled()}
                             data-testid={`audio-player-region-remove-${region.id}`}
                           >
                             <span class="sr-only">Delete mark or region</span>

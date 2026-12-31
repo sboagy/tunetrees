@@ -31,6 +31,8 @@ interface ConfirmDialogProps {
   isOpen: boolean;
   /** Keep confirmations inside an enclosing native modal. */
   mount?: HTMLElement;
+  /** Choose a surviving focus target after the dialog unmounts. */
+  returnFocus?: () => HTMLElement | undefined;
   /** Dialog title */
   title: string;
   /** Dialog message/content */
@@ -76,6 +78,13 @@ export const ConfirmDialog: Component<ConfirmDialogProps> = (props) => {
     >
       <AlertDialogContent
         mount={props.mount}
+        onCloseAutoFocus={(event) => {
+          const target = props.returnFocus?.();
+          if (target?.isConnected) {
+            event.preventDefault();
+            target.focus();
+          }
+        }}
         onOpenAutoFocus={(e) => {
           e.preventDefault();
           cancel.focus();

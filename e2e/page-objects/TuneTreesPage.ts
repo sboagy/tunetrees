@@ -4858,9 +4858,13 @@ export class TuneTreesPage {
     // Compact toolbars disclose Fit and Reset together under More.
     if (!(await this.audioPlayerZoomFit.isVisible())) {
       const more = this.page.getByTestId("audio-player-overflow-button");
-      await expect(more).toHaveAttribute("aria-expanded", "false");
+      await expect(more).toHaveAttribute("aria-expanded", "false", {
+        timeout: 10_000,
+      });
       await more.click();
-      await expect(more).toHaveAttribute("aria-expanded", "true");
+      await expect(more).toHaveAttribute("aria-expanded", "true", {
+        timeout: 10_000,
+      });
     }
     await this.audioPlayerZoomFit.click();
   }

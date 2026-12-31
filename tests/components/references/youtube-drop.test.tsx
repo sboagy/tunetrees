@@ -126,15 +126,24 @@ it("releases Save when the metadata request stalls", () => {
 });
 
 it("cancels a stale request when the URL changes", async () => {
-  fetchTitle.mockImplementation(async () =>
-    Response.json({ title: "New video" })
-  );
+  let finishOld!: (response: Response) => void;
+  const oldRequest = new Promise<Response>((resolve) => {
+    finishOld = resolve;
+  });
+  fetchTitle
+    .mockReturnValueOnce(oldRequest)
+    .mockResolvedValueOnce(Response.json({ title: "New video" }));
   const title = drop();
   fireEvent.input(screen.getByTestId("reference-url-input"), {
     target: { value: "https://youtu.be/abcdefghijk" },
   });
   expect(fetchTitle.mock.calls[0][1]?.signal?.aborted).toBe(true);
   await waitFor(() => expect(title.value).toBe("New video"));
+  expect(fetchTitle).toHaveBeenCalledTimes(2);
+  finishOld(Response.json({ title: "Old video" }));
+  // Let the stale response finish parsing and run its title callback.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(title.value).toBe("New video");
 });
 
 it("allows saving a Short offline", () => {

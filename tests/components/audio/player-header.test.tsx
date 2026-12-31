@@ -10,15 +10,24 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { AudioPlayerOverlay } from "@/components/audio/AudioPlayerOverlay";
 
-const state = vi.hoisted(() => ({ video: false }));
+const state = vi.hoisted(() => ({
+  video: false,
+  prepareTrackChange: vi.fn(async () => {}),
+  closeTrack: vi.fn(),
+}));
 vi.mock("@/components/audio/AudioPlayerContext", () => ({
-  useAudioPlayer: () => ({
-    currentTrack: () => ({
+  useAudioPlayer: () => {
+    const track = {
       referenceTitle: "Jig",
       video: state.video ? { id: "123456789ab", start: 0 } : undefined,
-    }),
-    sessionPositions: () => undefined,
-  }),
+    };
+    return {
+      currentTrack: () => track,
+      prepareTrackChange: state.prepareTrackChange,
+      closeTrack: state.closeTrack,
+      sessionPositions: () => undefined,
+    };
+  },
 }));
 vi.mock("@/components/audio/WaveformAudioPlayer", () => ({
   default: () => null,
@@ -29,6 +38,7 @@ vi.mock("@/components/audio/YouTubePracticePlayer", () => ({
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
   vi.restoreAllMocks();
 });
 
@@ -67,5 +77,10 @@ it.each(["audio", "youtube"])(
     );
     expect(overlay.open).toBe(true);
     expect(document.activeElement).toBe(help);
+    expect(state.prepareTrackChange).not.toHaveBeenCalled();
+    expect(state.closeTrack).not.toHaveBeenCalled();
+    fireEvent.click(close);
+    await waitFor(() => expect(state.closeTrack).toHaveBeenCalledOnce());
+    expect(overlay.open).toBe(false);
   }
 );

@@ -68,15 +68,15 @@ export function PlayerHelp(props: { video: boolean }) {
           Tap a mark to jump to it. To repeat a passage as you listen, tap Set A
           at the start, then Set B and Loop at the end.
         </p>
-        <details class="border-t py-2">
-          <summary class="cursor-pointer font-medium">
+        <details class="border-t open:pb-2">
+          <summary class="min-h-11 cursor-pointer py-3 font-medium">
             How do I mark the tune?
           </summary>
           Add a beat (B), measure (M), or section (S) at the current position.
           Drag the Start flag to choose where to begin playback.
         </details>
-        <details class="border-t py-2">
-          <summary class="cursor-pointer font-medium">
+        <details class="border-t open:pb-2">
+          <summary class="min-h-11 cursor-pointer py-3 font-medium">
             How do I adjust a loop?
           </summary>
           Add Loop Region creates a passage at the current position or between
@@ -84,8 +84,8 @@ export function PlayerHelp(props: { video: boolean }) {
           overlaps an edge, drag below the flag. Turn on Loop for one saved
           passage at a time.
         </details>
-        <details class="border-t py-2">
-          <summary class="cursor-pointer font-medium">
+        <details class="border-t open:pb-2">
+          <summary class="min-h-11 cursor-pointer py-3 font-medium">
             How do I select several marks?
           </summary>
           Shift-click or drag across rows to select several marks. Clear drops
