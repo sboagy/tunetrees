@@ -1,3 +1,5 @@
+/** FSRS-6 adapter: interval caps, persisted-state decoding and one review. */
+
 import {
   DefaultScheduler,
   type DefaultSchedulerCard,
@@ -11,6 +13,13 @@ export interface FsrsPredecessor {
   state: Fsrs6State;
   practiced: Date;
   due: Date;
+}
+
+/** ts-fsrs seeds optional fuzz from cardId followed by the review count. Existing
+ * keys keep that repeatable while giving each repertoire tune its own seed. The
+ * trailing separator keeps the appended count unambiguous. */
+export function fsrsCardId(repertoireId: string, tuneId: string) {
+  return `${repertoireId}/${tuneId}/`;
 }
 
 export function effectiveFsrsMaximum(
@@ -32,7 +41,8 @@ export function effectiveFsrsMaximum(
 
 /** Common timestamps are supplied by the event, never duplicated in JSON state. */
 export function fsrsCard(
-  previous: FsrsPredecessor
+  previous: FsrsPredecessor,
+  cardId: string
 ): DefaultSchedulerCard<"FSRS-6"> {
   const state = parseFsrs6State(previous.state);
   if (
@@ -46,8 +56,7 @@ export function fsrsCard(
     scheduleStatus: (["new", "learning", "review", "learning"] as const)[
       state.status
     ],
-    // Stable identity keeps repeated previews deterministic, including optional fuzz.
-    cardId: "goal-preview",
+    cardId,
     stability: state.stability,
     difficulty: state.difficulty,
     scheduledDays: state.scheduledDays,
@@ -61,6 +70,7 @@ export function fsrsCard(
 /** Explicit FSRS-6 model; the separate #924 migration controls a future model change. */
 export async function calculateFsrs(input: {
   config: FsrsConfig;
+  cardId: string;
   maximumInterval: number;
   rating: Grade;
   practiced: Date;
@@ -82,8 +92,8 @@ export async function calculateFsrs(input: {
     ),
   });
   const card = input.predecessor
-    ? fsrsCard(input.predecessor)
-    : scheduler.newCard({ now: input.practiced, cardId: "goal-preview" });
+    ? fsrsCard(input.predecessor, input.cardId)
+    : scheduler.newCard({ now: input.practiced, cardId: input.cardId });
   if (card.lastReviewAt && card.lastReviewAt > input.practiced)
     throw new Error("Practice time precedes the latest submitted event");
   const next = scheduler.review({
