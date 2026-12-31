@@ -47,6 +47,10 @@ export function PlayerToolbar(props: PlayerToolbarProps) {
   return (
     <fieldset
       aria-label="Playback controls"
+      classList={{
+        "recording-toolbar": props.player === "audio",
+        "is-condensed": !expanded(),
+      }}
       class="grid min-w-0 shrink-0 grid-cols-[1fr_auto] items-end gap-x-1 rounded-lg border border-border bg-muted/50 p-2 text-sm [--control-height:2rem] [@media(any-pointer:coarse)]:[--control-height:2.75rem] @[26rem]:gap-x-2 @[43rem]:grid-cols-[1fr_17rem_auto] @[61rem]:grid-cols-[auto_1fr_17rem] @[61rem]:gap-x-3"
       on:keydown={(event) => {
         if (
@@ -63,12 +67,15 @@ export function PlayerToolbar(props: PlayerToolbarProps) {
       }}
       data-testid={`${id}-toolbar`}
     >
-      <div class="col-start-1 row-start-1 flex items-end gap-1 @[26rem]:gap-2">
+      <div class="transport-buttons col-start-1 row-start-1 flex items-end gap-1 @[26rem]:gap-2">
         <Button
           type="button"
           size="sm"
           class={`${buttonClass} min-w-16 @[18rem]:min-w-20 @[26rem]:min-w-25 dark:text-background`}
           data-testid={`${id}-play-toggle`}
+          aria-label={
+            props.player === "audio" ? `${playLabel()} (,)` : undefined
+          }
           onClick={props.onPlayPause}
           disabled={!props.canPlay}
         >
@@ -88,7 +95,9 @@ export function PlayerToolbar(props: PlayerToolbarProps) {
               <Pause aria-hidden="true" class={iconClass} />
             </Show>
           </Show>
-          {playLabel()} <span class={shortcutClass}>(,)</span>
+          <span class="transport-label">
+            {playLabel()} <span class={shortcutClass}>(,)</span>
+          </span>
         </Button>
         <Button
           type="button"
@@ -96,11 +105,14 @@ export function PlayerToolbar(props: PlayerToolbarProps) {
           size="sm"
           class={`${buttonClass} border-muted-foreground`}
           data-testid={`${id}-restart-button`}
+          aria-label={props.player === "audio" ? "Restart (.)" : undefined}
           onClick={props.onRestart}
           disabled={!props.canRestart}
         >
           <RotateCcw aria-hidden="true" class={iconClass} />
-          Restart <span class={shortcutClass}>(.)</span>
+          <span class="transport-label">
+            Restart <span class={shortcutClass}>(.)</span>
+          </span>
         </Button>
         <Button
           type="button"
@@ -108,11 +120,14 @@ export function PlayerToolbar(props: PlayerToolbarProps) {
           size="sm"
           class={`${buttonClass} border-muted-foreground`}
           data-testid={`${id}-stop-button`}
+          aria-label={props.player === "audio" ? "Stop (/)" : undefined}
           onClick={props.onStop}
           disabled={!props.canStop}
         >
           <Square aria-hidden="true" class={iconClass} />
-          Stop <span class={shortcutClass}>(/)</span>
+          <span class="transport-label">
+            Stop <span class={shortcutClass}>(/)</span>
+          </span>
         </Button>
       </div>
       <Button
@@ -120,7 +135,7 @@ export function PlayerToolbar(props: PlayerToolbarProps) {
         type="button"
         size="sm"
         variant="ghost"
-        class="col-start-2 row-start-1 h-[var(--control-height)] min-w-11 gap-1 px-0 @[26rem]:px-1 @[43rem]:col-start-3 @[61rem]:hidden"
+        class="playback-more col-start-2 row-start-1 h-[var(--control-height)] min-w-11 gap-1 px-0 @[26rem]:px-1 @[43rem]:col-start-3 @[61rem]:hidden"
         data-testid={`${id}-overflow-button`}
         aria-label="More playback options"
         aria-expanded={expanded()}
@@ -149,13 +164,13 @@ export function PlayerToolbar(props: PlayerToolbarProps) {
       >
         {props.children}
       </div>
-      <div class="col-span-full row-start-2 row-span-2 mt-2 grid min-w-0 grid-cols-2 grid-rows-subgrid self-stretch gap-x-2 @[43rem]:col-span-1 @[43rem]:col-start-2 @[43rem]:row-start-1 @[43rem]:mt-0 @[61rem]:col-start-3">
+      <div class="playback-settings col-span-full row-start-2 row-span-2 mt-2 grid min-w-0 grid-cols-2 grid-rows-subgrid self-stretch gap-x-2 @[43rem]:col-span-1 @[43rem]:col-start-2 @[43rem]:row-start-1 @[43rem]:mt-0 @[61rem]:col-start-3">
         {props.settings}
       </div>
       <Show when={!expanded()}>
         <div
           id={`${id}-summary`}
-          class="col-span-full row-start-4 mt-2 text-xs tabular-nums text-muted-foreground @[61rem]:hidden"
+          class="playback-summary col-span-full row-start-4 mt-2 text-xs tabular-nums text-muted-foreground @[61rem]:hidden"
         >
           {props.summary}
         </div>

@@ -3,7 +3,6 @@
  */
 
 import { createSignal } from "solid-js";
-import type WaveSurfer from "wavesurfer.js";
 import { getAudioContextConstructor } from "@/lib/services/rhythm-service/audio-helpers";
 import { playCountIn } from "@/lib/services/rhythm-service/count-in";
 
@@ -22,8 +21,16 @@ function samePosition(a: number, b: number) {
   return Math.abs(a - b) <= POSITION_TOLERANCE + rounding;
 }
 
+export interface PlaybackSource {
+  play(start: number, end?: number): Promise<void>;
+  pause(): void;
+  isPlaying(): boolean;
+  getCurrentTime(): number;
+  setTime(time: number): void;
+}
+
 export function createAudioTransport(
-  player: () => WaveSurfer | null,
+  player: () => PlaybackSource | null,
   duration: () => number,
   loop: () => Loop | null,
   repeat: () => boolean,
@@ -295,6 +302,24 @@ export function createAudioTransport(
     },
     mediaPlay,
     mediaPause,
+    // An embedded player's own controls can start or scrub the video. Adopt
+    // its clock without issuing a second play/seek back to the chosen start.
+    followPlayback(time: number) {
+      if (disposed || mode() === "counting") return;
+      cancelCount();
+      setMode("playing");
+      timeUpdate(time);
+    },
+    followPausedSeek(time: number) {
+      if (disposed || running() || !Number.isFinite(time)) return;
+      setMode("paused");
+      setHead(Math.max(0, Math.min(duration(), time)));
+      checkpoint();
+    },
+    passageEnd() {
+      const region = loop();
+      if (!disposed && region && mode() === "playing") complete(region.end);
+    },
     finish,
     timeUpdate,
     dispose() {

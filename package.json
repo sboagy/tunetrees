@@ -163,6 +163,7 @@
     "marked": "^18.4.4",
     "oosync": "https://codeload.github.com/sboagy/oosync/tar.gz/2e87ce1caef57d77776756be584b3b2c8c1a76c6",
     "papaparse": "^5.7.2",
+    "parse5": "8.1.1",
     "quickjs-emscripten": "^0.32.0",
     "solid-js": "^1.9.18",
     "solid-sonner": "^0.3.3",

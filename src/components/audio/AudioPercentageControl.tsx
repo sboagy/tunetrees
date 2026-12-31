@@ -1,6 +1,12 @@
 /** Numeric playback control with a shared validation and reset path for tempo and zoom. */
 import { PlayerNumberField } from "@/components/player/PlayerNumberField";
 
+const tempoPresets = [25, 50, 75, 100, 125, 150];
+const zoomPresets = [
+  100, 125, 150, 200, 300, 400, 500, 600, 700, 800, 900, 1000, 1500, 2000, 3000,
+  4000, 5000, 7500, 10000,
+];
+
 interface AudioPercentageControlProps {
   label: "Tempo" | "Zoom";
   min: number;
@@ -18,6 +24,7 @@ export function AudioPercentageControl(props: AudioPercentageControlProps) {
       min={props.min}
       max={props.max}
       unit="%"
+      presets={props.label === "Tempo" ? tempoPresets : zoomPresets}
       value={props.value}
       onCommit={props.onCommit}
       resetValue={100}

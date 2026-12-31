@@ -846,3 +846,156 @@
     min-height: 44px;
   }
 }
+
+/* Resize the existing iframe in place. Moving it in the DOM reloads YouTube. */
+.youtube-mini {
+  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: start;
+}
+
+.youtube-mini .youtube-surface {
+  display: contents;
+}
+
+.youtube-mini #youtube-video {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  aspect-ratio: 1;
+}
+
+.youtube-mini .video-actions {
+  grid-column: 2;
+  grid-row: 2;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+@container (width < 32rem) {
+  .youtube-mini .video-actions {
+    flex-direction: column;
+    align-items: stretch;
+    text-align: center;
+  }
+  .youtube-mini .video-actions a {
+    justify-content: center;
+    min-height: 44px;
+  }
+}
+
+/* A native select or number field can otherwise widen its implicit grid
+   column beyond the space reserved for it, covering More on mobile. */
+.recording-toolbar .playback-settings > div {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.recording-toolbar .playback-settings > div > div {
+  min-width: 0;
+}
+
+/* Keep the transport stable when More opens or Play changes to Pause. */
+@container (width < 43rem) {
+  .recording-toolbar .transport-buttons button {
+    position: relative;
+    width: 44px;
+    min-width: 44px;
+    padding-inline: 0;
+  }
+
+  .recording-toolbar .transport-buttons svg {
+    display: block;
+    width: 18px;
+    height: 18px;
+  }
+
+  .recording-toolbar .transport-label {
+    display: none;
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 10;
+    pointer-events: none;
+    border-radius: 4px;
+    padding: 4px 8px;
+    color: hsl(var(--background));
+    background: hsl(var(--foreground));
+  }
+
+  .recording-toolbar .transport-buttons button:focus-visible .transport-label {
+    display: block;
+  }
+
+  @media (hover: hover) {
+    .recording-toolbar .transport-buttons button:hover .transport-label {
+      display: block;
+    }
+  }
+}
+
+/* Leave room for five digits alongside a separate 44px preset target. */
+@media (any-pointer: coarse) {
+  @container (43rem <= width < 61rem) {
+    .recording-toolbar {
+      grid-template-columns: 1fr 18rem auto;
+    }
+  }
+  @container (width >= 61rem) {
+    .recording-toolbar {
+      grid-template-columns: auto 1fr 18rem;
+    }
+  }
+}
+
+/* Recording players share the phone toolbar. More restores the full fields,
+   including limits, Reset and Fit, without remounting an in-progress edit. */
+@container (23.25rem <= width < 43rem) {
+  .recording-toolbar.is-condensed {
+    grid-template-columns: auto minmax(0, 1fr) 44px;
+    column-gap: 2px;
+    padding: 4px 1px;
+    font-size: 12px;
+  }
+
+  .recording-toolbar.is-condensed .transport-buttons {
+    gap: 2px;
+  }
+
+  .recording-toolbar.is-condensed .playback-more {
+    grid-column: 3;
+    gap: 0;
+    min-width: 44px;
+    padding-inline: 0;
+    font-size: 11px;
+  }
+
+  .recording-toolbar.is-condensed .playback-more svg,
+  .recording-toolbar.is-condensed .playback-settings button,
+  .recording-toolbar.is-condensed .playback-range {
+    display: none;
+  }
+
+  .recording-toolbar.is-condensed .playback-settings {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    gap: 0 4px;
+    margin-top: 0;
+    width: min(100%, 184px);
+    justify-self: center;
+  }
+
+  /* YouTube tempo is a single select. Only Zoom needs two touch targets. */
+  .recording-toolbar.is-condensed .playback-settings:has(#youtube-tempo) {
+    width: min(100%, 168px);
+    grid-template-columns: minmax(0, 1fr) 92px;
+  }
+
+  .recording-toolbar.is-condensed .playback-settings > div {
+    font-size: 12px;
+    line-height: 16px;
+  }
+
+  .recording-toolbar.is-condensed .playback-summary {
+    margin-top: 4px;
+    font-size: 11px;
+  }
+}
