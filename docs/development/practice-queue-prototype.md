@@ -16,6 +16,8 @@ Playwright exercises the same controls in the running app.
 - [Instrument dropdown and queue navigation](../../tests/components/combined-queue-navigation.test.tsx) cover keyboard focus, phone selection, repertoire-specific short names, device-local history and window identity.
 - [Combined view resume](../../tests/components/combined-queue-resume.test.tsx) covers reload, short names, flashcard instrument switching and a round trip between single and combined queue previews with the same dialog and toolbar.
 - [Practice queue browser tests](../../e2e/tests/practice-005-date-rollover-banner.spec.ts) cover canceling and confirming removal, preserving a pin in Repertoire, previewing individual and combined queues, switching instruments on desktop and mobile, and submitting a rating after switching back.
+- [Read-only queue preview](../../tests/routes/practice/queue-preview-read-only.test.tsx) renders Practice over SQLite. It checks queues, drafts, notes and the outbox across navigation, combined-list resume, Submit recovery, sync during Start and travel.
+- [Preview browser tests](../../e2e/tests/practice-006-queue-preview-read-only.spec.ts) exercise keyboard focus, offline browsing, reconnect, reload, both draft note fields, an independent note, a second browser, a synced arrival and Add to Review on desktop and mobile.
 
 When the local test services are already running, use the existing-server configuration to prevent Playwright from launching them.
 
