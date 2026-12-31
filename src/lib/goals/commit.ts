@@ -174,6 +174,38 @@ function readExisting(db: SqliteDatabase, draft: Draft) {
   return existing;
 }
 
+/** Whether the draft was calculated from the current scheduling inputs. */
+async function matchesCurrentInputs(
+  context: ReturnType<typeof readGoalPracticeContext>,
+  draft: Draft,
+  evaluationId: string
+) {
+  const fingerprints = await practiceContextFingerprints(context, evaluationId);
+  const expectedHash =
+    context.config.scheduler.id === "plugin"
+      ? await pluginPreviewReceiptHash(fingerprints, draft)
+      : fingerprints.calculationConfigHash;
+  return (
+    fingerprints.predecessorRecordId === draft.predecessorRecordId &&
+    fingerprints.predecessorFingerprint === draft.predecessorFingerprint &&
+    expectedHash === draft.calculationConfigHash
+  );
+}
+
+/** A stale Submit rejects the whole batch, but drafts that still match their
+ * inputs keep their reviewed results. Recalculating them could change what the
+ * user reviewed, for example by running a plugin again. */
+export async function isGoalDraftCurrent(db: SqliteDatabase, draft: Draft) {
+  if (!draft.calculationConfigHash || !draft.evaluationId) return false;
+  const context = readGoalPracticeContext(
+    db,
+    draft.userId,
+    draft.repertoireId,
+    draft.tuneId
+  );
+  return matchesCurrentInputs(context, draft, draft.evaluationId);
+}
+
 async function prepareItem(db: SqliteDatabase, item: GoalCommitItem) {
   const draft = item.draft;
   assertCompleteDraft(draft);
@@ -221,19 +253,7 @@ async function prepareItem(db: SqliteDatabase, item: GoalCommitItem) {
 
   if (!draft.calculationConfigHash || !draft.evaluationId || !draft.practiced)
     throw new Error("Legacy preview must be recalculated and reviewed");
-  const fingerprints = await practiceContextFingerprints(
-    context,
-    draft.evaluationId
-  );
-  const expectedHash =
-    context.config.scheduler.id === "plugin"
-      ? await pluginPreviewReceiptHash(fingerprints, draft)
-      : fingerprints.calculationConfigHash;
-  if (
-    fingerprints.predecessorRecordId !== draft.predecessorRecordId ||
-    fingerprints.predecessorFingerprint !== draft.predecessorFingerprint ||
-    expectedHash !== draft.calculationConfigHash
-  )
+  if (!(await matchesCurrentInputs(context, draft, draft.evaluationId)))
     return null;
   if (context.config.scheduler.id === "plugin") {
     return {
