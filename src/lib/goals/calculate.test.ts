@@ -10,6 +10,8 @@ function options(name = "recall"): GoalPracticeInput {
   const goal = getBuiltInGoals().find((entry) => entry.name === name);
   if (!goal) throw new Error("Missing goal fixture");
   return {
+    repertoireId: "repertoire",
+    tuneId: "tune",
     goalId: goal.id,
     goalLabel: goal.displayName,
     config: goal.config,
@@ -210,5 +212,93 @@ describe("goal-selected calculations with JSON state", () => {
     [500, 120],
   ])("caps the population %i at %i days", (population, cap) => {
     expect(effectiveFsrsMaximum(options().config, population)).toBe(cap);
+  });
+});
+
+describe("per-tune FSRS fuzz identity", () => {
+  const tunes = Array.from({ length: 40 }, (_, index) => `tune-${index}`);
+  // Every tune has the same memory state and review count.
+  function review(tuneId: string, fuzz = true) {
+    const input = { ...options(), tuneId, predecessor: legacy() };
+    if (input.config.scheduler.id !== "builtin:fsrs6")
+      throw new Error("Expected FSRS");
+    input.config.scheduler.fuzz = fuzz;
+    return input;
+  }
+  const firstReview = (tuneId: string, evaluationId = "easy") => ({
+    ...review(tuneId),
+    evaluationId,
+    predecessor: null,
+  });
+  const capped = (tuneId: string) => ({
+    ...review(tuneId),
+    goalTuneCount: 50,
+    predecessor: { ...legacy(), stability: 100 },
+  });
+  const scheduleAll = (input: (tuneId: string) => GoalPracticeInput) =>
+    Promise.all(tunes.map((tune) => calculateGoalPractice(input(tune))));
+
+  it.each([
+    ["first review", firstReview, 6, 10],
+    ["later review", review, 22, 28],
+    ["capped review", capped, 9, 15],
+  ])(
+    "repeats and spreads each %s within its bounds",
+    async (_label, input, minimum, maximum) => {
+      const results = await scheduleAll(input);
+      expect(await scheduleAll(input)).toEqual(results);
+      const days = results.map(
+        (result) => JSON.parse(result.schedulerState).scheduledDays
+      );
+      expect(new Set(days).size).toBeGreaterThan(1);
+      expect(Math.min(...days)).toBeGreaterThanOrEqual(minimum);
+      expect(Math.max(...days)).toBeLessThanOrEqual(maximum);
+    }
+  );
+  it("derives the same dates from the same persisted keys everywhere", async () => {
+    // Fixed expectations: a reload or another device must reproduce them.
+    expect((await calculateGoalPractice(review("tune-0"))).due).toBe(
+      "2026-12-14T12:00:00.000Z"
+    );
+    expect((await calculateGoalPractice(review("tune-2"))).due).toBe(
+      "2026-12-13T12:00:00.000Z"
+    );
+  });
+  it("seeds the same tune separately in each repertoire", async () => {
+    const results = await scheduleAll((repertoireId) => ({
+      ...review("tune"),
+      repertoireId,
+    }));
+    expect(new Set(results.map((result) => result.due)).size).toBeGreaterThan(
+      1
+    );
+  });
+  it("ignores tune identity when fuzz is off", async () => {
+    const results = await scheduleAll((tune) => review(tune, false));
+    expect(new Set(results.map((result) => result.due))).toEqual(
+      new Set(["2026-12-11T12:00:00.000Z"])
+    );
+  });
+  // The next-day minimum alone could hide a fuzzed learning step.
+  it.each([
+    ["with the next-day minimum", false, "2026-11-17T13:00:00.000Z"],
+    ["with same-day reviews", true, "2026-11-16T12:10:00.000Z"],
+  ])("does not fuzz learning steps %s", async (_label, sameDay, due) => {
+    const results = await scheduleAll((tune) => {
+      const input = firstReview(tune, "good");
+      if (input.config.scheduler.id !== "builtin:fsrs6")
+        throw new Error("Expected FSRS");
+      input.config.scheduler.allowSameDayReviews = sameDay;
+      return input;
+    });
+    expect(new Set(results.map((result) => result.due))).toEqual(
+      new Set([due])
+    );
+    for (const result of results)
+      expect(JSON.parse(result.schedulerState)).toMatchObject({
+        learningSteps: 1,
+        scheduledDays: 0,
+        status: 1,
+      });
   });
 });
