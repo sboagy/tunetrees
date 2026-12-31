@@ -1,11 +1,11 @@
 /**
- * Deterministic workload simulations for #986 (reserving capacity for the
+ * Deterministic workload simulations for issue #986 (reserving capacity for the
  * oldest overdue tunes). Results and method:
  * docs/development/plans/986_oldest_overdue_reservation.md
  *
  * Production classification, ordering, allocation, combined-queue merging and
- * FSRS-6 scheduling are imported unchanged. Only the candidate reservation
- * policies and the practice calendar are modelled here. Nothing is persisted.
+ * FSRS-6 scheduling are imported unchanged. Queue inputs, reservations and
+ * playback are synthetic. Assertions check the experiments. Nothing is saved.
  *
  * Run through Vite, which the combined-queue import chain requires:
  *   node --input-type=module -e "const { runnerImport } = await import('vite'); await runnerImport('./scripts/simulate-oldest-overdue.ts', { resolve: { alias: { '@': process.cwd() + '/src' } } })"
@@ -14,9 +14,13 @@
  * single-queue state checks, then the report.
  */
 import { getBuiltInGoals } from "../src/lib/goals/builtins";
+import {
+  calculateGoalPractice,
+  type GoalPracticeInput,
+} from "../src/lib/goals/calculate";
 import { allocateCombinedTunes } from "../src/lib/goals/combined-queue";
 import type { DailyGoalSettings } from "../src/lib/goals/config";
-import { calculateFsrs, effectiveFsrsMaximum } from "../src/lib/goals/fsrs";
+import { effectiveFsrsMaximum } from "../src/lib/goals/fsrs";
 import {
   allocateGoalQueue,
   type ClassifiedGoalCandidate,
@@ -46,7 +50,7 @@ const floor10: Policy = {
 };
 const ceil10: Policy = { name: "ceil(10%)", quota: (m) => Math.ceil(m / 10) };
 const floor20: Policy = { name: "floor(20%)", quota: (m) => Math.floor(m / 5) };
-/** The rule recommended by the investigation. Not approved or implemented. */
+/** One unapproved example, included to test the cutoff at five. */
 const proposed: Policy = {
   name: "Proposed",
   quota: (m) => (m < 5 ? 0 : Math.max(1, Math.floor(m / 10))),
@@ -76,6 +80,7 @@ interface Tune {
   id: string;
   goalId: string;
   due: number;
+  scheduled?: string;
 }
 function settings(maximum: number): DailyGoalSettings {
   // Minimum zero isolates due work; top-ups never compete with overdue tunes.
@@ -84,7 +89,7 @@ function settings(maximum: number): DailyGoalSettings {
 function classify(
   tunes: Iterable<Tune>,
   day: number,
-  maximumFor: (goalId: string) => number
+  dailyFor: (goalId: string) => DailyGoalSettings
 ) {
   const windows = windowsFor(day);
   return [...tunes].map((tune) =>
@@ -92,8 +97,8 @@ function classify(
       {
         tuneId: tune.id,
         goalId: tune.goalId,
-        daily: settings(maximumFor(tune.goalId)),
-        scheduled: at(tune.due).toISOString(),
+        daily: dailyFor(tune.goalId),
+        scheduled: tune.scheduled ?? at(tune.due).toISOString(),
         latestDue: null,
         notices: [],
       },
@@ -119,10 +124,12 @@ function allocate(
   excluded: ReadonlySet<string> = new Set(),
   countHeldOld = true
 ) {
-  const taken = new Set(held.map((row) => row.tuneId));
+  const taken = new Set<string>();
   const used = new Map<string, number>();
   const heldOld = new Map<string, number>();
   for (const row of held) {
+    if (taken.has(row.tuneId)) continue;
+    taken.add(row.tuneId);
     used.set(row.goalId, (used.get(row.goalId) ?? 0) + 1);
     if (row.old) heldOld.set(row.goalId, (heldOld.get(row.goalId) ?? 0) + 1);
   }
@@ -137,6 +144,7 @@ function allocate(
     if (count + already >= policy.quota(maximum)) continue;
     if (count + (used.get(row.goalId) ?? 0) >= maximum) continue;
     reserved.push(row);
+    taken.add(row.tuneId);
     reservedCount.set(row.goalId, count + 1);
   }
   const normal = allocateGoalQueue(
@@ -177,6 +185,7 @@ interface GoalResult {
   served: number;
   onDueDay: number;
   initialServed: number;
+  initialSelected: number;
   backlogByMonth: number[];
   /** Days overdue of the oldest tune still waiting at the end. */
   oldestAge: number;
@@ -201,9 +210,10 @@ function combine(
       pinned: false,
       completed: false,
       draft: false,
+      manualAt: null,
     })),
   }));
-  // A combined-level reservation passes the globally oldest rows as `keep`.
+  // Selection only, for disjoint fresh pools. A real write skips keep IDs.
   const keep = new Map(
     reserve
       ? orderGoalCandidates(queues.flatMap((queue) => queue.selected))
@@ -213,6 +223,7 @@ function combine(
       : []
   );
   const plan = allocateCombinedTunes(options, limit, sources[0].goalId, keep);
+  check(plan.size <= limit, "Exceeded the fresh combined limit");
   return queues
     .flatMap((queue) => queue.selected)
     .filter((row) => plan.has(row.tuneId));
@@ -223,6 +234,7 @@ function simulate(scenario: Scenario, policy: Policy) {
   const outstanding = new Map<string, Tune>();
   const waits = new Map<string, number>();
   const initial = new Set<string>();
+  const selectedOnce = new Set<string>();
   const results = new Map<string, GoalResult>(
     sources.map((s) => [
       s.goalId,
@@ -230,6 +242,7 @@ function simulate(scenario: Scenario, policy: Policy) {
         served: 0,
         onDueDay: 0,
         initialServed: 0,
+        initialSelected: 0,
         backlogByMonth: [],
         oldestAge: 0,
         longestWait: 0,
@@ -247,14 +260,17 @@ function simulate(scenario: Scenario, policy: Policy) {
   for (const source of sources)
     for (let i = 0; i < source.backlog; i++)
       initial.add(arrive(source.goalId, -8 - Math.floor(i / 3)));
-  const maximumFor = (goalId: string) =>
-    sources.find((s) => s.goalId === goalId)!.maximum;
+  const daily = new Map(sources.map((s) => [s.goalId, settings(s.maximum)]));
 
   for (let day = 0; day < days; day++) {
     for (const source of sources)
       for (let i = 0; i < source.arrivals(day); i++) arrive(source.goalId, day);
     if (practices(day)) {
-      const candidates = classify(outstanding.values(), day, maximumFor);
+      const candidates = classify(
+        outstanding.values(),
+        day,
+        (id) => daily.get(id)!
+      );
       const queues = scenario.combined
         ? sources.map((s) =>
             allocate(
@@ -266,6 +282,16 @@ function simulate(scenario: Scenario, policy: Policy) {
       const rows = scenario.combined
         ? combine(queues, sources, policy, scenario.combined)
         : queues[0].selected;
+      check(
+        new Set(rows.map((r) => r.tuneId)).size === rows.length,
+        "Duplicate tune in a fresh queue"
+      );
+      for (const row of rows) {
+        if (initial.has(row.tuneId) && !selectedOnce.has(row.tuneId)) {
+          selectedOnce.add(row.tuneId);
+          results.get(row.goalId)!.initialSelected++;
+        }
+      }
       const reserved = new Set(
         queues.flatMap((q) => q.reserved.map((row) => row.tuneId))
       );
@@ -308,84 +334,102 @@ function simulate(scenario: Scenario, policy: Policy) {
     const result = results.get(tune.goalId)!;
     result.oldestAge = Math.max(result.oldestAge, days - 1 - tune.due);
   }
+  for (const source of sources) {
+    const result = results.get(source.goalId)!;
+    check(
+      !source.maximum || result.largestQueue <= source.maximum,
+      "Exceeded an automatic goal maximum"
+    );
+  }
   return results;
 }
 
 // ------------------------------------------------------- closed-loop FSRS
 
-const recall = getBuiltInGoals()[0];
+const recall = getBuiltInGoals().find((goal) => goal.name === "recall")!;
 
-/** A fixed library where every played tune is rated Good and rescheduled. */
+function check(condition: boolean, message: string) {
+  if (!condition) throw new Error(message);
+}
+
+/** Use the same card identity, predecessor decoding and due policy as Submit. */
 async function simulateFsrs(
   librarySize: number,
   policy: Policy,
   practices: (day: number) => boolean,
   days = 365
 ) {
-  if (recall.config.scheduler.id !== "builtin:fsrs6")
-    throw new Error("Recall must use FSRS-6");
-  const scheduler = recall.config.scheduler;
-  const maximum = recall.config.daily.maximum;
-  const maximumInterval = effectiveFsrsMaximum(recall.config, librarySize);
-  const review = (
-    rating: 3 | 4,
-    day: number,
-    predecessor: Parameters<typeof calculateFsrs>[0]["predecessor"]
-  ) =>
-    calculateFsrs({
-      config: scheduler,
-      maximumInterval,
-      rating,
+  const { config } = recall;
+  const { minimum, maximum } = config.daily;
+  const maximumInterval = effectiveFsrsMaximum(config, librarySize);
+  type Event = NonNullable<GoalPracticeInput["predecessor"]>;
+  async function review(id: string, day: number, predecessor: Event | null) {
+    const result = await calculateGoalPractice({
+      repertoireId: "simulation",
+      tuneId: id,
+      goalId: recall.id,
+      goalLabel: recall.displayName,
+      config,
+      evaluationId: predecessor ? "good" : "easy",
       practiced: at(day),
+      goalTuneCount: librarySize,
       predecessor,
+      legacyGoalId: null,
     });
-  // Each tune was last played "Easy" 60 days before its overdue schedule.
-  const library = new Map<
-    string,
-    Tune & { last: number; state: Awaited<ReturnType<typeof review>> }
-  >();
+    if (result.schedulerId !== "builtin:fsrs6")
+      throw new Error("Recall must use FSRS-6");
+    const event: Event = {
+      ...result,
+      ...result.compatibility,
+      goal: recall.name,
+    };
+    return {
+      id,
+      goalId: recall.id,
+      event,
+      scheduled: result.due,
+      due: Math.floor((Date.parse(result.due) - EPOCH) / DAY),
+    };
+  }
+
+  const library = new Map<string, Awaited<ReturnType<typeof review>>>();
   for (let i = 0; i < librarySize; i++) {
     const id = `t-${String(i).padStart(5, "0")}`;
-    const due = -8 - (i % 120);
-    const last = due - 60;
-    const state = await review(4, last, null);
-    library.set(id, { id, goalId: recall.id, due, last, state });
+    // An initial Easy currently gives eight days. Fail if the fixture drifts.
+    const tune = await review(id, -16 - (i % 120), null);
+    check(tune.due === -8 - (i % 120), "Unexpected Easy seed interval");
+    library.set(id, tune);
   }
   const unplayed = new Set(library.keys());
   let longestOverdue = 0;
   let largestQueue = 0;
   let served = 0;
-  const overdueCounts: number[] = [];
+  let early = 0;
+  const waiting: number[] = [];
   for (let day = 0; day < days; day++) {
     if (practices(day)) {
-      const due = [...library.values()].filter((t) => t.due <= day);
-      const rows = allocate(
-        classify(due, day, () => maximum),
-        policy
-      ).selected;
+      const all = [...library.values()];
+      const due = all.filter((t) => t.due <= day);
+      // Only a shortfall can bring future candidates into this one-goal queue.
+      const candidates = classify(
+        due.length < minimum ? all : due,
+        day,
+        () => config.daily
+      );
+      const rows = allocate(candidates, policy).selected;
+      check(rows.length <= maximum, "Exceeded the Recall maximum");
       largestQueue = Math.max(largestQueue, rows.length);
       for (const row of rows) {
         const tune = library.get(row.tuneId)!;
+        if (tune.due > day) early++;
         longestOverdue = Math.max(longestOverdue, day - tune.due);
-        const state = await review(3, day, {
-          state: tune.state.state,
-          practiced: at(tune.last),
-          due: tune.state.due,
-        });
-        tune.state = state;
-        tune.last = day;
-        tune.due = Math.max(
-          day + 1,
-          Math.floor((state.due.getTime() - EPOCH) / DAY)
-        );
-        unplayed.delete(row.tuneId);
+        library.set(tune.id, await review(tune.id, day, tune.event));
+        unplayed.delete(tune.id);
         served++;
       }
     }
     if (day === 89 || day === 179 || day === days - 1)
-      overdueCounts.push(
-        [...library.values()].filter((t) => t.due < day).length
-      );
+      waiting.push([...library.values()].filter((t) => t.due <= day).length);
   }
   const oldestAge = Math.max(
     0,
@@ -394,8 +438,9 @@ async function simulateFsrs(
   return {
     maximumInterval,
     served,
+    early,
     neverPlayed: unplayed.size,
-    overdueCounts,
+    waiting,
     longestOverdue: Math.max(longestOverdue, oldestAge),
     oldestAge,
     largestQueue,
@@ -433,6 +478,23 @@ const stream = (
 ): Source => ({ goalId, maximum, backlog, arrivals: () => arrivals });
 const every = (n: number) => (day: number) => day % n === 0;
 
+// Hand-checkable controls, independent of the long-run table values.
+for (const policy of atTen) {
+  const saturated = simulate({ sources: [stream(10)] }, policy).get("goal")!;
+  const quota = policy.quota(10);
+  check(
+    saturated.served === 900 &&
+      saturated.onDueDay === 900 - 90 * quota &&
+      saturated.initialServed === (quota ? 30 : 0) &&
+      saturated.backlogByMonth.join() === "30,30,30",
+    "Exact-capacity coverage or displacement changed"
+  );
+}
+const spare = simulate({ sources: [stream(10, 10, 1)], days: 1 }, fixed2).get(
+  "goal"
+)!;
+check(spare.initialServed === 1 && spare.onDueDay === 9, "Unused slot lost");
+
 const scenarios: [string, Scenario][] = [
   ["A. Daily, 7 due/day", { sources: [stream(7)] }],
   ["B. Daily, 10 due/day", { sources: [stream(10)] }],
@@ -453,6 +515,12 @@ const scenarios: [string, Scenario][] = [
   [
     "H. Days 30–59 missed, 8 due/day",
     { sources: [stream(8)], practices: (day) => day < 30 || day >= 60 },
+  ],
+  [
+    "I. Daily, alternating 15 and 5",
+    {
+      sources: [{ ...stream(0), arrivals: (day) => (day % 2 === 0 ? 15 : 5) }],
+    },
   ],
 ];
 
@@ -489,7 +557,13 @@ table(
 
 console.log("\n### 2. Partial sessions (maximum 10, 7 played, 7 due/day)\n");
 table(
-  ["Policy", "Reserved rows", "Original backlog played", "Played on due day"],
+  [
+    "Policy",
+    "Playback",
+    "Original selected",
+    "Original played",
+    "Played on due day",
+  ],
   [current, fixed1, fixed2].flatMap((policy) =>
     [false, true].map((reservedFirst) => {
       const r = simulate(
@@ -498,7 +572,8 @@ table(
       ).get("goal")!;
       return [
         policy.name,
-        reservedFirst ? "first" : "grid order (last)",
+        reservedFirst ? "reserved first" : "bucket order",
+        `${r.initialSelected}/30`,
         `${r.initialServed}/30`,
         r.onDueDay,
       ];
@@ -511,7 +586,7 @@ console.log(
 );
 table(
   ["Maximum", ...policies.map((p) => p.name)],
-  [1, 2, 3, 5, 10, 20, 50].map((maximum) => [
+  [1, 2, 3, 4, 5, 10, 20, 50].map((maximum) => [
     maximum,
     ...policies.map((policy) => {
       const r = simulate({ sources: [stream(maximum, maximum)] }, policy).get(
@@ -573,6 +648,7 @@ table(
     "Repertoires × due/day",
     "Policy",
     "Reservation applied",
+    "Played on due day",
     "Original backlog played",
     "Total played",
   ],
@@ -581,6 +657,7 @@ table(
       [2, 4],
       [2, 6],
       [3, 4],
+      [2, 10],
     ] as const
   ).flatMap(([count, arrivals]) =>
     atTen.flatMap((policy) =>
@@ -592,7 +669,7 @@ table(
           },
           policy
         );
-        const sum = (key: "initialServed" | "served") =>
+        const sum = (key: "initialServed" | "served" | "onDueDay") =>
           [...results.values()].reduce((total, r) => total + r[key], 0);
         return [
           `${count} × ${arrivals}`,
@@ -602,6 +679,7 @@ table(
             : reserve
               ? "per goal and combined"
               : "per goal only",
+          sum("onDueDay"),
           `${sum("initialServed")}/${count * 15}`,
           sum("served"),
         ];
@@ -615,7 +693,7 @@ console.log(
 );
 const DAY0 = 0;
 const pool = [...states("today", 12, 0), ...states("old", 12, -8)];
-const candidates = classify(pool, DAY0, () => 10);
+const candidates = classify(pool, DAY0, () => settings(10));
 const load = allocate(candidates, fixed2);
 const checks: [string, string][] = [
   ["New queue, Current", mix(allocate(candidates, current).selected)],
@@ -635,42 +713,59 @@ for (const count of [true, false])
     `Refresh after 2 old + 3 today completed; retained old ${count ? "counts" : "ignored"}`,
     `${mix(allocate(candidates, fixed2, completed, done, count).selected)} added`,
   ]);
-const manual: Held[] = states("manual", 9, 0).map((r) => ({
-  tuneId: r.id,
-  goalId: r.goalId,
-}));
+// Refresh retains completed/drafted entries only. Include both a staged
+// old row and a manual entry with a draft. No other window spends this budget.
+const staged = [
+  { tuneId: "old-00", goalId: "goal", old: true },
+  { tuneId: "manual", goalId: "goal" },
+];
+const siblings = new Set(["old-01", "old-02", "old-03"]);
+const refresh = allocate(candidates, fixed2, staged, siblings);
+check(
+  refresh.reserved[0]?.tuneId === "old-04" &&
+    refresh.selected.length === 8 &&
+    refresh.reserved.length === 1,
+  "Sibling exclusion or staged capacity changed"
+);
 checks.push([
-  "9 retained manual rows",
-  `${mix(allocate(candidates, fixed2, manual).selected)} added`,
-]);
-const sibling = allocate(candidates, fixed2, [], new Set(["old-00", "old-01"]));
-checks.push([
-  "Two oldest reserved by a same-date sibling window",
-  `reserves ${sibling.reserved.map((r) => r.tuneId).join(", ")}`,
+  "Refresh with old and manual drafts, next three old held by siblings",
+  `${mix(refresh.selected)} added, reserves ${refresh.reserved[0].tuneId}`,
 ]);
 for (const pins of [8, 9, 12]) {
   const pinned = states("pin", pins, 5);
-  const all = classify([...pool, ...pinned], DAY0, () => 10);
+  const all = classify([...pool, ...pinned], DAY0, () => settings(10));
   const held = pinned.map((r) => ({ tuneId: r.id, goalId: r.goalId }));
   const result = allocate(all, fixed2, held);
+  check(
+    pins + result.selected.length === Math.max(10, pins),
+    "Reservation displaced a pin or exceeded remaining capacity"
+  );
   checks.push([
     `${pins} pins`,
     `${result.reserved.length} reserved; queue ${pins + result.selected.length}`,
   ]);
 }
 const loaded = new Set(load.selected.map((r) => r.tuneId));
-checks.push([
-  "Add More 2 after Fixed 2 (production ordering, no reservation)",
-  mix(
-    orderGoalCandidates(candidates)
-      .filter((r) => !loaded.has(r.tuneId))
-      .slice(0, 2)
-  ),
-]);
+// Isolate ranking on device day 3, appending to day 0. The exclusion sets
+// here are fixtures, not a simulation of the database reads.
+const today = classify([...pool, ...states("fresh", 2, 3)], 3, () =>
+  settings(10)
+);
+const unavailable = new Set([...loaded, "fresh-00", "today-08", "today-09"]);
+const more = orderGoalCandidates(today)
+  .filter((r) => !unavailable.has(r.tuneId))
+  .slice(0, 2)
+  .map((r) => r.tuneId);
+check(
+  more.join() === "fresh-01,today-10",
+  "Unexpected retained Add More ranking"
+);
+checks.push(["Day 3 Add More 2 into day 0 after Fixed 2", more.join(", ")]);
+
 table(["State", "Result"], checks);
 
 console.log(
-  "\n### 7. Closed-loop FSRS-6 (Recall, maximum 10, all Good, 365 days)\n"
+  "\n### 7. Closed-loop FSRS-6 (Recall, minimum 3, maximum 10, all Good, 365 days)\n"
 );
 const fsrsRows: (string | number)[][] = [];
 for (const [size, label, practices] of [
@@ -687,9 +782,10 @@ for (const [size, label, practices] of [
       r.maximumInterval,
       policy.name,
       r.neverPlayed,
-      r.overdueCounts.join(" / "),
+      r.waiting.join(" / "),
       r.oldestAge,
       r.longestOverdue,
+      r.early,
       r.served,
       r.largestQueue,
     ]);
@@ -700,10 +796,11 @@ table(
     "Library, practice",
     "Interval cap (days)",
     "Policy",
-    "Never played",
-    "Overdue at day 90 / 180 / 365",
+    "Unplayed in year",
+    "Waiting at day 90 / 180 / 365",
     "Oldest waiting at end (days)",
     "Worst overdue (days)",
+    "Early plays",
     "Total played",
     "Largest queue",
   ],
