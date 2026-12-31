@@ -25,6 +25,7 @@ import {
 import { normalizePracticeTimestamp } from "../utils/practice-history";
 import { readEmptyWindows } from "../utils/queue-date-storage";
 import {
+  computeSchedulingWindows,
   type SchedulingWindows,
   schedulingWindows,
 } from "../utils/scheduling-windows";
@@ -50,6 +51,7 @@ type QueueRow = typeof dailyPracticeQueue.$inferSelect;
 export interface GoalQueueRequest {
   userId: string;
   repertoireId: string;
+  /** Device today. Dates a new queue and ranks Add More; never moves a saved destination. */
   practiceDate: Date;
   timeZone?: string;
   window?: QueueWindow;
@@ -198,21 +200,24 @@ function readCandidates(
   return { candidates, snapshot };
 }
 
+/** Latest practice time per tune within the window. */
 function practicedInWindow(
   db: SqliteDatabase,
   request: GoalQueueRequest,
   windows: SchedulingWindows
 ) {
   const normalized = sql.raw(practiceTimestampSql("pr.practiced"));
-  return new Set(
+  return new Map(
     db
-      .all<{ tune: string }>(sql`
-    SELECT DISTINCT pr.tune_ref AS tune FROM practice_record pr
+      .all<{ tune: string; practiced: string }>(sql`
+    SELECT pr.tune_ref AS tune, MAX(${normalized}) AS practiced
+    FROM practice_record pr
     WHERE pr.repertoire_ref = ${request.repertoireId}
       AND ${normalized} >= ${normalizePracticeTimestamp(windows.startTs)}
       AND ${normalized} < ${normalizePracticeTimestamp(windows.endTs)}
+    GROUP BY pr.tune_ref
   `)
-      .map((row) => row.tune)
+      .map((row) => [row.tune, row.practiced])
   );
 }
 
@@ -251,9 +256,16 @@ function makeQueueRow(
   candidate: ClassifiedGoalCandidate,
   orderIndex: number,
   stamp: string,
-  manual: boolean
+  action: GoalQueueAction,
+  pinned: boolean
 ): typeof dailyPracticeQueue.$inferInsert {
-  const reason: QueueSelectionReason = manual ? "manual" : candidate.reason;
+  const reason: QueueSelectionReason =
+    action.kind === "manual" ? "manual" : candidate.reason;
+  // The grid sorts by bucket before order index. Keep the existing placement
+  // of pins and Add More without marking automatic picks as explicit repeats.
+  const bucket = queueBucketForReason(
+    pinned || addsMore(action) ? "manual" : reason
+  );
   return {
     id: generateId(),
     userRef: request.userId,
@@ -264,7 +276,7 @@ function makeQueueRow(
     queueTimeZone: window.queueTimeZone,
     windowStartUtc: window.windowStartUtc,
     windowEndUtc: window.windowEndUtc,
-    bucket: queueBucketForReason(reason),
+    bucket,
     orderIndex,
     snapshotCoalescedTs: candidate.due ?? window.windowStartUtc,
     scheduledSnapshot: candidate.scheduled,
@@ -341,8 +353,8 @@ function selectAdditions(
     if (!Number.isSafeInteger(action.count) || action.count < 1)
       throw new Error("Add-more count must be a positive integer");
     const existing = new Set(retained.map((row) => row.tuneRef));
-    // Explicit add-more is a deliberate budget exception. Use the same date and
-    // goal classification; respect autoNew when choosing unspecified tunes.
+    // Explicit add-more is a deliberate budget exception. Candidates are ranked
+    // for device today; respect autoNew when choosing unspecified tunes.
     const selected = orderGoalCandidates(candidates)
       .filter(
         (row) =>
@@ -370,6 +382,28 @@ function selectAdditions(
   };
 }
 
+function addsMore(action: GoalQueueAction) {
+  return (
+    action.kind === "add-more" ||
+    (action.kind === "combined" && action.operation === "more")
+  );
+}
+
+/** Add More tops up a queue that may be older or ahead of the device, so due
+ * dates and practice are judged by device today. Other actions use the queue's day. */
+function candidateWindows(
+  request: GoalQueueRequest,
+  action: GoalQueueAction,
+  destination: QueueWindow
+) {
+  if (!addsMore(action)) return schedulingWindows(destination);
+  return computeSchedulingWindows(
+    request.practiceDate,
+    0,
+    request.timeZone ?? deviceTimeZone()
+  );
+}
+
 /** Preview and write share the exact same window, sibling and history rules. */
 function readQueueInputs(
   db: SqliteDatabase,
@@ -380,9 +414,9 @@ function readQueueInputs(
   const markers = readEmptyWindows(request.userId, request.repertoireId);
   const summaries = summarizeWindows(allRows, markers);
   const window = resolveDestination(request, action, summaries, markers);
-  const windows = schedulingWindows(window);
+  const windows = candidateWindows(request, action, window);
   const { candidates, snapshot } = readCandidates(db, request, windows);
-  const start = normalizePracticeTimestamp(windows.startTs);
+  const start = normalizePracticeTimestamp(window.windowStartUtc);
   const windowRows = allRows.filter(
     (row) => normalizePracticeTimestamp(row.windowStartUtc) === start
   );
@@ -437,16 +471,17 @@ function readQueueInputs(
       .filter((row) => draftEntries.has(row.id))
       .map((row) => row.tuneRef)
   );
-  const excluded = practicedInWindow(db, request, windows);
+  const finished = practicedInWindow(db, request, windows);
   for (const row of windowRows)
-    if (row.completedAt !== null) excluded.add(row.tuneRef);
-  for (const tuneId of drafts) excluded.add(tuneId);
-  if (
-    action.kind === "add-more" ||
-    (action.kind === "combined" && action.operation === "more")
-  )
-    for (const row of windowRows)
-      if (!row.active && row.outcome === "skip") excluded.add(row.tuneRef);
+    if (row.completedAt !== null && !finished.has(row.tuneRef))
+      finished.set(row.tuneRef, normalizePracticeTimestamp(row.completedAt));
+  const removed = new Set(
+    windowRows
+      .filter((row) => !row.active && row.outcome === "skip")
+      .map((row) => row.tuneRef)
+  );
+  const excluded = new Set([...finished.keys(), ...drafts]);
+  if (addsMore(action)) for (const tuneId of removed) excluded.add(tuneId);
   const existing = new Set(active.map((row) => row.tuneRef));
   const siblings = new Set(
     siblingRows
@@ -471,6 +506,8 @@ function readQueueInputs(
     stamp,
     drafts,
     ratings,
+    finished,
+    removed,
     excluded,
     siblings,
     reopening,
@@ -533,6 +570,8 @@ function combinedOptions(
     window,
     reopening,
     saved,
+    finished: inputs.finished,
+    removed: inputs.removed,
     options: orderGoalCandidates(
       candidates.filter((c) => available.has(c.tuneId))
     ).map((c) => {
@@ -545,6 +584,11 @@ function combinedOptions(
         pinned: pins.has(c.tuneId),
         completed: !!row?.completedAt,
         draft: !!row && inputs.ratings.has(row.id),
+        // Older clients also marked pins and Add More picks as manual.
+        manualAt:
+          row?.selectionReason === "manual" && !row.completedAt
+            ? normalizePracticeTimestamp(row.lastModifiedAt)
+            : null,
       };
     }),
   };
@@ -580,6 +624,12 @@ function combinedSelection(
       throw new Error(
         "Practice changed. Reopen the combined queue to review the available tunes."
       );
+  if (action.operation === "more") {
+    // The combined plan already ranked these picks, including pins. Preserve
+    // that order when the musician reopens this instrument on its own.
+    const byId = new Map(inputs.candidates.map((c) => [c.tuneId, c]));
+    return { selected: [...ids].map((id) => byId.get(id)!), shortfalls: [] };
+  }
   return {
     selected: inputs.candidates.filter((c) => ids.has(c.tuneId)),
     shortfalls: [],
@@ -699,10 +749,8 @@ export async function updateGoalPracticeQueue(
         candidate,
         order++,
         stamp,
-        action.kind === "manual" ||
-          action.kind === "add-more" ||
-          (action.kind === "combined" && action.operation === "more") ||
-          pins.has(candidate.tuneId)
+        action,
+        pins.has(candidate.tuneId)
       );
       if (previous) {
         // Reuse the natural-key row instead of relying on unsynchronized deletes.
