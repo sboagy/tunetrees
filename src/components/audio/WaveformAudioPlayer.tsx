@@ -1,8 +1,17 @@
 /**
- * Plays reference recordings with WaveSurfer, transport controls and editable marks.
+ * Shares transport, zoom, guides and editable WaveSurfer regions between recordings and YouTube.
  * Captures changes to positions, settings and regions for the recording's local save.
  */
-import { MapPin, Pencil, Scissors, Trash2, X } from "lucide-solid";
+import {
+  Activity,
+  CircleStop,
+  Columns3,
+  Flag,
+  Pencil,
+  Repeat,
+  Trash2,
+  X,
+} from "lucide-solid";
 import type { Component } from "solid-js";
 import {
   createEffect,
@@ -20,6 +29,7 @@ import { attachMediaAuthTokenToUrl } from "@/components/notes/media-auth";
 import { PlayerToggle, PlayerToolbar } from "@/components/player/PlayerToolbar";
 import { PlayerDisplay } from "@/components/player/PlayerWindow";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { persistDb } from "@/lib/db/client-sqlite";
 import { updateAudioAssetState } from "@/lib/db/queries/media-assets";
@@ -44,6 +54,7 @@ import { AudioPercentageControl } from "./AudioPercentageControl";
 import type { AudioPlayerTrack } from "./AudioPlayerContext";
 import { createAudioTransport } from "./audio-transport";
 import { WaveformGuides } from "./waveform-guides";
+import type { YouTubePlayback } from "./youtube-playback";
 
 let mediaSessionOwner: symbol | null = null;
 
@@ -68,6 +79,7 @@ type AudioRegionInstance = AudioRegion & {
 
 interface WaveformAudioPlayerProps {
   track: AudioPlayerTrack;
+  video?: YouTubePlayback;
   sessionPositions?: AudioPositions;
   onPositionChange?: (positions: AudioPositions) => void;
   onPersistRequestChange?: (handler: (() => Promise<void>) | null) => void;
@@ -258,13 +270,13 @@ function shouldIgnoreAnnotationHotkeys(target: EventTarget | null): boolean {
   );
 }
 
-function normalizePlaybackRate(value: unknown): number {
+function normalizePlaybackRate(value: unknown, video = false): number {
   if (typeof value !== "number" || !Number.isFinite(value)) {
     return 1;
   }
 
   return Math.min(
-    MAX_TEMPO_PERCENT / 100,
+    video ? 2 : MAX_TEMPO_PERCENT / 100,
     Math.max(MIN_TEMPO_PERCENT / 100, value)
   );
 }
@@ -315,7 +327,8 @@ function parseStoredAudioRegions(entries: unknown): StoredAudioRegion[] {
 }
 
 function parseStoredAudioState(
-  regionsJson: string | null | undefined
+  regionsJson: string | null | undefined,
+  video = false
 ): AudioSnapshot {
   const fallbackSettings: AudioSnapshot["settings"] = {
     playbackRate: 1,
@@ -366,7 +379,10 @@ function parseStoredAudioState(
       positions: readAudioPositions(candidate.positions),
       regions: parseStoredAudioRegions(candidate.regions),
       settings: {
-        playbackRate: normalizePlaybackRate(candidate.settings?.playbackRate),
+        playbackRate: normalizePlaybackRate(
+          candidate.settings?.playbackRate,
+          video
+        ),
         zoomLevel: normalizeZoomLevel(candidate.settings?.zoomLevel),
         zoomPercent:
           typeof percent === "number" &&
@@ -388,7 +404,15 @@ function parseStoredAudioState(
 }
 
 const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
-  const initialStoredState = parseStoredAudioState(props.track.regionsJson);
+  const video = props.video;
+  const initialStoredState = parseStoredAudioState(
+    video ? video.initial : props.track.regionsJson,
+    Boolean(video)
+  );
+  if (video && !video.initial && props.track.video) {
+    const time = props.track.video.start;
+    initialStoredState.positions = { chosenStart: time, playhead: time };
+  }
   if (!props.track.assetId && props.sessionPositions)
     initialStoredState.positions = props.sessionPositions;
   const { session, localDb, registerAudioSave } = useAuth();
@@ -404,7 +428,9 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   let targetRemoved = false;
   let editRevision = 0;
   let appliedRevision = 0;
-  const [isReady, setIsReady] = createSignal(false);
+  const [timelineReady, setIsReady] = createSignal(false);
+  const isReady = () => timelineReady() && !video?.error();
+  const markTime = video?.formatTime ?? formatTime;
   const [duration, setDuration] = createSignal(
     props.track.durationSeconds ?? 0
   );
@@ -488,6 +514,12 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   let loadVersion = 0;
   let playbackSource = "";
   const reportLoadFailure = async () => {
+    if (video) {
+      video.fail(
+        "Couldn’t load the YouTube player or timeline. Check your connection and try again."
+      );
+      return;
+    }
     if (isDisposing) return;
     const version = ++loadVersion;
     const message = await mediaLoadError(playbackSource, "recording");
@@ -512,7 +544,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     });
   };
   const transport = createAudioTransport(
-    () => waveSurfer,
+    () => video?.source ?? waveSurfer,
     duration,
     activeLoop,
     loopEnabled,
@@ -522,6 +554,30 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   );
   const currentTime = () => dragPreview() ?? transport.head();
   const isPlaying = transport.running;
+  const [pointA, setPointA] = createSignal<number>();
+  // Use the live clock on click, including between transport updates.
+  function passageTime() {
+    if (video) return video.clock();
+    if (waveSurfer && transport.mode() === "playing")
+      return waveSurfer.getCurrentTime();
+    return transport.head();
+  }
+  const validPassage = (
+    start: number | undefined,
+    end: number
+  ): start is number => start !== undefined && end - start >= 0.5;
+  function finishPassage() {
+    const start = pointA();
+    const end = passageTime();
+    if (!validPassage(start, end)) return;
+    addAnnotation("loop", { start, end });
+    setPointA(undefined);
+  }
+  createEffect(() => {
+    if (video && isReady()) {
+      waveSurfer?.setTime(transport.head());
+    }
+  });
   let guides: ReturnType<typeof WaveformGuides.create> | undefined;
   createEffect(() => {
     if (isReady())
@@ -587,7 +643,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       schedulePersist();
     }
     // setTime clears WaveSurfer's end for a pass already in progress.
-    if (transport.mode() === "playing" && waveSurfer)
+    if (!video && transport.mode() === "playing" && waveSurfer)
       waveSurfer.setTime(waveSurfer.getCurrentTime());
   };
 
@@ -705,7 +761,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     positions,
     regions: nextRegions,
     settings: {
-      playbackRate: playbackRate(),
+      playbackRate: video?.requestedRate() ?? playbackRate(),
       zoomLevel: legacyZoom,
       zoomPercent: zoomPercent(),
       loopEnabled: loopEnabled(),
@@ -744,7 +800,18 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     schedulePersist();
   }
 
+  // Never write the temporary empty timeline over saved marks while loading.
+  let pendingVideoSettings = false;
+  function settingsChanged() {
+    if (video && !timelineReady()) pendingVideoSettings = true;
+    else schedulePersist();
+  }
   const schedulePersist = () => {
+    if (video) {
+      if (timelineReady() && !isDisposing && !isRestoringRegions)
+        video.save(buildStoredAudioPlayerState(regions()));
+      return;
+    }
     if (!registration || frozen() || targetRemoved) return;
     ++editRevision;
     hasPendingStateChanges = true;
@@ -843,6 +910,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   }
 
   function backgroundCheckpoint() {
+    if (video) {
+      if (transport.running()) transport.pause();
+      else if (video.source.isPlaying()) video.source.pause();
+    }
     if (frozen() || !registration || !isReady()) return;
     if (transport.mode() === "playing" && waveSurfer)
       recordPosition(waveSurfer.getCurrentTime());
@@ -920,14 +991,17 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     return button;
   }
 
-  const addAnnotation = (kind: AudioAnnotationKind) => {
-    if (!regionsPlugin) {
+  const addAnnotation = (
+    kind: AudioAnnotationKind,
+    passage?: { start: number; end: number }
+  ) => {
+    if (!regionsPlugin || (video && !isReady())) {
       return;
     }
 
     const selectedLoopBounds =
-      kind === "loop" ? getLoopBoundsFromSelectedMarks() : null;
-    const start = selectedLoopBounds?.start ?? currentTime();
+      passage ?? (kind === "loop" ? getLoopBoundsFromSelectedMarks() : null);
+    const start = selectedLoopBounds?.start ?? video?.clock() ?? currentTime();
     const safeDuration = duration();
     let end: number;
     if (selectedLoopBounds) {
@@ -951,32 +1025,46 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       resize: isRangeAnnotation(kind),
     });
     setAudioRegionMetadata(region, kind, label, color);
+    if (passage) {
+      applyRegionListSelection(id);
+      setLoopEnabled(true);
+      schedulePersist();
+    }
   };
 
-  const removeRegionById = (regionId: string) => {
-    const region =
-      regionsPlugin
-        ?.getRegions()
-        .find((candidate) => candidate.id === regionId) || null;
-    if (!region) {
+  const [deletion, setDeletion] = createSignal<StoredAudioRegion[]>([]);
+  const editsDisabled = () => frozen() || !isReady();
+  let addLoopButton: HTMLButtonElement | undefined;
+  let deletionTrigger: Element | null;
+  function requestRemoval(
+    ids: readonly string[],
+    trigger = document.activeElement
+  ) {
+    if (editsDisabled() || deletion().length) return;
+    deletionTrigger = trigger;
+    const selected = new Set(ids);
+    setDeletion(regions().filter((item) => selected.has(item.id)));
+  }
+  const removeSelectedRegions = (trigger = document.activeElement) =>
+    requestRemoval(selectedRegionIds(), trigger);
+  function removalMessage() {
+    const names = deletion()
+      .map((item) => `“${getRegionDisplayLabel(item)}”`)
+      .join(", ");
+    const scope = video ? " in this browser" : "";
+    return `This permanently removes ${names} from ${props.track.referenceTitle}${scope}. This cannot be undone.`;
+  }
+  function confirmRemoval() {
+    if (editsDisabled()) {
+      setDeletion([]);
       return;
     }
-
-    region.remove();
-  };
-
-  const removeSelectedRegions = () => {
-    const regionIds = [...selectedRegionIds()];
-    if (regionIds.length === 0) {
-      return;
+    const ids = new Set(deletion().map((item) => item.id));
+    setDeletion([]);
+    for (const region of regionsPlugin?.getRegions() ?? []) {
+      if (ids.has(region.id)) region.remove();
     }
-
-    for (const regionId of regionIds) {
-      removeRegionById(regionId);
-    }
-
-    clearSelection();
-  };
+  }
 
   const handlePlayPause = () => {
     if (isPlaying()) transport.pause();
@@ -1070,6 +1158,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     regionId: string,
     nextKind: Extract<AudioAnnotationKind, "beat" | "measure" | "section">
   ) => {
+    if (editsDisabled()) return;
     const region =
       regionsPlugin
         ?.getRegions()
@@ -1099,6 +1188,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const renameRegionById = (regionId: string) => {
+    if (editsDisabled()) return;
     const currentRegion = regions().find(
       (candidate) => candidate.id === regionId
     );
@@ -1153,7 +1243,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const handleAnnotationHotkeys = (event: KeyboardEvent) => {
-    if (frozen()) return;
+    if (frozen() || deletion().length) return;
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -1225,7 +1315,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   };
 
   const handleTransportHotkeys = (event: KeyboardEvent) => {
-    if (frozen()) return;
+    if (frozen() || deletion().length) return;
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -1269,6 +1359,55 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   const shouldAbortMediaInitialization = () =>
     isDisposing || frozen() || !waveformContainerRef;
 
+  function initializeRecording(
+    pinnedBlob: Blob | null,
+    networkSourceUrl: string
+  ) {
+    if (shouldAbortMediaInitialization()) {
+      return;
+    }
+
+    const nextObjectUrl = pinnedBlob ? URL.createObjectURL(pinnedBlob) : null;
+    if (shouldAbortMediaInitialization()) {
+      if (nextObjectUrl) {
+        URL.revokeObjectURL(nextObjectUrl);
+      }
+      return;
+    }
+
+    const sourceUrl = nextObjectUrl ?? networkSourceUrl;
+    playbackSource = sourceUrl;
+
+    if (pinnedBlob) {
+      objectUrlToRevoke = sourceUrl;
+      setAudioSourceState("pinned");
+    } else if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setAudioSourceState("offline-missing");
+    } else {
+      setAudioSourceState("network");
+    }
+
+    if (shouldAbortMediaInitialization()) {
+      if (nextObjectUrl) {
+        URL.revokeObjectURL(nextObjectUrl);
+      }
+      return;
+    }
+
+    audioElement = new Audio(sourceUrl);
+    audioElement.preload = "auto";
+    audioElement.crossOrigin = "anonymous";
+    setPreservePitch();
+
+    if (shouldAbortMediaInitialization()) {
+      audioElement.pause();
+      audioElement = null;
+      if (nextObjectUrl) {
+        URL.revokeObjectURL(nextObjectUrl);
+      }
+    }
+  }
+
   onMount(() => {
     if (db && target)
       registration = registerAudioSave(
@@ -1291,67 +1430,33 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     });
 
     void (async () => {
-      const accessToken = session()?.access_token;
-      const networkSourceUrl = attachMediaAuthTokenToUrl(
-        props.track.url,
-        accessToken
-      );
-      let pinnedBlob: Blob | null = null;
-      try {
-        pinnedBlob = await getMediaVaultBlob(props.track.url);
-      } catch (error) {
-        console.error("Failed to load pinned audio from media vault:", error);
-      }
-      if (shouldAbortMediaInitialization()) {
-        return;
-      }
-
-      const nextObjectUrl = pinnedBlob ? URL.createObjectURL(pinnedBlob) : null;
-      if (shouldAbortMediaInitialization()) {
-        if (nextObjectUrl) {
-          URL.revokeObjectURL(nextObjectUrl);
-        }
-        return;
-      }
-
-      const sourceUrl = nextObjectUrl ?? networkSourceUrl;
-      playbackSource = sourceUrl;
-
-      if (pinnedBlob) {
-        objectUrlToRevoke = sourceUrl;
-        setAudioSourceState("pinned");
-      } else if (typeof navigator !== "undefined" && !navigator.onLine) {
-        setAudioSourceState("offline-missing");
+      let videoLength: number | undefined;
+      if (video) {
+        videoLength = await video.connect(
+          transport,
+          () => activeLoop()?.end,
+          playbackRate(),
+          settingsChanged
+        );
       } else {
-        setAudioSourceState("network");
-      }
-
-      if (shouldAbortMediaInitialization()) {
-        if (nextObjectUrl) {
-          URL.revokeObjectURL(nextObjectUrl);
+        const accessToken = session()?.access_token;
+        const networkSourceUrl = attachMediaAuthTokenToUrl(
+          props.track.url,
+          accessToken
+        );
+        let pinnedBlob: Blob | null = null;
+        try {
+          pinnedBlob = await getMediaVaultBlob(props.track.url);
+        } catch (error) {
+          console.error("Failed to load pinned audio from media vault:", error);
         }
-        return;
+        initializeRecording(pinnedBlob, networkSourceUrl);
       }
-
+      if (shouldAbortMediaInitialization()) return;
       regionsPlugin = RegionsPlugin.create();
-      audioElement = new Audio(sourceUrl);
-      audioElement.preload = "auto";
-      audioElement.crossOrigin = "anonymous";
-      setPreservePitch();
-
-      if (shouldAbortMediaInitialization()) {
-        audioElement.pause();
-        audioElement = null;
-        regionsPlugin = null;
-        if (nextObjectUrl) {
-          URL.revokeObjectURL(nextObjectUrl);
-        }
-        return;
-      }
-
       guides = WaveformGuides.create({
         onWaveformDrag: setDragPreview,
-        formatTime,
+        formatTime: markTime,
         onMoveStart(time) {
           const loop = activeLoop();
           if (loop && (time < loop.start || time >= loop.end)) releaseLoop();
@@ -1360,19 +1465,29 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       });
       waveSurfer = WaveSurfer.create({
         container: waveformContainerRef!,
-        media: audioElement,
+        // A source-less, duration-only surface gives video the exact same
+        // region geometry as audio. No YouTube media is fetched or decoded here.
+        media: audioElement ?? new Audio(),
+        ...(video
+          ? {
+              duration: videoLength,
+              peaks: [[0, 0]],
+              renderFunction: (_, ctx) =>
+                video.drawRuler(ctx, waveSurfer?.getWrapper().clientWidth ?? 0),
+            }
+          : {}),
         waveColor: "#94a3b8",
         progressColor: "#0f172a",
         cursorColor: "#2563eb",
         barWidth: 2,
         barGap: 1,
-        height: 128,
+        height: video ? "auto" : 128,
         normalize: true,
         dragToSeek: true,
         plugins: [regionsPlugin, guides],
       });
 
-      waveSurfer.setPlaybackRate(playbackRate(), true);
+      if (!video) waveSurfer.setPlaybackRate(playbackRate(), true);
 
       waveSurfer.on("resize", applyZoom);
       waveSurfer.on("ready", () => {
@@ -1384,7 +1499,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         setErrorMessage(null);
         setRetryingLoad(false);
         setIsReady(true);
-        installMediaControls();
+        if (!video) installMediaControls();
         applyZoom();
 
         const persistedRegions = initialStoredState.regions;
@@ -1435,19 +1550,26 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           // Tempo and zoom can already have pending edits while the media loads.
           settings: { ...accepted.settings, loopEnabled: false },
         };
+        video?.loaded();
+        if (pendingVideoSettings) {
+          pendingVideoSettings = false;
+          schedulePersist();
+        }
       });
 
-      waveSurfer.on("play", () => {
-        ++loadVersion;
-        setErrorMessage(null);
-        setRetryingLoad(false);
-        transport.mediaPlay();
-      });
-      waveSurfer.on("pause", () =>
-        transport.mediaPause(audioElement?.ended === true)
-      );
-      waveSurfer.on("finish", transport.finish);
-      waveSurfer.on("timeupdate", transport.timeUpdate);
+      if (!video) {
+        waveSurfer.on("play", () => {
+          ++loadVersion;
+          setErrorMessage(null);
+          setRetryingLoad(false);
+          transport.mediaPlay();
+        });
+        waveSurfer.on("pause", () =>
+          transport.mediaPause(audioElement?.ended === true)
+        );
+        waveSurfer.on("finish", transport.finish);
+        waveSurfer.on("timeupdate", transport.timeUpdate);
+      }
       waveSurfer.on("dragstart", () => {
         draggingWaveform = true;
         // The plugin previews renderer moves. Only the release seeks the media.
@@ -1534,7 +1656,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
       });
     })().catch(reportLoadFailure);
 
-    document.addEventListener("keydown", handleAnnotationHotkeys);
+    if (video) globalThis.addEventListener("keydown", handleAnnotationHotkeys);
+    else document.addEventListener("keydown", handleAnnotationHotkeys);
     document.addEventListener("keydown", handleTransportHotkeys);
     waveformContainerRef?.addEventListener(
       "pointerdown",
@@ -1547,6 +1670,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
   });
 
   onCleanup(() => {
+    if (video && isPlaying()) transport.pause();
     isDisposing = true;
     if (mediaSessionOwner === mediaOwner) {
       mediaSessionOwner = null;
@@ -1565,7 +1689,9 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
     audioElement?.pause();
     props.onPersistRequestChange?.(null);
 
-    document.removeEventListener("keydown", handleAnnotationHotkeys);
+    if (video)
+      globalThis.removeEventListener("keydown", handleAnnotationHotkeys);
+    else document.removeEventListener("keydown", handleAnnotationHotkeys);
     document.removeEventListener("keydown", handleTransportHotkeys);
     waveformContainerRef?.removeEventListener(
       "pointerdown",
@@ -1591,10 +1717,30 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
 
   return (
     <div
-      class="@container flex min-h-0 min-w-0 flex-1 flex-col gap-3"
+      class="@container flex min-h-0 min-w-0 flex-1 flex-col gap-1 sm:gap-3"
       inert={frozen()}
       data-testid="audio-player-panel"
     >
+      <Show when={deletion().length > 0}>
+        <ConfirmDialog
+          isOpen
+          mount={waveformContainerRef?.closest("dialog") ?? undefined}
+          title={`Delete ${deletion().length} saved ${deletion().length === 1 ? "annotation" : "annotations"}?`}
+          message={removalMessage()}
+          confirmText={
+            deletion().length === 1 ? "Delete annotation" : "Delete annotations"
+          }
+          returnFocus={() =>
+            deletionTrigger instanceof HTMLElement &&
+            deletionTrigger.isConnected &&
+            !deletionTrigger.matches(":disabled, body")
+              ? deletionTrigger
+              : addLoopButton
+          }
+          onCancel={() => setDeletion([])}
+          onConfirm={confirmRemoval}
+        />
+      </Show>
       <PlayerToolbar
         player="audio"
         playing={isPlaying()}
@@ -1607,26 +1753,35 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         onStop={transport.stop}
         summary={
           <>
-            {formatTime(currentTime())} / {formatTime(duration())} · Start{" "}
+            {markTime(currentTime())} / {markTime(duration())} · Start{" "}
             {formatTime(transport.start())} · Count-in{" "}
-            {countInEnabled() ? "on" : "off"}
+            <Show
+              when={video && transport.countInPulse()}
+              fallback={countInEnabled() ? "on" : "off"}
+            >
+              {transport.countInPulse()} / 4
+            </Show>
           </>
         }
         settings={
           <>
-            <AudioPercentageControl
-              label="Tempo"
-              min={MIN_TEMPO_PERCENT}
-              max={MAX_TEMPO_PERCENT}
-              value={Math.round(playbackRate() * 100)}
-              onCommit={(percent) => {
-                const rate = percent / 100;
-                setPlaybackRate(rate);
-                setPreservePitch();
-                waveSurfer?.setPlaybackRate(rate, true);
-                schedulePersist();
-              }}
-            />
+            {video ? (
+              video.tempo()
+            ) : (
+              <AudioPercentageControl
+                label="Tempo"
+                min={MIN_TEMPO_PERCENT}
+                max={MAX_TEMPO_PERCENT}
+                value={Math.round(playbackRate() * 100)}
+                onCommit={(percent) => {
+                  const rate = percent / 100;
+                  setPlaybackRate(rate);
+                  setPreservePitch();
+                  waveSurfer?.setPlaybackRate(rate, true);
+                  schedulePersist();
+                }}
+              />
+            )}
             <AudioPercentageControl
               label="Zoom"
               min={100}
@@ -1635,7 +1790,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
               onCommit={(percent) => {
                 setZoomPercent(percent);
                 applyZoom();
-                schedulePersist();
+                settingsChanged();
               }}
             />
           </>
@@ -1669,7 +1824,12 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
           onChange={setCountInEnabled}
           id="audio-player-count-in-toggle"
         >
-          4-beat count-in
+          <Show
+            when={video && transport.countInPulse()}
+            fallback="4-beat count-in"
+          >
+            Count-in {transport.countInPulse()} / 4
+          </Show>
         </PlayerToggle>
       </PlayerToolbar>
       <output class="sr-only">{transport.announcement()}</output>
@@ -1679,46 +1839,75 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         </output>
       </Show>
 
-      <PlayerDisplay
-        status={
-          <div class="flex w-full min-w-0 items-center gap-2">
-            <span
-              class="font-medium text-foreground"
-              classList={{
-                "@[32rem]:flex-1": audioSourceState() !== "network",
-              }}
-            >
-              <Show when={transport.countInPulse()} fallback="Waveform">
-                <span
-                  class="tabular-nums"
-                  data-testid="audio-player-count-in-indicator"
-                >
-                  Count-in {transport.countInPulse()} / 4
-                </span>
-              </Show>
-            </span>
-            <Show when={audioSourceState() !== "network"}>
-              <output class="shrink-0" data-testid="audio-player-source-status">
-                {audioSourceState() === "pinned"
-                  ? "Available offline"
-                  : "Unavailable offline"}
-              </output>
-            </Show>
-            <span
-              class="min-w-0 flex-1 truncate text-right"
-              title={props.track.originalFilename ?? undefined}
-            >
-              {props.track.originalFilename}
-            </span>
-          </div>
-        }
+      <div
+        class="min-w-0 shrink-0"
+        classList={{
+          "grid gap-1 sm:gap-3 items-start": Boolean(video),
+          "youtube-mini": Boolean(video?.mini() && !video.error()),
+          "@[48rem]:grid-cols-[22.25rem_minmax(0,1fr)]": Boolean(
+            video && !video.large() && !video.mini()
+          ),
+        }}
       >
-        <div
-          ref={waveformContainerRef}
-          class="audio-player-waveform min-h-[128px] w-full"
-          data-testid="audio-player-waveform"
-        />
-      </PlayerDisplay>
+        {video?.display()}
+        <PlayerDisplay
+          class={
+            video
+              ? "min-w-0 @max-[43rem]:[&>div:first-child]:p-0 @max-[43rem]:[&>div:last-child]:hidden"
+              : "min-w-0 max-sm:[&>div:first-child]:p-1 max-sm:[&>div:last-child]:min-h-6 max-sm:[&>div:last-child]:py-0 max-sm:[&>div:last-child]:text-xs"
+          }
+          status={
+            <div class="flex w-full min-w-0 items-center gap-2">
+              <span
+                class="font-medium text-foreground"
+                classList={{
+                  "@[32rem]:flex-1": audioSourceState() !== "network",
+                }}
+              >
+                <Show
+                  when={transport.countInPulse()}
+                  fallback={video ? "Timeline" : "Waveform"}
+                >
+                  <span
+                    class="tabular-nums"
+                    data-testid="audio-player-count-in-indicator"
+                  >
+                    Count-in {transport.countInPulse()} / 4
+                  </span>
+                </Show>
+              </span>
+              <Show when={audioSourceState() !== "network"}>
+                <output
+                  class="shrink-0"
+                  data-testid="audio-player-source-status"
+                >
+                  {audioSourceState() === "pinned"
+                    ? "Available offline"
+                    : "Unavailable offline"}
+                </output>
+              </Show>
+              <span
+                class="min-w-0 flex-1 truncate text-right"
+                title={props.track.originalFilename ?? undefined}
+              >
+                {video
+                  ? `${markTime(currentTime())} / ${markTime(duration())}`
+                  : props.track.originalFilename}
+              </span>
+            </div>
+          }
+        >
+          <div
+            ref={waveformContainerRef}
+            class="audio-player-waveform w-full"
+            classList={{
+              "h-32 @max-[43rem]:h-[88px]": Boolean(video),
+              "min-h-[128px]": !video,
+            }}
+            data-testid="audio-player-waveform"
+          />
+        </PlayerDisplay>
+      </div>
       <Show when={saveFailed()}>
         <div
           role="alert"
@@ -1755,84 +1944,134 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
         </div>
       </Show>
 
-      <div class="grid grow gap-3 @[52rem]:grid-cols-[minmax(0,1fr)_21rem]">
-        <div class="space-y-3 rounded-lg border border-border bg-background p-3">
-          <div class="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              onClick={() => addAnnotation("loop")}
-              variant="outline"
-              class="min-h-11 gap-1 px-3"
-              data-testid="audio-player-add-region-button"
+      <div class="grid grow shrink-0 gap-2 grid-rows-[auto_minmax(9rem,1fr)] @[52rem]:grid-rows-1 @[52rem]:grid-cols-[minmax(0,1fr)_21rem]">
+        <div class="@container/tools min-w-0 space-y-1 @[52rem]:space-y-2 @[52rem]:p-3">
+          <div class="flex items-center gap-1">
+            <For
+              each={
+                [
+                  { kind: "beat", label: "Beat", icon: Activity },
+                  { kind: "measure", label: "Measure", icon: Columns3 },
+                  { kind: "section", label: "Section", icon: Flag },
+                ] as const
+              }
             >
-              <Scissors aria-hidden="true" class="size-4" />
-              Add Loop Region
-            </Button>
+              {(mark) => (
+                <Button
+                  type="button"
+                  variant="outline"
+                  aria-label={`Add ${mark.label} Mark`}
+                  title={`Add ${mark.label} Mark (${mark.label[0]})`}
+                  onClick={() => addAnnotation(mark.kind)}
+                  disabled={Boolean(video && !isReady())}
+                  class="h-11 flex-1 flex-col gap-0.5 px-1 text-xs @[25rem]/tools:flex-row @[25rem]/tools:gap-1 @[25rem]/tools:text-sm"
+                  data-testid={`audio-player-add-${mark.kind}-button`}
+                >
+                  <mark.icon aria-hidden="true" class="size-4" />
+                  {mark.label}
+                  <span class="hidden text-xs text-muted-foreground @[30rem]/tools:inline">
+                    ({mark.label[0]})
+                  </span>
+                </Button>
+              )}
+            </For>
             <Button
               type="button"
-              onClick={() => addAnnotation("beat")}
-              variant="outline"
-              class="min-h-11 gap-1 px-3"
-              data-testid="audio-player-add-beat-button"
-            >
-              <MapPin aria-hidden="true" class="size-4" />
-              Add Beat Mark
-              <span class="hidden text-xs font-semibold uppercase tracking-wide text-muted-foreground @xs:inline">
-                (B)
-              </span>
-            </Button>
-            <Button
-              type="button"
-              onClick={() => addAnnotation("measure")}
-              variant="outline"
-              class="min-h-11 gap-1 px-3"
-              data-testid="audio-player-add-measure-button"
-            >
-              <MapPin aria-hidden="true" class="size-4" />
-              Add Measure Mark
-              <span class="hidden text-xs font-semibold uppercase tracking-wide text-muted-foreground @xs:inline">
-                (M)
-              </span>
-            </Button>
-            <Button
-              type="button"
-              onClick={() => addAnnotation("section")}
-              variant="outline"
-              class="min-h-11 gap-1 px-3"
-              data-testid="audio-player-add-section-button"
-            >
-              <MapPin aria-hidden="true" class="size-4" />
-              Add Section Mark
-              <span class="hidden text-xs font-semibold uppercase tracking-wide text-muted-foreground @xs:inline">
-                (S)
-              </span>
-            </Button>
-            <Button
-              type="button"
-              onClick={removeSelectedRegions}
-              disabled={selectedRegionIds().length === 0}
+              onClick={(event) => removeSelectedRegions(event.currentTarget)}
+              disabled={editsDisabled() || selectedRegionIds().length === 0}
               variant="destructive-ghost"
-              class="min-h-11 gap-1 px-3"
+              aria-label="Remove Selected"
+              title="Remove Selected"
+              class="h-11 min-w-11 gap-1 px-1"
               data-testid="audio-player-remove-region-button"
             >
               <Trash2 aria-hidden="true" class="size-4" />
-              Remove Selected
+              <span class="hidden @[25rem]/tools:inline">Remove Selected</span>
             </Button>
           </div>
-
-          <p class="text-sm text-muted-foreground">
-            Choose a passage by name to cue it. Turn on Loop to repeat one
-            passage at a time. Shift-click or drag across rows to multi-select.
-            Use Clear to drop the current selection. Drag Start to choose a
-            start point. To resize the loop where Start meets its edge, drag the
-            edge below the flag.
-          </p>
+          <div class="flex items-center gap-1 whitespace-nowrap text-xs @[28rem]/tools:gap-2">
+            <Button
+              type="button"
+              ref={addLoopButton}
+              onClick={() => addAnnotation("loop")}
+              disabled={Boolean(video && !isReady())}
+              variant="outline"
+              aria-label="Add Loop Region"
+              title="Add Loop Region"
+              class="h-11 min-w-11 flex-col gap-0.5 px-1 text-xs @[25rem]/tools:flex-row @[25rem]/tools:gap-1 @[25rem]/tools:text-sm"
+              data-testid="audio-player-add-region-button"
+            >
+              <Repeat aria-hidden="true" class="size-4" />
+              <span class="@[25rem]/tools:hidden">Loop</span>
+              <span class="hidden @[25rem]/tools:inline">Add Loop Region</span>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={!isReady()}
+              class="h-11 min-w-11 flex-auto px-1 text-xs @[25rem]/tools:text-sm"
+              data-testid="audio-player-set-a"
+              onClick={() => {
+                releaseLoop();
+                setPointA(passageTime());
+              }}
+            >
+              Set A
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              class="h-11 min-w-11 flex-auto px-1 text-xs @[25rem]/tools:text-sm"
+              data-testid="audio-player-set-b"
+              disabled={
+                !isReady() ||
+                !validPassage(pointA(), video?.sample() ?? transport.head())
+              }
+              onClick={finishPassage}
+            >
+              Set B and Loop
+            </Button>
+            <Show when={pointA() !== undefined}>
+              <span class="hidden @[30rem]/tools:inline">
+                A at {markTime(pointA() ?? 0)}
+              </span>
+              <Button
+                type="button"
+                variant="ghost"
+                class="h-11 min-w-11 px-1 text-xs"
+                onClick={() => setPointA(undefined)}
+              >
+                Cancel
+              </Button>
+            </Show>
+            <Show when={loopEnabled() && activeLoop()}>
+              <Button
+                type="button"
+                variant="ghost"
+                class="h-11 min-w-11 px-1 text-xs"
+                aria-label="Stop Looping"
+                title="Stop Looping"
+                onClick={clearSelection}
+              >
+                <CircleStop
+                  aria-hidden="true"
+                  class="size-4 @[23rem]/tools:hidden"
+                />
+                <span class="hidden @[23rem]/tools:inline">Stop Looping</span>
+              </Button>
+            </Show>
+          </div>
+          <Show when={pointA() !== undefined}>
+            <span class="block text-xs @[30rem]/tools:hidden">
+              A at {markTime(pointA() ?? 0)}
+            </span>
+          </Show>
         </div>
 
         {/* In the two-column layout, let the tools and available space size the row.
             A long list should scroll without pushing the waveform out of view. */}
-        <div class="@container/marks flex h-72 min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-background p-3 @[52rem]:h-auto @[52rem]:min-h-56 @[52rem]:[contain:size]">
-          <div class="mb-3 flex items-center justify-between gap-2">
+        <div class="@container/marks flex min-h-0 flex-col overflow-hidden rounded-lg border border-border bg-background p-2 [contain:size] @[52rem]:min-h-56 @[52rem]:p-3">
+          <div class="mb-1 flex items-center justify-between gap-2">
             <h4 class="text-sm font-semibold text-foreground">
               Saved Marks & Regions
             </h4>
@@ -1850,6 +2089,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
             </Show>
           </div>
 
+          {video?.storageNotice()}
           <ul
             class="min-h-0 flex-1 space-y-1 overflow-y-auto pr-1"
             onPointerDown={(event) => {
@@ -1865,7 +2105,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
               fallback={
                 <li class="text-sm text-slate-500 dark:text-slate-400">
                   Add loop regions, section marks, or beat and measure marks to
-                  save them with this audio reference.
+                  save them with this {video ? "video" : "audio"} reference.
                 </li>
               }
             >
@@ -1897,6 +2137,18 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                         <button
                           type="button"
                           disabled={!isReady() || frozen()}
+                          aria-label={
+                            video
+                              ? getRegionDisplayLabel(region) +
+                                " " +
+                                markTime(region.start)
+                              : undefined
+                          }
+                          aria-pressed={
+                            video
+                              ? selectedRegionIds().includes(region.id)
+                              : undefined
+                          }
                           onPointerDown={(event) =>
                             handleRegionListPointerDown(region.id, event)
                           }
@@ -1914,7 +2166,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                             {getRegionDisplayLabel(region)}
                           </span>
                           <span class="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                            {formatTime(region.start)}
+                            {markTime(region.start)}
                             <Show
                               when={
                                 isRangeAnnotation(kind) &&
@@ -1923,7 +2175,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                               }
                             >
                               <span>
-                                {` - ${formatTime(region.end || region.start)}`}
+                                {` - ${markTime(region.end || region.start)}`}
                               </span>
                             </Show>
                           </span>
@@ -1946,6 +2198,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                                 region.end <= region.start
                               }
                               onChange={(checked) => {
+                                if (checked) setPointA(undefined);
                                 if (checked && activeLoopId() !== region.id)
                                   applyRegionListSelection(region.id);
                                 setLoopEnabled(checked);
@@ -1957,6 +2210,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                           }
                         >
                           <select
+                            disabled={editsDisabled()}
+                            aria-label={`Type of ${getRegionDisplayLabel(region)}`}
                             value={kind}
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => event.stopPropagation()}
@@ -1969,7 +2224,7 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                                 >
                               )
                             }
-                            class="h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                            class="disabled:opacity-50 h-7 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
                             data-testid={`audio-player-region-type-${region.id}`}
                           >
                             <option value="beat">Beat</option>
@@ -1986,7 +2241,8 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                               event.stopPropagation();
                               renameRegionById(region.id);
                             }}
-                            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                            class="disabled:opacity-50 inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                            disabled={editsDisabled()}
                             data-testid={`audio-player-region-rename-${region.id}`}
                           >
                             <span class="sr-only">Rename mark or region</span>
@@ -1998,9 +2254,10 @@ const WaveformAudioPlayer: Component<WaveformAudioPlayerProps> = (props) => {
                             onPointerDown={(event) => event.stopPropagation()}
                             onClick={(event) => {
                               event.stopPropagation();
-                              removeRegionById(region.id);
+                              requestRemoval([region.id], event.currentTarget);
                             }}
-                            class="inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                            class="disabled:opacity-50 inline-flex h-7 w-7 items-center justify-center rounded-md text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-300"
+                            disabled={editsDisabled()}
                             data-testid={`audio-player-region-remove-${region.id}`}
                           >
                             <span class="sr-only">Delete mark or region</span>

@@ -25,18 +25,19 @@ export const AlertDialogTrigger = Dialog.Trigger;
 export { Dialog as AlertDialog } from "@kobalte/core/dialog";
 
 type AlertDialogContentPropsWithClass<T extends ValidComponent = "div"> =
-  ParentProps<DialogContentProps<T> & { class?: string }>;
+  ParentProps<DialogContentProps<T> & { class?: string; mount?: HTMLElement }>;
 
 export const AlertDialogContent = <T extends ValidComponent = "div">(
   props: PolymorphicProps<T, AlertDialogContentPropsWithClass<T>>
 ) => {
   const [local, rest] = splitProps(props as AlertDialogContentPropsWithClass, [
     "class",
+    "mount",
     "children",
   ]);
 
   return (
-    <Dialog.Portal>
+    <Dialog.Portal mount={local.mount}>
       <Dialog.Overlay class="fixed inset-0 z-40 bg-black/50 data-[expanded]:animate-in data-[closed]:animate-out data-[closed]:fade-out-0 data-[expanded]:fade-in-0" />
       <Dialog.Content
         class={cn(
