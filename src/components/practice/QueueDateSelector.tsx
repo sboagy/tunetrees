@@ -707,6 +707,9 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 }
                 data-testid="queue-refresh-today"
                 aria-label="Refresh Queue"
+                aria-describedby={
+                  props.preview?.missing ? "queue-refresh-reason" : undefined
+                }
                 title={
                   currentList()
                     ? "Refresh the selected combined queue"
@@ -740,6 +743,12 @@ export const QueueDateSelector: Component<QueueDateSelectorProps> = (props) => {
                 <X size={20} />
               </button>
             </div>
+
+            <Show when={props.preview?.missing}>
+              <p id="queue-refresh-reason" class="px-4 pt-2 text-sm">
+                Open a queue to refresh it. There’s no queue for this date.
+              </p>
+            </Show>
 
             {/* Content */}
             <fieldset
