@@ -415,8 +415,8 @@ describe("goal-aware daily queue", () => {
     const result = await run({ kind: "add-more", count: 2 });
     expect(ids(result)).toEqual(["a", "recent", "old"]);
     expect(result.rows.slice(1).map((row) => row.selectionReason)).toEqual([
-      "manual",
-      "manual",
+      "recent_overdue",
+      "old_overdue",
     ]);
   });
   it("manual additions honor a selected older queue rather than the latest window", async () => {

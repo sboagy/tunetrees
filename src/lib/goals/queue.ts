@@ -25,6 +25,7 @@ import {
 import { normalizePracticeTimestamp } from "../utils/practice-history";
 import { readEmptyWindows } from "../utils/queue-date-storage";
 import {
+  computeSchedulingWindows,
   type SchedulingWindows,
   schedulingWindows,
 } from "../utils/scheduling-windows";
@@ -255,9 +256,16 @@ function makeQueueRow(
   candidate: ClassifiedGoalCandidate,
   orderIndex: number,
   stamp: string,
-  manual: boolean
+  action: GoalQueueAction,
+  pinned: boolean
 ): typeof dailyPracticeQueue.$inferInsert {
-  const reason: QueueSelectionReason = manual ? "manual" : candidate.reason;
+  const reason: QueueSelectionReason =
+    action.kind === "manual" ? "manual" : candidate.reason;
+  // The grid sorts by bucket before order index. Keep the existing placement
+  // of pins and Add More without marking automatic picks as explicit repeats.
+  const bucket = queueBucketForReason(
+    pinned || addsMore(action) ? "manual" : reason
+  );
   return {
     id: generateId(),
     userRef: request.userId,
@@ -268,7 +276,7 @@ function makeQueueRow(
     queueTimeZone: window.queueTimeZone,
     windowStartUtc: window.windowStartUtc,
     windowEndUtc: window.windowEndUtc,
-    bucket: queueBucketForReason(reason),
+    bucket,
     orderIndex,
     snapshotCoalescedTs: candidate.due ?? window.windowStartUtc,
     scheduledSnapshot: candidate.scheduled,
@@ -389,13 +397,10 @@ function candidateWindows(
   destination: QueueWindow
 ) {
   if (!addsMore(action)) return schedulingWindows(destination);
-  const zone = request.timeZone ?? deviceTimeZone();
-  return schedulingWindows(
-    createQueueWindow(
-      dayLabel(request.practiceDate, zone),
-      zone,
-      request.now ?? new Date()
-    )
+  return computeSchedulingWindows(
+    request.practiceDate,
+    0,
+    request.timeZone ?? deviceTimeZone()
   );
 }
 
@@ -579,7 +584,7 @@ function combinedOptions(
         pinned: pins.has(c.tuneId),
         completed: !!row?.completedAt,
         draft: !!row && inputs.ratings.has(row.id),
-        // When an unplayed entry was last chosen by hand, pinned or added.
+        // Older clients also marked pins and Add More picks as manual.
         manualAt:
           row?.selectionReason === "manual" && !row.completedAt
             ? normalizePracticeTimestamp(row.lastModifiedAt)
@@ -619,6 +624,12 @@ function combinedSelection(
       throw new Error(
         "Practice changed. Reopen the combined queue to review the available tunes."
       );
+  if (action.operation === "more") {
+    // The combined plan already ranked these picks, including pins. Preserve
+    // that order when the musician reopens this instrument on its own.
+    const byId = new Map(inputs.candidates.map((c) => [c.tuneId, c]));
+    return { selected: [...ids].map((id) => byId.get(id)!), shortfalls: [] };
+  }
   return {
     selected: inputs.candidates.filter((c) => ids.has(c.tuneId)),
     shortfalls: [],
@@ -738,10 +749,8 @@ export async function updateGoalPracticeQueue(
         candidate,
         order++,
         stamp,
-        action.kind === "manual" ||
-          action.kind === "add-more" ||
-          (action.kind === "combined" && action.operation === "more") ||
-          pins.has(candidate.tuneId)
+        action,
+        pins.has(candidate.tuneId)
       );
       if (previous) {
         // Reuse the natural-key row instead of relying on unsynchronized deletes.

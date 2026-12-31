@@ -83,10 +83,13 @@ Retained completed, staged and manual allocations count against the goal's budge
 Refresh preserves completed/staged work. Add More and manual additions are explicit
 user requests handled by the same queue service, rather than silently increasing
 automatic minima. Add More ranks candidates by the device's current local day and
-skips tunes already practiced that day, then writes to the selected queue without
-changing its date, time zone or existing rows. Load and Refresh rank by the queue's
-own day. Manual additions can include a tune practiced today,
-and combined Add More keeps one that was added after that practice. Changing a goal preserves history and due dates and does not
+skips tunes already practiced that day. For an individual queue, new entries go
+to the latest-created window for the selected date, even when an older duplicate
+is open. Its date, time zone and existing allocation order stay fixed. Load and
+Refresh rank by the queue's own day. Combined Add More checks practice across
+participating repertoires. A tune added with Add to Review after that practice
+remains eligible. Pins and automatic picks do not grant this override.
+Changing a goal preserves history and due dates and does not
 add an absent tune to the queue; incompatible drafts are cleared.
 
 Sources: [`queue-allocation.ts`](../../src/lib/goals/queue-allocation.ts),

@@ -11,7 +11,9 @@ import { drizzle } from "drizzle-orm/sql-js";
 import type { SqliteRawDatabase } from "oosync/runtime/browser-sqlite";
 import { createResource, createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { persistDb } from "@/lib/db/client-sqlite";
 import { initializeViews } from "@/lib/db/init-views";
+import { getPracticeList } from "@/lib/db/queries/practice";
 import {
   dailyPracticeQueue,
   goal,
@@ -28,7 +30,15 @@ import {
 } from "@/lib/goals/combined-queue";
 import { canonicalJson } from "@/lib/goals/config";
 import { setPracticePin } from "@/lib/goals/practice-pins";
-import { runGoalQueueCommand } from "@/lib/goals/queue-commands";
+import {
+  retryGoalQueueSave,
+  runGoalQueueCommand,
+} from "@/lib/goals/queue-commands";
+import * as layout from "@/lib/hooks/useIsMobile";
+import {
+  combinedHistory,
+  saveCombinedSession,
+} from "@/lib/utils/combined-queue-storage";
 import config from "../../../oosync.codegen.config.json";
 import { TestPracticeWorkspace } from "../../helpers/practice-workspace";
 import { getTestSqlite } from "./sqlite-wasm-test-utils";
@@ -299,6 +309,129 @@ it("keeps desktop dropdown focus and sort positions stable when switching instru
   await waitFor(() => expect(document.activeElement).toBe(kesh));
   expect(entries()).toHaveLength(2);
 });
+
+it("appends combined Add More picks in their ranked order in the individual queue", async () => {
+  add("Kept", ["f"]);
+  const session = await start(1);
+  add("A future", ["f"], "2026-12-01T12:00:00Z");
+  add("B overdue", ["f"]);
+  add("C today", ["f"], thursday);
+  const { plan } = await addMore(session, 4);
+  expect([...plan.keys()]).toEqual([
+    "Kept",
+    "C today",
+    "B overdue",
+    "A future",
+  ]);
+  expect(
+    entries()
+      .sort((a, b) => a.orderIndex - b.orderIndex)
+      .map((row) => row.tuneRef)
+  ).toEqual([...plan.keys()]);
+  const reopened = await getPracticeList(
+    db,
+    owner,
+    "f",
+    7,
+    session.queues[0].window.windowStartUtc
+  );
+  expect(reopened.map((row) => row.id)).toEqual([...plan.keys()]);
+  expect(
+    entries().find((row) => row.tuneRef === "A future")?.selectionReason
+  ).toBe("future_topup");
+});
+
+it("keeps only the instruments written before a combined Add More save failed", async () => {
+  add("Kept", ["b"]);
+  const session = await start(1);
+  add("Flute", ["f"], thursday);
+  add("Banjo", ["b"], thursday);
+  add("Harp", ["h"], thursday);
+  const partial = vi.fn();
+  vi.mocked(persistDb)
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new Error("disk full"));
+  await expect(
+    buildCombinedQueue(db, {
+      ...queueOptions(4),
+      date: new Date(thursday),
+      instruments: session.queues,
+      operation: "more",
+      keep: session.plan,
+      onMoreSaveFailure: partial,
+    })
+  ).rejects.toThrow(/saving it failed/);
+  await retryGoalQueueSave(db, owner, () => true);
+  expect(partial).toHaveBeenCalledWith(
+    expect.objectContaining({
+      plan: new Map([
+        ["Kept", "b"],
+        ["Flute", "f"],
+        ["Banjo", "b"],
+      ]),
+    })
+  );
+  expect(
+    entries()
+      .map((row) => row.tuneRef)
+      .sort()
+  ).toEqual(["Banjo", "Flute", "Kept"]);
+});
+
+it("restores the combined Add More list on desktop after a save-only retry across midnight", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => void vi.useRealTimers());
+  vi.setSystemTime(new Date(2026, 10, 19, 12));
+  vi.spyOn(layout, "createIsMobile").mockReturnValue(() => false);
+  add("Kept", ["b"]);
+  const session = await start(1, "b");
+  render(() => {
+    const [ready] = createResource(async () => true as const);
+    return (
+      <TestPracticeWorkspace
+        session={session}
+        userId={owner}
+        queueReady={ready}
+        paused={false}
+        onSave={(snapshot) => saveCombinedSession(owner, snapshot)}
+        onTuneSelect={vi.fn()}
+      />
+    );
+  });
+  const button = await screen.findByRole("button", { name: "Add More" });
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(false));
+  for (const dialog of document.querySelectorAll("dialog")) {
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+  }
+  add("Thursday", ["f"], new Date().toISOString());
+  add("Friday", ["b"], new Date(2026, 10, 20, 12).toISOString());
+  vi.mocked(persistDb).mockRejectedValueOnce(new Error("disk full"));
+  fireEvent.click(button);
+  const count = await screen.findByRole("spinbutton", { name: "Count" });
+  fireEvent.input(count, { target: { value: "1" } });
+  fireEvent.submit(count.closest("form")!);
+  const retry = await screen.findByRole("button", { name: "Retry Saving" });
+  const before = entries();
+  expect(before.map((row) => row.tuneRef).sort()).toEqual(["Kept", "Thursday"]);
+  vi.setSystemTime(new Date(2026, 10, 20, 12));
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByText("Retry Saving")).toBeNull());
+  expect(entries()).toEqual(before);
+  await waitFor(() =>
+    expect([
+      ...combinedHistory(owner, instruments).entries[0].session.plan,
+    ]).toEqual([
+      ["Kept", "b"],
+      ["Thursday", "f"],
+    ])
+  );
+  await screen.findByText("0 of 2 tunes practiced · 0 evaluations submitted");
+});
 it("adds distinct tunes across repertoires while retaining the original list", async () => {
   for (const id of ["One", "Two", "Three", "Four"]) add(id, ["f", "b"]);
   const initial = await start(2);
@@ -392,6 +525,46 @@ function practice(id: string, repertoireRef: string, practiced = thursday) {
     })
     .run();
 }
+it.each([
+  {
+    source: "individual Add More",
+    action: { kind: "add-more", count: 1 },
+    pinned: false,
+  },
+  { source: "a pin on Refresh", action: { kind: "refresh" }, pinned: true },
+] as const)(
+  "does not mistake $source for Add to Review after practice on another instrument",
+  async ({ action, pinned }) => {
+    add("Kept", ["f"]);
+    const session = await start(1);
+    add("Shared", ["b", "f"], "2026-12-01T12:00:00Z");
+    practice("Shared", "f");
+    setPracticePin(owner, "b", "Shared", pinned);
+    const now = new Date("2026-11-19T13:00:00Z");
+    await runGoalQueueCommand(
+      db,
+      {
+        userId: owner,
+        repertoireId: "b",
+        practiceDate: now,
+        now,
+        timeZone: "UTC",
+        window: session.queues[1].window,
+      },
+      action,
+      () => true
+    );
+    expect(
+      entries().find((row) => row.tuneRef === "Shared")?.repertoireRef
+    ).toBe("b");
+    add("Other", ["b"], thursday);
+    expect([...(await addMore(session, 5)).plan.keys()]).toEqual([
+      "Kept",
+      "Other",
+    ]);
+  }
+);
+
 it("ranks combined Add More for today and saves to each retained queue", async () => {
   add("Kept", ["f"]);
   const session = await start(1);

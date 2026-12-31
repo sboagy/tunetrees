@@ -42,7 +42,9 @@ For example, suppose Bells of Tipperary comes up on banjo and you want to play i
 
 **Submit** saves all pending ratings across the selected queues. Submitting a rating on any one instrument completes the tune in the combined grid. Rate it on two instruments and the footer counts one tune and two evaluations. The banjo schedule stays unchanged if you play only on harmonica.
 
-**Add More** extends the combined list with pinned tunes first, then work due today. It skips tunes you’ve already practiced today on any instrument in the list. To repeat a tune in the list, use **Practice Again**. If it isn’t in the list, choose it with **Add to Review** in **Repertoire**, then tap **Add More**. **Refresh Queue** in the picker reconsiders unplayed tunes and keeps your completed tunes and pending ratings. The individual queues can contain more tunes than the combined list.
+**Add More** extends the combined list with eligible pins first, then work due today. It skips tunes you’ve already practiced today on any instrument in the list. To repeat a submitted tune, use **Practice Again**. To choose a tune yourself, use **Add to Review** in **Repertoire**. Check the destination date first. A tune you add to a participating queue after practicing it is eligible for **Add More**, but the combined list’s limit still applies.
+
+**Refresh Queue** in the picker reconsiders unplayed tunes and keeps your completed tunes and pending ratings. The individual queues can contain more tunes than the combined list.
 
 To switch back to a single instrument, open **Practice Queue** and select a queue under **Recent Queues**. If you have no saved queues for that repertoire, choose **Return to Current Repertoire**. Switching leaves your pending ratings in place.
 
@@ -89,7 +91,7 @@ On a phone, find **Show Submitted** under **More options** (⋮).
 <details>
 <summary>How do I add tunes or adjust my workload?</summary>
 
-- **Add More** adds tunes to the queue you’re using, starting with what’s due today, even if the queue is from another day. It skips tunes you’ve already practiced today. To repeat a tune in the queue, use **Practice Again**. If it isn’t in the queue, choose it with **Add to Review**. The tunes already in the queue stay in the same order. On a phone, look under **More options**.
+- **Add More** picks what’s due today for the selected date’s default queue, even if you’re looking at an older queue for that date. It skips tunes you’ve already practiced today in this repertoire. Existing tunes keep their relative order. To repeat a submitted tune, use **Practice Again**. On a phone, look under **More options**.
 - To pick specific tunes, select them in **Repertoire** and choose **Add to Review**. This works even if you’ve practiced them today. Add new tunes from **Catalog** first.
 - An older queue won’t automatically gain newly due tunes. For future queues, adjust daily review limits under **User Settings → Goals**.
 

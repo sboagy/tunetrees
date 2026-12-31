@@ -646,9 +646,11 @@ same owner-scoped goal snapshot as practice previews, selects canonical latest
 due dates and applies queue mutations in one synchronous SQLite transaction.
 Frozen allocation goals account for retained completed/staged rows; evaluation
 continues to use the current goal. Single-queue Refresh deactivates unselected rows and reuses
-natural-key rows rather than deleting them. Explicit manual/add-more selections
-are budget exceptions and recorded as manual. Add More separates two windows: device
-today ranks candidates and excludes practiced tunes, while the resolved destination
+natural-key rows rather than deleting them. Add More and manual additions can exceed
+the goal budget. Only explicit tune selections record `manual`. Automatic picks,
+including pins and Add More, record their scheduling reason and keep their existing
+display buckets. Add More uses the device's local day to rank candidates and exclude
+practiced tunes. The resolved destination
 supplies row identity, metadata, completion, removal and sibling checks. Other actions
 use the destination window for both. Disk-save failures retain a result
 receipt for persistence-only retry without repeating selection. Runtime queue load,
@@ -716,7 +718,11 @@ A saved entry takes precedence over creating a duplicate. Current Repertoire
 breaks scheduling ties. Add More also skips a tune that any participating repertoire
 has practiced today, completed or removed. Pending ratings stay, as do entries still
 saved on another instrument after a removal and manual entries written after the
-practice, so Add to Review overrides the exclusion. The last tune limit, repertoire short names and up to 20
+practice, so Add to Review overrides the exclusion. Older clients also marked pins
+and Add More picks as `manual`. Those rows remain indistinguishable from explicit
+choices. If a combined Add More save fails, the plan includes only entries already
+in SQLite. Retry Saving persists that work without selecting again or starting
+the remaining instruments. The last tune limit, repertoire short names and up to 20
 recent combined lists are device preferences scoped to the user. `utils/combined-queue-storage.ts`
 stores the ordered plan, active instrument choices and window references.
 The picker can reopen these lists and Practice restores the active one on reload

@@ -14,7 +14,11 @@ import {
   type QueueWindow,
 } from "../utils/practice-day";
 import { normalizePracticeTimestamp as utc } from "../utils/practice-history";
-import { type CombinedOperation, previewInstrumentQueue } from "./queue";
+import {
+  type CombinedOperation,
+  GoalQueuePersistenceError,
+  previewInstrumentQueue,
+} from "./queue";
 import { runGoalQueueCommand } from "./queue-commands";
 
 export interface Instrument {
@@ -212,6 +216,10 @@ interface BuildQueueOptions extends OpenQueueOptions {
     Partial<Pick<InstrumentQueue, "window" | "unstarted">>)[];
   operation?: CombinedOperation;
   keep?: TunePlan;
+  onMoreSaveFailure?: (result: {
+    queues: InstrumentQueue[];
+    plan: TunePlan;
+  }) => void;
 }
 
 /** Plan across all repertoires before writing. Empty instruments remain virtual
@@ -275,33 +283,60 @@ export async function buildCombinedQueue(
     const existing = sources.find((s) => s.saved.has(id));
     if (existing) plan.set(id, existing.repertoireId);
   }
+  const queues = sources.map((s) => s.queue);
+  const written = new Set<string>();
   for (const { queue, request, saved, options } of sources) {
     if (!current()) throw new Error("Practice changed. Reopen the picker.");
-    const tuneIds = options
-      .filter(
-        (o) =>
-          plan.get(o.id) === queue.repertoireId &&
-          !saved.has(o.id) &&
-          !keep?.has(o.id)
-      )
-      .map((o) => o.id);
-    if (!tuneIds.length) continue;
-    const result = await runGoalQueueCommand(
-      db,
-      { ...request, window: queue.window },
-      { kind: "combined", operation, tuneIds },
-      () => {
-        if (!current()) return false;
-        checkDestination(db, userId, queue);
-        return true;
-      }
+    const ordered =
+      operation === "more" ? [...plan.keys()] : options.map((o) => o.id);
+    const tuneIds = ordered.filter(
+      (id) =>
+        plan.get(id) === queue.repertoireId && !saved.has(id) && !keep?.has(id)
     );
-    queue.window = result.window;
-    queue.unstarted = false;
+    if (!tuneIds.length) continue;
+    try {
+      const result = await runGoalQueueCommand(
+        db,
+        { ...request, window: queue.window },
+        { kind: "combined", operation, tuneIds },
+        () => {
+          if (!current()) return false;
+          checkDestination(db, userId, queue);
+          return true;
+        }
+      );
+      queue.window = result.window;
+      queue.unstarted = false;
+      written.add(queue.repertoireId);
+    } catch (error) {
+      if (
+        operation === "more" &&
+        error instanceof GoalQueuePersistenceError &&
+        current()
+      ) {
+        // This transaction reached SQLite. Retry saves it without running this
+        // planner again. Later instruments haven't written their picks yet.
+        queue.window = error.result.window;
+        queue.unstarted = false;
+        written.add(queue.repertoireId);
+        requestOptions.onMoreSaveFailure?.({
+          queues,
+          plan: new Map(
+            [...plan].filter(
+              ([id, rep]) =>
+                keep?.has(id) ||
+                written.has(rep) ||
+                sources.some((s) => s.repertoireId === rep && s.saved.has(id))
+            )
+          ),
+        });
+      }
+      throw error;
+    }
   }
   if (!current()) throw new Error("Review the queues before continuing.");
   return {
-    queues: sources.map((s) => s.queue),
+    queues,
     plan,
     limit,
     preferred,
