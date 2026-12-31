@@ -137,6 +137,7 @@ const PracticePage: Component = () => {
     waitingForSync,
     setManualDate,
     selectStarted,
+    openStartedPreview,
     captureQueueSelection,
     selectLatestQueueDate,
     refetchQueueWindows,
@@ -667,6 +668,7 @@ const PracticePage: Component = () => {
             }
             setCombined({ db, owner, session: opened });
             remember(owner, opened);
+            openStartedPreview();
             refreshSavedQueues();
           } catch (error) {
             refreshAfterStartError();

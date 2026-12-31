@@ -96,7 +96,8 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     if (context?.owner && context.repertoire)
       saveSelection(context.owner, context.repertoire, window, manual);
   }
-  function refreshQueueWindowState() {
+  // announceArrival is false when this user's own Start created the queue.
+  function refreshQueueWindowState(announceArrival = true) {
     const db = props.localDb(),
       owner = props.userId(),
       repertoire = props.currentRepertoireId();
@@ -123,7 +124,8 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
         if (arrived) {
           version++;
           open(arrived, true);
-          toast.info("The practice queue for this date is now available.");
+          if (announceArrival)
+            toast.info("The practice queue for this date is now available.");
         }
         return;
       }
@@ -181,8 +183,12 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
       setManual(true);
     }
   }
+  /** Open a previewed date that the user has just started. */
+  function openStartedPreview() {
+    if (selection().kind === "preview") refreshQueueWindowState(false);
+  }
   function selectStarted(window: QueueWindow) {
-    refreshQueueWindowState();
+    refreshQueueWindowState(false);
     const found = windows().find(
       (w) => utc(w.windowStartUtc) === utc(window.windowStartUtc)
     );
@@ -246,6 +252,7 @@ export function usePracticeQueueDate(props: PracticeQueueDateProps) {
     refetchQueueWindows: refetch,
     setManualDate,
     selectStarted,
+    openStartedPreview,
     captureQueueSelection,
     selectLatestQueueDate,
     refreshQueueWindowState,
