@@ -24,6 +24,17 @@ Choose **Start New Queue**. TuneTrees picks from your repertoire using due dates
 </details>
 
 <details>
+<summary>What if I pick a date with no queue?</summary>
+
+Looking is safe. TuneTrees shows **No practice queue for this date** and saves nothing. **Submit**, **Add More** and **Refresh Queue** stay off until you open a queue. **Add to Review** in **Repertoire** still adds to your saved queue, not the date you picked.
+
+To go back, open **Select Practice Queue** and choose **Most Recent Queue** or another saved queue. Reloading also takes you back. **Start New Queue** and **Open Today’s Queue** always use today, never the date you picked.
+
+If a queue for that date syncs from another device while you’re still looking, TuneTrees opens it and tells you.
+
+</details>
+
+<details>
 <summary>How do I practice on several instruments?</summary>
 
 Open **Practice Queue**, check the repertoires you want under **Repertoires for Today**, set **Tunes to practice** and choose **Start New Queue**. The count starts at 10 and remembers your last choice on this device. **Current Repertoire** stays the same.
@@ -72,6 +83,8 @@ Confirm any unsubmitted ratings you want to discard. Your repertoire, pins, note
 Open **Select Practice Queue**. Check the tunes, then choose **⋮ → Delete Queue** on that queue’s row. Check the date and creation time before confirming.
 
 You’ll lose that queue’s unsubmitted ratings. Your repertoire, saved notes, submitted practice and other queues stay. If you use two devices, sync both before deleting.
+
+Older versions could save a queue when you only browsed a future date. It may show as your **Most Recent Queue**. TuneTrees keeps it because it may hold real practice. If you didn’t mean to start it, delete it here.
 
 </details>
 
